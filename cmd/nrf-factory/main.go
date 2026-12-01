@@ -46,9 +46,21 @@ const (
 	// staleFirmwareAge is the age past which a leftover temporary firmware file
 	// cannot belong to a running flash, since every flash is bounded by flashTimeout.
 	staleFirmwareAge = flashTimeout + time.Minute
+	// consoleCloseDeadline is how long Windows lets the process run after a
+	// console close; it ended the process 5.2 to 5.6 s later (measured on
+	// Windows 11, 2026-12-01) and cannot be extended.
+	consoleCloseDeadline = 5 * time.Second
+	closeShutdownLimit   = time.Second
+	// closeGrace plus closeShutdownLimit must stay under consoleCloseDeadline.
+	closeGrace = 3 * time.Second
 )
 
-const stopRequestNotice = "收到結束要求，仍在等待進行中的作業完成；要強制停止請按 Ctrl+C"
+const (
+	stopRequestNotice     = "收到結束要求，仍在等待進行中的作業完成；要強制停止請按 Ctrl+C"
+	closeUnconfirmedEvent = "程式即將被系統結束，這一筆燒錄的結果未確認：nrfutil 可能仍在寫入，請重新啟動程式後重新燒錄這一片確認"
+	closeExitNotice       = "燒錄尚未完成，程式先行結束；下次啟動時會提示重新燒錄確認"
+	closeOperationNotice  = "作業尚未完成，程式先行結束"
+)
 
 const (
 	devModeNotice         = "開發者模式：非生產設定"
@@ -151,6 +163,7 @@ type app struct {
 	// inflightDir is empty when unconfirmed-flash markers are off, as in tests.
 	inflightDir string
 	notices     []string
+	flashStream *eventWriter
 }
 
 // toolStatus is what a preflight probe reports. deviceReady tracks the nrfutil
@@ -503,6 +516,11 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	defer marker.release()
 
 	stream := newEventWriter(w)
+	a.setActiveStream(stream)
+	defer func() {
+		stream.finish()
+		a.setActiveStream(nil)
+	}()
 	startMessage := fmt.Sprintf("%s 側：準備燒錄 %s", side, displayName)
 	if target.name != "" {
 		startMessage = target.name + " · " + startMessage
@@ -1246,6 +1264,18 @@ func (a *app) finishProjectFlash(gen uint64, projectID, side string, success boo
 	return a.snapshotLocked()
 }
 
+func (a *app) setActiveStream(stream *eventWriter) {
+	a.mu.Lock()
+	a.flashStream = stream
+	a.mu.Unlock()
+}
+
+func (a *app) activeStream() *eventWriter {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.flashStream
+}
+
 func (a *app) isBusy() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1407,7 +1437,12 @@ type eventWriter struct {
 	encoder *json.Encoder
 	flusher http.Flusher
 	pending string
+	// The first done event wins; later output is drained but not written so
+	// nrfutil's pipe never blocks, and finish keeps writes off a returned handler.
+	finished bool
 }
+
+var errStreamFinished = errors.New("event stream already finished")
 
 func newEventWriter(w http.ResponseWriter) *eventWriter {
 	w.Header().Set("Cache-Control", "no-store")
@@ -1456,7 +1491,20 @@ func (w *eventWriter) event(level, message string, done, success bool, state *sn
 	return w.emitLocked(apiEvent{Level: level, Message: message, Done: done, Success: success, State: state})
 }
 
+func (w *eventWriter) finish() {
+	w.mu.Lock()
+	w.finished = true
+	w.mu.Unlock()
+}
+
 func (w *eventWriter) emitLocked(event apiEvent) error {
+	if w.finished {
+		if event.Done {
+			return errStreamFinished
+		}
+		return nil
+	}
+	w.finished = event.Done
 	if err := w.encoder.Encode(event); err != nil {
 		return err
 	}
@@ -2224,7 +2272,8 @@ func main() {
 		browserClosed = session.done
 	}
 
-	if code := runStop(application, session, server, sigCh, browserClosed, serveErr, shutdownWaitLimit, stdout); code != 0 {
+	limits := stopLimits{wait: shutdownWaitLimit, grace: closeGrace, termDeadline: termDeadline}
+	if code := runStop(application, session, server, sigCh, browserClosed, serveErr, limits, stdout); code != 0 {
 		os.Exit(code)
 	}
 }
@@ -2237,12 +2286,21 @@ type stopServer interface {
 	Shutdown(ctx context.Context) error
 }
 
-func runStop(a *app, session stopSession, server stopServer, sig <-chan os.Signal, browserClosed <-chan struct{}, serveErr <-chan error, waitLimit time.Duration, out io.Writer) int {
+// termDeadline is injected so the Windows console-close path is tested everywhere.
+type stopLimits struct {
+	wait         time.Duration
+	grace        time.Duration
+	termDeadline func(os.Signal) bool
+}
+
+func runStop(a *app, session stopSession, server stopServer, sig <-chan os.Signal, browserClosed <-chan struct{}, serveErr <-chan error, limits stopLimits, out io.Writer) int {
+	deadline := false
 	select {
 	case <-browserClosed:
 		fmt.Fprintln(out, "app 視窗已關閉，停止服務")
 	case s := <-sig:
 		fmt.Fprintf(out, "收到 %s，停止服務\n", s)
+		deadline = limits.termDeadline(s)
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Print(err)
@@ -2251,9 +2309,11 @@ func runStop(a *app, session stopSession, server stopServer, sig <-chan os.Signa
 
 	a.stopAccepting()
 	forced := false
-	if a.isBusy() {
+	if a.isBusy() && !deadline {
 		fmt.Fprintln(out, "作業仍在進行，等待完成後才停止（再按一次 Ctrl+C 可強制停止）")
-		if reason := waitUntilIdle(a, sig, waitLimit, out); reason != "" {
+		reason, deadlineSignal := waitUntilIdle(a, sig, limits.wait, out, limits.termDeadline)
+		deadline = deadlineSignal
+		if reason != "" {
 			forced = true
 			fmt.Fprintln(out, reason+"，強制停止：中止 nrfutil；若正在燒錄，目標可能只寫入一部分，請重新燒錄")
 			a.abortOperations()
@@ -2261,14 +2321,23 @@ func runStop(a *app, session stopSession, server stopServer, sig <-chan os.Signa
 			// nil signal channel means only the grace period ends the wait).
 			// server.Shutdown below then lets that handler send its final
 			// event and run its cleanup, which deletes the temporary firmware.
-			if waitUntilIdle(a, nil, abortGrace, io.Discard) != "" {
+			if reason, _ := waitUntilIdle(a, nil, abortGrace, io.Discard, nil); reason != "" {
 				log.Print("nrfutil 未在期限內結束")
 			}
 		}
 	}
+	// nrfutil keeps writing after we exit, so it keeps its files and tool, the
+	// marker stays for the next start, and the app window keeps the last event.
+	if deadline && !finishWithinGrace(a, limits.grace, out) {
+		return 1
+	}
 
+	shutdownLimit := 5 * time.Second
+	if deadline {
+		shutdownLimit = closeShutdownLimit
+	}
 	session.kill()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownLimit)
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		log.Printf("shutdown: %v", err)
 	}
@@ -2281,12 +2350,36 @@ func runStop(a *app, session stopSession, server stopServer, sig <-chan os.Signa
 	return 0
 }
 
+// The unconfirmed event goes out only once the grace is spent, so a flash that
+// finishes in time keeps its real result.
+func finishWithinGrace(a *app, grace time.Duration, out io.Writer) bool {
+	if reason, _ := waitUntilIdle(a, nil, grace, io.Discard, nil); reason == "" || !a.isBusy() {
+		return true
+	}
+	stream := a.activeStream()
+	if stream == nil {
+		fmt.Fprintln(out, closeOperationNotice)
+		return false
+	}
+	// Known window, only narrowed by the re-check above: finishProjectFlash clears
+	// busy before it logs, releases the marker and sends the result, so a flash
+	// ending just after the re-check shows unconfirmed yet leaves no reminder.
+	if errors.Is(stream.event("error", closeUnconfirmedEvent, true, false, nil), errStreamFinished) {
+		return true
+	}
+	fmt.Fprintln(out, closeUnconfirmedEvent)
+	fmt.Fprintln(out, closeExitNotice)
+	return false
+}
+
 // waitUntilIdle blocks until no operation is running and returns "". It gives
 // up early and returns the reason when os.Interrupt arrives on sig or limit
-// passes. Other signals only print stopRequestNotice to out, once: closing the
-// console window, logoff and shutdown arrive as SIGTERM and must not leave a
-// partly written target; only an explicit Ctrl+C may force the stop.
-func waitUntilIdle(a *app, sig <-chan os.Signal, limit time.Duration, out io.Writer) string {
+// passes, and returns true when a signal for which hasDeadline reports a
+// system deadline arrives. Other signals only print stopRequestNotice to out,
+// once: closing the console window, logoff and shutdown arrive as SIGTERM and
+// must not leave a partly written target; only an explicit Ctrl+C may force
+// the stop. A nil hasDeadline treats no signal as having a deadline.
+func waitUntilIdle(a *app, sig <-chan os.Signal, limit time.Duration, out io.Writer, hasDeadline func(os.Signal) bool) (string, bool) {
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	timeout := time.NewTimer(limit)
@@ -2296,7 +2389,10 @@ func waitUntilIdle(a *app, sig <-chan os.Signal, limit time.Duration, out io.Wri
 		select {
 		case s := <-sig:
 			if s == os.Interrupt {
-				return fmt.Sprintf("收到 %s", s)
+				return fmt.Sprintf("收到 %s", s), false
+			}
+			if hasDeadline != nil && hasDeadline(s) {
+				return "", true
 			}
 			if !noticed {
 				noticed = true
@@ -2304,8 +2400,8 @@ func waitUntilIdle(a *app, sig <-chan os.Signal, limit time.Duration, out io.Wri
 			}
 		case <-ticker.C:
 		case <-timeout.C:
-			return "等待逾時"
+			return "等待逾時", false
 		}
 	}
-	return ""
+	return "", false
 }
