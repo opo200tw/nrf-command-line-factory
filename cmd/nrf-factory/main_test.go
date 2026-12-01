@@ -625,6 +625,7 @@ func TestInstallDeviceFailureReportsError(t *testing.T) {
 }
 
 func TestToolUploadSetsCommand(t *testing.T) {
+	tempDir := isolateTemp(t)
 	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
 	var probed string
 	application.probe = func(path string) toolStatus {
@@ -638,7 +639,7 @@ func TestToolUploadSetsCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(part, "fake-binary"); err != nil {
+	if _, err := io.WriteString(part, fakeToolBinary()); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.Close(); err != nil {
@@ -657,13 +658,20 @@ func TestToolUploadSetsCommand(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &state); err != nil {
 		t.Fatal(err)
 	}
-	if !state.ToolReady || !strings.HasSuffix(state.Command, "nrf-factory-nrfutil.exe") {
+	if !state.ToolReady {
 		t.Fatalf("state = %+v", state)
 	}
+	assertStoredToolPath(t, tempDir, state.Command)
 	if probed != state.Command {
 		t.Fatalf("probed %q != command %q", probed, state.Command)
 	}
-	_ = os.Remove(state.Command)
+	stored, err := os.ReadFile(state.Command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stored, []byte(fakeToolBinary())) {
+		t.Errorf("stored tool = %q, want %q", stored, fakeToolBinary())
+	}
 }
 
 // isolateTemp points os.TempDir at a per-test directory so temp-file leaks are
@@ -769,8 +777,7 @@ func TestRunningFlashRejectsEveryOtherRequest(t *testing.T) {
 	if command := application.currentCommand(); command != "nrfutil" {
 		t.Errorf("command changed to %q while a flash was in progress", command)
 	}
-	// saveToolBinary appends ".exe" on Windows, so match any saved tool copy.
-	saved, err := filepath.Glob(filepath.Join(tempDir, "nrf-factory-nrfutil*"))
+	saved, err := filepath.Glob(filepath.Join(tempDir, "nrf-factory-tool-*"))
 	if err != nil {
 		t.Fatal(err)
 	}

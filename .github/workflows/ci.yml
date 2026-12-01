@@ -5,6 +5,10 @@ on:
     branches: [ main ]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   build-test:
     runs-on: ubuntu-latest
@@ -58,7 +62,10 @@ jobs:
           cache: npm
       - name: install deps
         run: npm ci
+      # No --with-deps: it only adds font packages through apt, which took
+      # 4 min 14 s on a slow mirror (2026-12-01). The suite asserts DOM text,
+      # not rendering, and the runner image already has the shared libraries.
       - name: install Playwright browser
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --only-shell chromium
       - name: playwright test
         run: npx playwright test

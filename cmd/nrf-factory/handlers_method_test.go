@@ -35,6 +35,7 @@ func TestHandlersRejectWrongMethod(t *testing.T) {
 		{"/api/state", http.MethodGet, get, true},
 		{"/api/reset", http.MethodPost, post, true},
 		{"/api/flash", http.MethodPost, post, true},
+		{"/api/inspect", http.MethodPost, post, true},
 		{"/api/tool", http.MethodPost, post, true},
 		{"/api/install-device", http.MethodPost, post, true},
 		{"/api/detect", http.MethodPost, post, true},

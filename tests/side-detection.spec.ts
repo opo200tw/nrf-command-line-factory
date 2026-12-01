@@ -435,4 +435,34 @@ test.describe("side detection", () => {
     await expect(station(page, "R")).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator("#flashButton")).toBeEnabled();
   });
+
+  test("a non-.hex file is not inspected and releases the side lock", async ({ page }) => {
+    await gotoApp(page, ONE_DETECT_PROJECT());
+    const bodies: (string | null)[] = [];
+    await routeInspect(page, { "right.hex": DETECTED_R, "left.hex": DETECTED_L }, bodies);
+
+    await page.setInputFiles("#firmware", firmwareFile("firmware.bin"));
+    await expect(page.locator("#fileHint")).toHaveText("只支援 .hex 韌體，請重新選擇");
+    await expect(page.locator("#flashButton")).toBeDisabled();
+    await expect(station(page, "L")).toBeEnabled();
+    await expect(station(page, "R")).toBeEnabled();
+
+    await page.setInputFiles("#firmware", firmwareFile("right.hex"));
+    await expect(page.locator("#fileHint")).toHaveText("韌體判定為 R 側");
+    await expect(station(page, "L")).toBeDisabled();
+
+    await page.setInputFiles("#firmware", firmwareFile("right.bin"));
+    await expect(page.locator("#fileHint")).toHaveText("只支援 .hex 韌體，請重新選擇");
+    await expect(page.locator("#flashButton")).toBeDisabled();
+    await expect(station(page, "L")).toBeEnabled();
+    await expect(station(page, "R")).toBeEnabled();
+    await settle(page, ONE_DETECT_PROJECT());
+    expect(bodies.map(uploadedName)).toEqual(["right.hex"]);
+
+    await page.setInputFiles("#firmware", firmwareFile("left.hex"));
+    await expect(page.locator("#fileHint")).toHaveText("韌體判定為 L 側");
+    await expect(page.locator("#flashButton")).toBeEnabled();
+    await expect(page.locator("#flashButton")).toHaveText("開始燒錄 L");
+    await expect(station(page, "R")).toBeDisabled();
+  });
 });

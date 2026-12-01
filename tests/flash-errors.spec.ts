@@ -4,6 +4,7 @@ import {
   defaultState,
   ndjson,
   firmwareFile,
+  projectState,
   ApiEvent,
   FLASH_ROUTE,
   INSTALL_ROUTE,
@@ -134,15 +135,91 @@ test.describe("flash stream errors", () => {
     await expectIdle(page);
   });
 
-  test.fixme("stream that ends without a done event tells the operator the result is unknown", async ({ page }) => {
-    await gotoApp(page);
+  test("stream that ends without a done event tells the operator the result is unknown", async ({ page }) => {
+    await gotoApp(page, { leftCount: 4, rightCount: 6 });
     await page.setInputFiles("#firmware", firmwareFile());
     await streamFlash(page, ndjson([{ level: "info", message: "L 側：準備燒錄 firmware.hex" }]));
 
     await page.locator("#flashButton").click();
 
+    const last = page.locator("#terminal .log-line").last();
+    await expect(last).toContainText("燒錄結果不明");
+    await expect(last).toHaveClass(/error/);
+    await expect(page.locator(".log-line", { hasText: "燒錄結果不明" })).toHaveCount(1);
+    await expect(page.locator("#leftCount")).toHaveText("4");
+    await expect(page.locator("#rightCount")).toHaveText("6");
     await expectIdle(page);
-    await expect(page.locator("#terminal .log-line").last()).toHaveClass(/error/);
+  });
+
+  test("a result-unknown flash whose backend is still busy unlocks once the backend finishes", async ({ page }) => {
+    const state = await gotoApp(page);
+    await page.setInputFiles("#firmware", firmwareFile());
+    await streamFlash(page, ndjson([{ level: "info", message: "L 側：準備燒錄 firmware.hex" }]));
+    page.on("request", (request) => {
+      if (request.url().endsWith("/api/flash")) state.busy = true;
+    });
+
+    await page.locator("#flashButton").click();
+
+    await expect(page.locator(".log-line", { hasText: "燒錄結果不明" })).toHaveCount(1);
+    await expect(page.locator("body")).toHaveClass(/busy/);
+
+    state.busy = false;
+    state.leftCount = 1;
+    await expect(page.locator("body")).not.toHaveClass(/busy/, { timeout: 8000 });
+    await expect(page.locator("#leftCount")).toHaveText("1");
+    await expect(page.locator("#flashButton")).toBeEnabled();
+  });
+
+  test("a page opened while the backend is busy unlocks once the backend finishes", async ({ page }) => {
+    const state = await gotoApp(page, { busy: true });
+    await expect(page.locator("body")).toHaveClass(/busy/);
+
+    state.busy = false;
+    await expect(page.locator("body")).not.toHaveClass(/busy/, { timeout: 8000 });
+  });
+
+  test("a connection that drops mid-stream reports an error and leaves the counters alone", async ({ page }) => {
+    const pageErrors: Error[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error));
+    // route.fulfill can only end a body cleanly, so the drop is staged in the
+    // page: one full line and half of the next, then the read rejects.
+    await page.addInitScript(() => {
+      const realFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (!url.endsWith("/api/flash")) return realFetch(input, init);
+        const chunk = new TextEncoder().encode(
+          JSON.stringify({ level: "info", message: "L 側：準備燒錄 firmware.hex" }) + '\n{"level":"info","mes',
+        );
+        let pulls = 0;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulls += 1;
+            if (pulls === 1) controller.enqueue(chunk);
+            else controller.error(new TypeError("network error"));
+          },
+        });
+        return Promise.resolve(
+          new Response(body, { status: 200, headers: { "Content-Type": "application/x-ndjson; charset=utf-8" } }),
+        );
+      };
+    });
+    await gotoApp(page, { leftCount: 2, rightCount: 5 });
+    await page.setInputFiles("#firmware", firmwareFile());
+
+    await page.locator("#flashButton").click();
+
+    await expect(page.locator("#terminal")).toContainText("L 側：準備燒錄 firmware.hex");
+    await expect(page.locator("#terminal .log-line.error")).toHaveCount(1);
+    await expect(page.locator("#terminal .log-line.error")).toContainText("燒錄結果不明：讀取燒錄軌跡時發生錯誤");
+    await expect(page.locator("#terminal .log-line.error")).toContainText("network error");
+    await expect(page.locator("#terminal")).not.toContainText('"mes');
+    await expect(page.locator("#leftCount")).toHaveText("2");
+    await expect(page.locator("#rightCount")).toHaveText("5");
+    await expect(page.locator("#toolStatus")).toHaveClass(/ready/);
+    await expectIdle(page);
+    expect(pageErrors).toEqual([]);
   });
 
   test("an unparsable stream line is reported without breaking the page", async ({ page }) => {
@@ -163,29 +240,70 @@ test.describe("flash stream errors", () => {
     await page.locator("#flashButton").click();
 
     await expect(page.locator("#terminal")).toContainText("L 側：準備燒錄 firmware.hex");
-    await expect(page.locator("#terminal .log-line.error").last()).toContainText("JSON");
+    await expect(page.locator("#terminal .log-line.error")).toHaveCount(1);
+    await expect(page.locator("#terminal .log-line.error")).toContainText("燒錄結果不明：讀取燒錄軌跡時發生錯誤");
+    await expect(page.locator("#terminal .log-line.error")).toContainText("JSON");
     await expect(page.locator("#toolStatus")).toHaveClass(/ready/);
     await expect(page.locator("#leftCount")).toHaveText("0");
     await expectIdle(page);
     expect(pageErrors).toEqual([]);
   });
 
-  test.fixme("a firmware file without the .hex extension is blocked before any flash request", async ({ page }) => {
-    await gotoApp(page);
-    const flashRequests: string[] = [];
+  test("a firmware file without the .hex extension is blocked before any flash request", async ({ page }) => {
+    await gotoApp(page, { projects: [projectState("proj-a", "專案甲", 0, 0, { versionDetection: true })] });
+    const apiRequests: string[] = [];
     page.on("request", (request) => {
-      if (request.url().endsWith("/api/flash")) flashRequests.push(request.method());
+      if (/\/api\/(flash|inspect)$/.test(request.url())) apiRequests.push(request.url());
     });
     await page.route(FLASH_ROUTE, (route) =>
       route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "第一版只支援 .hex 韌體" }) }),
     );
 
     await page.setInputFiles("#firmware", firmwareFile("firmware.bin"));
-    const flashButton = page.locator("#flashButton");
-    if (await flashButton.isEnabled()) await flashButton.click();
-    await page.waitForTimeout(500);
-    await expect(page.locator("body")).not.toHaveClass(/busy/);
 
-    expect(flashRequests).toEqual([]);
+    const flashButton = page.locator("#flashButton");
+    await expect(flashButton).toBeDisabled();
+    await expect(page.locator("#fileHint")).toHaveText("只支援 .hex 韌體，請重新選擇");
+    const line = page.locator(".log-line", { hasText: "只支援 .hex 韌體，請重新選擇" });
+    await expect(line).toHaveCount(1);
+    await expect(line).toHaveClass(/error/);
+    await expect(page.locator('.station[data-side="L"]')).toBeEnabled();
+    await expect(page.locator('.station[data-side="R"]')).toBeEnabled();
+
+    const lockedByClick = await page.evaluate(() => {
+      const button = document.querySelector<HTMLButtonElement>("#flashButton")!;
+      button.disabled = false;
+      button.click();
+      return document.body.classList.contains("busy");
+    });
+    expect(lockedByClick).toBe(false);
+
+    expect(apiRequests).toEqual([]);
+  });
+
+  test("picking a .hex file after a rejected .bin restores normal flashing", async ({ page }) => {
+    await gotoApp(page);
+    await page.route(FLASH_ROUTE, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: NDJSON,
+        body: ndjson([
+          { level: "success", message: "L 側燒錄成功", done: true, success: true, state: defaultState({ leftCount: 1 }) },
+        ]),
+      }),
+    );
+
+    await page.setInputFiles("#firmware", firmwareFile("firmware.bin"));
+    await expect(page.locator("#flashButton")).toBeDisabled();
+
+    await page.setInputFiles("#firmware", firmwareFile("firmware.HEX"));
+    await expect(page.locator("#flashButton")).toBeEnabled();
+    await expect(page.locator("#fileHint")).toHaveText(/KB · 僅本次作業/);
+
+    await page.locator("#flashButton").click();
+
+    await expect(page.locator("#terminal .log-line").last()).toHaveText("L 側燒錄成功");
+    await expect(page.locator("#leftCount")).toHaveText("1");
+    await expectIdle(page);
   });
 });

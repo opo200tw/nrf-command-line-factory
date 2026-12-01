@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -17,6 +20,7 @@ const (
 	flashAbortedMessage   = "燒錄已被強制中止，目標可能只寫入一部分，請重新燒錄"
 	flashTimeoutMessage   = "燒錄逾時，已停止 nrfutil"
 	installAbortedMessage = "安裝已被強制中止"
+	installTimeoutMessage = "安裝逾時"
 	detectAbortedMessage  = "偵測已被強制中止"
 	detectTimeoutMessage  = "偵測逾時"
 )
@@ -180,6 +184,39 @@ func TestAbortOperationsFailsRunningInstall(t *testing.T) {
 		t.Fatalf("last event = %+v, want error %q", last, installAbortedMessage)
 	}
 	if last.State == nil || last.State.Busy || application.isBusy() {
+		t.Errorf("state = %+v, isBusy = %v", last.State, application.isBusy())
+	}
+}
+
+func TestInstallTimeoutHasItsOwnMessage(t *testing.T) {
+	started := make(chan []string, 1)
+	application := newApp("nrfutil", blockingRunner(started), false, "缺 device command")
+	var probeCalls atomic.Int32
+	application.probe = func(string) toolStatus {
+		probeCalls.Add(1)
+		return toolStatus{message: "逾時後重新檢查"}
+	}
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	application.opCtx = expired
+
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		application.handleInstallDevice(recorder, httptest.NewRequest(http.MethodPost, "/api/install-device", nil))
+		close(done)
+	}()
+	waitFor(t, done, "install handler to return after its deadline")
+
+	events := decodeEvents(t, recorder.Body.Bytes())
+	last := events[len(events)-1]
+	if last.Level != "error" || !last.Done || last.Success || last.Message != installTimeoutMessage {
+		t.Fatalf("last event = %+v, want error %q", last, installTimeoutMessage)
+	}
+	if got := probeCalls.Load(); got != 1 {
+		t.Errorf("preflight probe ran %d time(s) after a timeout, want 1", got)
+	}
+	if last.State == nil || last.State.Busy || last.State.ToolMessage != "逾時後重新檢查" || application.isBusy() {
 		t.Errorf("state = %+v, isBusy = %v", last.State, application.isBusy())
 	}
 }
@@ -374,7 +411,7 @@ func TestWaitUntilIdle(t *testing.T) {
 	t.Run("idle returns at once", func(t *testing.T) {
 		application := newApp("nrfutil", nil, true, "ready")
 		begin := time.Now()
-		if reason := waitUntilIdle(application, nil, time.Minute); reason != "" {
+		if reason := waitUntilIdle(application, nil, time.Minute, io.Discard); reason != "" {
 			t.Fatalf("reason = %q, want empty", reason)
 		}
 		if elapsed := time.Since(begin); elapsed > 500*time.Millisecond {
@@ -390,7 +427,7 @@ func TestWaitUntilIdle(t *testing.T) {
 			application.clearBusy(gen)
 		}()
 		begin := time.Now()
-		if reason := waitUntilIdle(application, make(chan os.Signal), time.Minute); reason != "" {
+		if reason := waitUntilIdle(application, make(chan os.Signal), time.Minute, io.Discard); reason != "" {
 			t.Fatalf("reason = %q, want empty", reason)
 		}
 		if elapsed := time.Since(begin); elapsed < 100*time.Millisecond || elapsed > 2*time.Second {
@@ -403,7 +440,7 @@ func TestWaitUntilIdle(t *testing.T) {
 		application.beginFlash()
 		sig := make(chan os.Signal, 1)
 		sig <- os.Interrupt
-		reason := waitUntilIdle(application, sig, time.Minute)
+		reason := waitUntilIdle(application, sig, time.Minute, io.Discard)
 		if want := "收到 " + os.Interrupt.String(); reason != want {
 			t.Fatalf("reason = %q, want %q", reason, want)
 		}
@@ -416,12 +453,68 @@ func TestWaitUntilIdle(t *testing.T) {
 		application := newApp("nrfutil", nil, true, "ready")
 		application.beginFlash()
 		begin := time.Now()
-		reason := waitUntilIdle(application, nil, 150*time.Millisecond)
+		reason := waitUntilIdle(application, nil, 150*time.Millisecond, io.Discard)
 		if reason != "等待逾時" {
 			t.Fatalf("reason = %q, want 等待逾時", reason)
 		}
 		if elapsed := time.Since(begin); elapsed < 150*time.Millisecond || elapsed > 2*time.Second {
 			t.Fatalf("gave up after %v, want about 150ms", elapsed)
+		}
+	})
+}
+
+func TestWaitUntilIdleOnlyInterruptForces(t *testing.T) {
+	t.Run("SIGTERM keeps waiting until the operation finishes", func(t *testing.T) {
+		application := newApp("nrfutil", nil, true, "ready")
+		gen, _ := application.beginFlash()
+		sig := make(chan os.Signal)
+		go func() {
+			sig <- syscall.SIGTERM
+			time.Sleep(100 * time.Millisecond)
+			application.clearBusy(gen)
+		}()
+		var out bytes.Buffer
+		if reason := waitUntilIdle(application, sig, time.Minute, &out); reason != "" {
+			t.Fatalf("reason = %q, want empty (no forced stop)", reason)
+		}
+		if !strings.Contains(out.String(), stopRequestNotice) {
+			t.Fatalf("output = %q, want the still-waiting notice", out.String())
+		}
+	})
+
+	t.Run("SIGTERM then interrupt forces", func(t *testing.T) {
+		application := newApp("nrfutil", nil, true, "ready")
+		application.beginFlash()
+		sig := make(chan os.Signal)
+		go func() {
+			sig <- syscall.SIGTERM
+			sig <- os.Interrupt
+		}()
+		reason := waitUntilIdle(application, sig, time.Minute, io.Discard)
+		if want := "收到 " + os.Interrupt.String(); reason != want {
+			t.Fatalf("reason = %q, want %q", reason, want)
+		}
+		if !application.isBusy() {
+			t.Fatal("waitUntilIdle must not release busy itself")
+		}
+	})
+
+	t.Run("notice is printed once", func(t *testing.T) {
+		application := newApp("nrfutil", nil, true, "ready")
+		gen, _ := application.beginFlash()
+		sig := make(chan os.Signal)
+		go func() {
+			for range 3 {
+				sig <- syscall.SIGTERM
+			}
+			application.clearBusy(gen)
+		}()
+		var out bytes.Buffer
+		if reason := waitUntilIdle(application, sig, time.Minute, &out); reason != "" {
+			t.Fatalf("reason = %q, want empty", reason)
+		}
+		if n := strings.Count(out.String(), stopRequestNotice); n != 1 {
+			t.Fatalf("notice printed %d times, want 1; output = %q", n, out.String())
 		}
 	})
 }

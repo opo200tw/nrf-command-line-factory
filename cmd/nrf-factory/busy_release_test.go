@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -74,7 +75,7 @@ func TestFinishedHandlerDoesNotReleaseLaterOperation(t *testing.T) {
 			name:    "tool",
 			marker:  `"toolReady"`,
 			handler: func(application *app) http.HandlerFunc { return application.handleTool },
-			request: func() *http.Request { return toolRequest(t, "nrfutil", "fake-binary") },
+			request: func() *http.Request { return toolRequest(t, "nrfutil", fakeToolBinary()) },
 		},
 		{
 			name:    "install-device",
@@ -199,24 +200,36 @@ func TestHandlerPanicReleasesBusy(t *testing.T) {
 		}
 		panic(boom)
 	}
+	var probedTool string
 	cases := []struct {
-		name string
-		call func(application *app)
+		name  string
+		call  func(application *app)
+		after func(t *testing.T)
 	}{
 		{"flash", func(application *app) {
 			application.handleFlash(httptest.NewRecorder(), flashRequest(t, "L", "app.hex", ":00000001FF\n"))
-		}},
+		}, nil},
 		{"tool", func(application *app) {
-			application.probe = func(string) toolStatus { panic(boom) }
-			application.handleTool(httptest.NewRecorder(), toolRequest(t, "nrfutil", "fake-binary"))
+			application.probe = func(path string) toolStatus {
+				probedTool = path
+				panic(boom)
+			}
+			application.handleTool(httptest.NewRecorder(), toolRequest(t, "nrfutil", fakeToolBinary()))
+		}, func(t *testing.T) {
+			if probedTool == "" {
+				t.Fatal("probe never ran")
+			}
+			if _, err := os.Lstat(probedTool); !os.IsNotExist(err) {
+				t.Errorf("unadopted upload %q still exists, Lstat err = %v", probedTool, err)
+			}
 		}},
 		{"install-device", func(application *app) {
 			application.handleInstallDevice(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/install-device", nil))
-		}},
+		}, nil},
 		{"detect", func(application *app) {
 			application.run = func(context.Context, string, []string, io.Writer) error { panic(boom) }
 			application.handleDetect(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/detect", nil))
-		}},
+		}, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -232,6 +245,9 @@ func TestHandlerPanicReleasesBusy(t *testing.T) {
 			}()
 			if application.isBusy() {
 				t.Fatal("busy still held after the handler panicked")
+			}
+			if tc.after != nil {
+				tc.after(t)
 			}
 		})
 	}
