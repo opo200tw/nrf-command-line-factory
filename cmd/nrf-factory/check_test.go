@@ -79,7 +79,7 @@ func TestRunCheckAllPass(t *testing.T) {
 		"[PASS] nrfutil device：nrfutil-device 2.8.0",
 		"[PASS] J-Link 軟體：V9.24a",
 		"[INFO] J-Link 建議版本：V9.24a",
-		"[PASS] J-Link：000802009570",
+		"[PASS] J-Link：000000000123",
 		"檢查通過",
 	})
 	if list.calls != 1 {
@@ -156,7 +156,7 @@ func TestRunCheckJLinkSoftwareMissing(t *testing.T) {
 		"[PASS] nrfutil device：nrfutil-device 2.8.0",
 		"[FAIL] J-Link 軟體：找不到 SEGGER J-Link",
 		"[INFO] J-Link 建議版本：V9.24a",
-		"[PASS] J-Link：000802009570",
+		"[PASS] J-Link：000000000123",
 		"檢查未通過",
 	})
 }
@@ -249,7 +249,7 @@ exit 1
 	want := "[PASS] nrfutil：" + nrfutil + " · nrfutil 8.0.0\n" +
 		"[PASS] nrfutil device：nrfutil-device 2.8.0\n" +
 		"[PASS] J-Link 軟體：V7.94\n" +
-		"[PASS] J-Link：000802009570\n" +
+		"[PASS] J-Link：000000000123\n" +
 		"檢查通過\n"
 	if out.String() != want {
 		t.Fatalf("output:\n%s\nwant:\n%s", out.String(), want)
