@@ -1473,19 +1473,19 @@ func nrfutilBinaryName() string {
 	return "nrfutil"
 }
 
-// bundledNRFUtilDirs lists directories that may hold a bundled nrfutil under a
-// 3rd/ folder shipped with the release (next to the executable) or the working
-// directory.
+var executablePath = os.Executable
+
+// bundledNRFUtilDirs lists the 3rd/ folders shipped with the release: next to
+// the executable and one level up. The working directory is never searched,
+// because launching from a shared or download folder would otherwise run (and
+// un-quarantine) whatever 3rd/nrfutil someone left there.
 func bundledNRFUtilDirs() []string {
-	var dirs []string
-	if exe, err := os.Executable(); err == nil {
-		exeDir := filepath.Dir(exe)
-		dirs = append(dirs, filepath.Join(exeDir, "3rd"), filepath.Join(exeDir, "..", "3rd"))
+	exe, err := executablePath()
+	if err != nil {
+		return nil
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		dirs = append(dirs, filepath.Join(cwd, "3rd"))
-	}
-	return dirs
+	exeDir := filepath.Dir(exe)
+	return []string{filepath.Join(exeDir, "3rd"), filepath.Join(exeDir, "..", "3rd")}
 }
 
 // findBundledNRFUtil returns the first bundled nrfutil executable found in dirs.
