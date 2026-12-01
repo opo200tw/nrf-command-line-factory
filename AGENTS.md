@@ -24,9 +24,11 @@ Write no comments by default. Keep a comment only when it records a reason the c
 
 Isolate hardware access behind interfaces and use fakes in routine tests. Clearly identify tests requiring an attached nRF device in the pull request.
 
-## Windows Verification via Parallels (prlctl)
+## Windows Verification
 
-Windows-side checks run against the local Parallels VM named `Windows 11`, driven purely from the Mac CLI with `prlctl`. The reliable patterns and known traps live in the `my-windows-parallels-verify` skill; the full verified record is in `.docs/reviews/windows-parallels-verification.md`.
+Before starting a Windows-side check, look it up in `docs/TESTING.md` to see which tier it belongs to: Mac-only checks and the CI `windows-test` job need no VM, and only third-tier items (interactive desktop, real console window, USB device, or installer) need the local VM or real hardware.
+
+Those checks run against the local Parallels VM named `Windows 11`, driven purely from the Mac CLI with `prlctl`. The reliable patterns and known traps live in the `my-windows-parallels-verify` skill, checked in under `.claude/skills/`; the full verified record is in `.docs/reviews/windows-parallels-verification.md`.
 
 ## Commit & Pull Request Guidelines
 
