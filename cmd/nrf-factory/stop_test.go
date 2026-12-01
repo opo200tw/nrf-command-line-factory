@@ -1,0 +1,427 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const (
+	flashAbortedMessage   = "燒錄已被強制中止，目標可能只寫入一部分，請重新燒錄"
+	flashTimeoutMessage   = "燒錄逾時，已停止 nrfutil"
+	installAbortedMessage = "安裝已被強制中止"
+	detectAbortedMessage  = "偵測已被強制中止"
+	detectTimeoutMessage  = "偵測逾時"
+)
+
+// blockingRunner answers `device list` and then blocks every other command
+// until its context ends, the way a real nrfutil is killed by execCommand.
+// started receives the args of each blocked command.
+func blockingRunner(started chan<- []string) commandRunner {
+	return func(ctx context.Context, _ string, args []string, output io.Writer) error {
+		if len(args) > 1 && args[1] == "list" {
+			_, _ = io.WriteString(output, oneJLink)
+			return nil
+		}
+		started <- append([]string(nil), args...)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+}
+
+func waitFor[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		panic("unreachable")
+	}
+}
+
+// A forced stop must end the running flash as a failure: error event with the
+// "partly written" warning, no count, busy released, temporary firmware gone.
+func TestAbortOperationsFailsRunningFlash(t *testing.T) {
+	started := make(chan []string, 1)
+	application := newApp("nrfutil", blockingRunner(started), true, "ready")
+
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		application.handleFlash(recorder, flashRequest(t, "R", "app.hex", ":00000001FF\n"))
+		close(done)
+	}()
+	args := waitFor(t, started, "program stage")
+	firmwarePath := args[indexOf(args, "--firmware")+1]
+	if _, err := os.Stat(firmwarePath); err != nil {
+		t.Fatalf("temporary firmware missing during program: %v", err)
+	}
+	if !application.isBusy() {
+		t.Fatal("not busy during program")
+	}
+
+	application.abortOperations()
+	waitFor(t, done, "flash handler to return after abort")
+
+	events := decodeEvents(t, recorder.Body.Bytes())
+	last := events[len(events)-1]
+	if last.Level != "error" || !last.Done || last.Success {
+		t.Fatalf("last event = %+v", last)
+	}
+	if last.Message != flashAbortedMessage {
+		t.Errorf("message = %q, want %q", last.Message, flashAbortedMessage)
+	}
+	if last.State == nil || last.State.LeftCount != 0 || last.State.RightCount != 0 || last.State.Busy {
+		t.Errorf("state = %+v, want both counts 0 and not busy", last.State)
+	}
+	if application.isBusy() {
+		t.Error("still busy after the aborted flash returned")
+	}
+	if _, err := os.Stat(firmwarePath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("temporary firmware still present after abort (stat err = %v)", err)
+	}
+}
+
+// The handler's own timeout must keep its own message, so the operator can
+// tell "nrfutil hung" apart from "someone forced a stop".
+func TestFlashTimeoutKeepsItsOwnMessage(t *testing.T) {
+	started := make(chan []string, 1)
+	application := newApp("nrfutil", blockingRunner(started), true, "ready")
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	application.opCtx = expired
+
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		application.handleFlash(recorder, flashRequest(t, "L", "app.hex", ":00000001FF\n"))
+		close(done)
+	}()
+	// In a goroutine so a flash that ignores opCtx fails here instead of
+	// hanging the suite for the full flashTimeout.
+	waitFor(t, done, "flash handler to return after its deadline")
+
+	events := decodeEvents(t, recorder.Body.Bytes())
+	last := events[len(events)-1]
+	if last.Level != "error" || !last.Done || last.Success || last.Message != flashTimeoutMessage {
+		t.Fatalf("last event = %+v, want error %q", last, flashTimeoutMessage)
+	}
+	if last.State == nil || last.State.LeftCount != 0 || last.State.Busy || application.isBusy() {
+		t.Errorf("state = %+v, isBusy = %v", last.State, application.isBusy())
+	}
+}
+
+// Closing the browser tab must NOT abort a write; only abortOperations may.
+// (The request-cancellation test covers the success path; this pins that the
+// two cancellation sources stay separate after the opCtx change.)
+func TestRequestCancellationIsNotAnAbort(t *testing.T) {
+	started := make(chan []string, 1)
+	application := newApp("nrfutil", blockingRunner(started), true, "ready")
+
+	requestCtx, cancelRequest := context.WithCancel(context.Background())
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		application.handleFlash(recorder, flashRequest(t, "L", "app.hex", ":00000001FF\n").WithContext(requestCtx))
+		close(done)
+	}()
+	waitFor(t, started, "program stage")
+
+	cancelRequest()
+	select {
+	case <-done:
+		t.Fatal("flash ended when only the HTTP request was cancelled")
+	case <-time.After(150 * time.Millisecond):
+	}
+	if !application.isBusy() {
+		t.Fatal("busy released when only the HTTP request was cancelled")
+	}
+
+	application.abortOperations()
+	waitFor(t, done, "flash handler to return after abort")
+}
+
+func TestAbortOperationsFailsRunningInstall(t *testing.T) {
+	started := make(chan []string, 1)
+	application := newApp("nrfutil", blockingRunner(started), false, "缺 device command")
+	var probeCalls atomic.Int32
+	application.probe = func(string) toolStatus {
+		probeCalls.Add(1)
+		return toolStatus{message: "仍缺 device command"}
+	}
+
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		application.handleInstallDevice(recorder, httptest.NewRequest(http.MethodPost, "/api/install-device", nil))
+		close(done)
+	}()
+	waitFor(t, started, "install to start")
+	application.abortOperations()
+	waitFor(t, done, "install handler to return after abort")
+
+	// The re-probe runs real tools and can take seconds; a forced stop must not
+	// wait for it.
+	if got := probeCalls.Load(); got != 0 {
+		t.Errorf("preflight probe ran %d time(s) after a forced stop", got)
+	}
+
+	events := decodeEvents(t, recorder.Body.Bytes())
+	last := events[len(events)-1]
+	if last.Level != "error" || !last.Done || last.Success || last.Message != installAbortedMessage {
+		t.Fatalf("last event = %+v, want error %q", last, installAbortedMessage)
+	}
+	if last.State == nil || last.State.Busy || application.isBusy() {
+		t.Errorf("state = %+v, isBusy = %v", last.State, application.isBusy())
+	}
+}
+
+func TestAbortOperationsEndsRunningDetect(t *testing.T) {
+	started := make(chan []string, 1)
+	// Block on the very first command (device list) as well.
+	runner := func(ctx context.Context, _ string, args []string, _ io.Writer) error {
+		started <- args
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	application := newApp("nrfutil", runner, true, "ready")
+
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		application.handleDetect(recorder, httptest.NewRequest(http.MethodPost, "/api/detect", nil))
+		close(done)
+	}()
+	waitFor(t, started, "detect to start")
+	application.abortOperations()
+	waitFor(t, done, "detect handler to return after abort")
+
+	if application.isBusy() {
+		t.Error("still busy after the aborted detect returned")
+	}
+	result := decodeDetect(t, recorder)
+	if result.JLink.Found || result.JLink.Message != detectAbortedMessage {
+		t.Errorf("jlink = %+v, want not found with %q", result.JLink, detectAbortedMessage)
+	}
+	if result.MCU.Found {
+		t.Errorf("mcu = %+v, want not found", result.MCU)
+	}
+}
+
+func decodeDetect(t *testing.T, recorder *httptest.ResponseRecorder) detectResult {
+	t.Helper()
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var result detectResult
+	if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode %q: %v", recorder.Body.String(), err)
+	}
+	return result
+}
+
+// Aborted while reading the MCU: the probe was found, so only the MCU row may
+// carry the stop message, and it must not claim the chip is unpowered.
+func TestAbortDuringDetectMCUStage(t *testing.T) {
+	started := make(chan []string, 1)
+	application := newApp("nrfutil", blockingRunner(started), true, "ready")
+
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		application.handleDetect(recorder, httptest.NewRequest(http.MethodPost, "/api/detect", nil))
+		close(done)
+	}()
+	if args := waitFor(t, started, "device-info to start"); args[1] != "device-info" {
+		t.Fatalf("blocked command = %v, want device-info", args)
+	}
+	application.abortOperations()
+	waitFor(t, done, "detect handler to return after abort")
+
+	result := decodeDetect(t, recorder)
+	if !result.JLink.Found {
+		t.Errorf("jlink = %+v, want found", result.JLink)
+	}
+	if result.MCU.Found || result.MCU.Message != detectAbortedMessage {
+		t.Errorf("mcu = %+v, want not found with %q", result.MCU, detectAbortedMessage)
+	}
+}
+
+func TestDetectTimeoutHasItsOwnMessage(t *testing.T) {
+	started := make(chan []string, 1)
+	runner := func(ctx context.Context, _ string, args []string, _ io.Writer) error {
+		started <- args
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	application := newApp("nrfutil", runner, true, "ready")
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	application.opCtx = expired
+
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		application.handleDetect(recorder, httptest.NewRequest(http.MethodPost, "/api/detect", nil))
+		close(done)
+	}()
+	waitFor(t, done, "detect handler to return after its deadline")
+
+	if result := decodeDetect(t, recorder); result.JLink.Message != detectTimeoutMessage {
+		t.Errorf("jlink = %+v, want %q", result.JLink, detectTimeoutMessage)
+	}
+}
+
+// Once shutdown has begun nothing new may start nrfutil, even though no
+// operation is running: a request that was still uploading when the signal
+// arrived would otherwise start a write main no longer waits for.
+func TestStopAcceptingRejectsNewOperations(t *testing.T) {
+	isolateTemp(t)
+	var runnerCalls, probeCalls atomic.Int32
+	runner := func(context.Context, string, []string, io.Writer) error {
+		runnerCalls.Add(1)
+		return nil
+	}
+	application := newApp("nrfutil", runner, true, "ready")
+	application.probe = func(string) toolStatus {
+		probeCalls.Add(1)
+		return toolStatus{ready: true, deviceReady: true, message: "probed"}
+	}
+
+	application.stopAccepting()
+
+	rejected := []struct {
+		name    string
+		handler http.HandlerFunc
+		request *http.Request
+	}{
+		{"flash", application.handleFlash, flashRequest(t, "L", "app.hex", ":00000001FF\n")},
+		{"install-device", application.handleInstallDevice, httptest.NewRequest(http.MethodPost, "/api/install-device", nil)},
+		{"detect", application.handleDetect, httptest.NewRequest(http.MethodPost, "/api/detect", nil)},
+		{"tool", application.handleTool, toolRequest(t, "nrfutil", "fake-binary")},
+	}
+	for _, tc := range rejected {
+		recorder := httptest.NewRecorder()
+		tc.handler(recorder, tc.request)
+		if recorder.Code != http.StatusConflict {
+			t.Errorf("%s: status = %d, want %d, body = %s", tc.name, recorder.Code, http.StatusConflict, recorder.Body.String())
+		}
+		if application.isBusy() {
+			t.Errorf("%s: a rejected request left the app busy", tc.name)
+		}
+	}
+	if got := runnerCalls.Load(); got != 0 {
+		t.Errorf("nrfutil ran %d time(s) after stopAccepting", got)
+	}
+	if got := probeCalls.Load(); got != 0 {
+		t.Errorf("preflight probe ran %d time(s) after stopAccepting", got)
+	}
+	if command := application.currentCommand(); command != "nrfutil" {
+		t.Errorf("command changed to %q after stopAccepting", command)
+	}
+
+	// Reading state stays available so the UI can still render.
+	recorder := httptest.NewRecorder()
+	application.handleState(recorder, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	if recorder.Code != http.StatusOK {
+		t.Errorf("state: status = %d, want 200", recorder.Code)
+	}
+}
+
+// A flash that already started keeps running after stopAccepting; only new
+// operations are refused.
+func TestStopAcceptingLetsRunningFlashFinish(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	runner := func(_ context.Context, _ string, args []string, output io.Writer) error {
+		if args[1] == "list" {
+			_, _ = io.WriteString(output, oneJLink)
+			return nil
+		}
+		close(started)
+		<-release
+		return nil
+	}
+	application := newApp("nrfutil", runner, true, "ready")
+
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		application.handleFlash(recorder, flashRequest(t, "R", "app.hex", ":00000001FF\n"))
+		close(done)
+	}()
+	waitFor(t, started, "program stage")
+	application.stopAccepting()
+	close(release)
+	waitFor(t, done, "flash handler to return")
+
+	events := decodeEvents(t, recorder.Body.Bytes())
+	last := events[len(events)-1]
+	if !last.Done || !last.Success || last.State == nil || last.State.RightCount != 1 || last.State.Busy {
+		t.Fatalf("last event = %+v, state = %+v", last, last.State)
+	}
+}
+
+func TestWaitUntilIdle(t *testing.T) {
+	t.Run("idle returns at once", func(t *testing.T) {
+		application := newApp("nrfutil", nil, true, "ready")
+		begin := time.Now()
+		if reason := waitUntilIdle(application, nil, time.Minute); reason != "" {
+			t.Fatalf("reason = %q, want empty", reason)
+		}
+		if elapsed := time.Since(begin); elapsed > 500*time.Millisecond {
+			t.Fatalf("took %v for an idle app", elapsed)
+		}
+	})
+
+	t.Run("returns empty once the operation finishes", func(t *testing.T) {
+		application := newApp("nrfutil", nil, true, "ready")
+		application.beginFlash()
+		go func() {
+			time.Sleep(120 * time.Millisecond)
+			application.finishFlash("L", true)
+		}()
+		begin := time.Now()
+		if reason := waitUntilIdle(application, make(chan os.Signal), time.Minute); reason != "" {
+			t.Fatalf("reason = %q, want empty", reason)
+		}
+		if elapsed := time.Since(begin); elapsed < 100*time.Millisecond || elapsed > 2*time.Second {
+			t.Fatalf("returned after %v, want shortly after the 120ms operation", elapsed)
+		}
+	})
+
+	t.Run("signal while busy", func(t *testing.T) {
+		application := newApp("nrfutil", nil, true, "ready")
+		application.beginFlash()
+		sig := make(chan os.Signal, 1)
+		sig <- os.Interrupt
+		reason := waitUntilIdle(application, sig, time.Minute)
+		if want := "收到 " + os.Interrupt.String(); reason != want {
+			t.Fatalf("reason = %q, want %q", reason, want)
+		}
+		if !application.isBusy() {
+			t.Fatal("waitUntilIdle must not release busy itself")
+		}
+	})
+
+	t.Run("limit while busy", func(t *testing.T) {
+		application := newApp("nrfutil", nil, true, "ready")
+		application.beginFlash()
+		begin := time.Now()
+		reason := waitUntilIdle(application, nil, 150*time.Millisecond)
+		if reason != "等待逾時" {
+			t.Fatalf("reason = %q, want 等待逾時", reason)
+		}
+		if elapsed := time.Since(begin); elapsed < 150*time.Millisecond || elapsed > 2*time.Second {
+			t.Fatalf("gave up after %v, want about 150ms", elapsed)
+		}
+	})
+}

@@ -32,6 +32,15 @@ const (
 	toolUploadBytes = 128 << 20
 	flashTimeout    = 5 * time.Minute
 	installTimeout  = 10 * time.Minute
+	// killWaitDelay bounds how long a killed nrfutil may hold its output pipe.
+	killWaitDelay = 3 * time.Second
+	// abortGrace is how long a forced stop waits for the aborted handler to
+	// reap nrfutil and delete the temporary firmware before the process exits.
+	abortGrace = 10 * time.Second
+	// shutdownWaitLimit is how long a normal stop waits for a running operation.
+	// It is longer than every handler's own timeout, so the handler's deadline
+	// always fires first; it only guards against a handler that never returns.
+	shutdownWaitLimit = installTimeout + time.Minute
 )
 
 // Build metadata, injected via
@@ -58,6 +67,12 @@ type app struct {
 	toolReady   bool
 	deviceReady bool
 	toolMessage string
+	// stopping is set once shutdown begins; no new operation may start after.
+	stopping bool
+	// opCtx is the parent of every nrfutil run. abortOps cancels it, which
+	// kills the running nrfutil process tree; main does that on a forced stop.
+	opCtx    context.Context
+	abortOps context.CancelFunc
 }
 
 // toolStatus is what a preflight probe reports. deviceReady tracks the nrfutil
@@ -89,13 +104,29 @@ type apiEvent struct {
 }
 
 func newApp(command string, run commandRunner, ready bool, message string) *app {
+	opCtx, abortOps := context.WithCancel(context.Background())
 	return &app{
 		command:     command,
 		run:         run,
 		probe:       preflight,
 		toolReady:   ready,
 		toolMessage: message,
+		opCtx:       opCtx,
+		abortOps:    abortOps,
 	}
+}
+
+// opContext bounds one nrfutil operation. It is detached from the HTTP request
+// on purpose (a browser disconnect must not interrupt a hardware write) and
+// hangs off opCtx so a forced stop can still end it.
+func (a *app) opContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(a.opCtx, timeout)
+}
+
+// abortOperations ends whatever nrfutil operation is running. The target may be
+// left partly written, so only the forced-stop path calls it.
+func (a *app) abortOperations() {
+	a.abortOps()
 }
 
 func (a *app) routes() http.Handler {
@@ -234,7 +265,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 
 	// Hardware writes must finish once started. a.busy prevents re-entry,
 	// while the timeout still places an upper bound on the operation.
-	ctx, cancel := context.WithTimeout(context.Background(), flashTimeout)
+	ctx, cancel := a.opContext(flashTimeout)
 	defer cancel()
 	err = a.program(ctx, stream, tempPath)
 	_ = stream.flushPending()
@@ -247,8 +278,11 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	}
 
 	message := "燒錄失敗：" + err.Error()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		message = "燒錄逾時，已停止 nrfutil"
+	case errors.Is(ctx.Err(), context.Canceled):
+		message = "燒錄已被強制中止，目標可能只寫入一部分，請重新燒錄"
 	}
 	_ = stream.event("error", message, true, false, &state)
 }
@@ -324,18 +358,24 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 	stream := newEventWriter(w)
 	_ = stream.event("info", "安裝 nrfutil device 命令…", false, false, nil)
 
-	ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
+	ctx, cancel := a.opContext(installTimeout)
 	defer cancel()
 	runErr := a.run(ctx, command, []string{"install", "device"}, stream)
 	_ = stream.flushPending()
 
-	status := a.probe(command)
-	a.mu.Lock()
-	a.toolReady = status.ready
-	a.deviceReady = status.deviceReady
-	a.toolMessage = status.message
-	a.busy = false
-	a.mu.Unlock()
+	if errors.Is(ctx.Err(), context.Canceled) {
+		// A forced stop is ending the process; skip the slow re-probe so the
+		// handler returns inside the abort grace period.
+		a.clearBusy()
+	} else {
+		status := a.probe(command)
+		a.mu.Lock()
+		a.toolReady = status.ready
+		a.deviceReady = status.deviceReady
+		a.toolMessage = status.message
+		a.busy = false
+		a.mu.Unlock()
+	}
 	state := a.currentSnapshot()
 
 	if runErr == nil {
@@ -343,8 +383,11 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	message := "安裝失敗：" + runErr.Error()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		message = "安裝逾時"
+	case errors.Is(ctx.Err(), context.Canceled):
+		message = "安裝已被強制中止"
 	}
 	_ = stream.event("error", message, true, false, &state)
 }
@@ -382,7 +425,7 @@ func (a *app) handleDetect(w http.ResponseWriter, r *http.Request) {
 	defer a.clearBusy()
 
 	command := a.currentCommand()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := a.opContext(30 * time.Second)
 	defer cancel()
 
 	// Stage 1: the J-Link debug probe.
@@ -393,6 +436,9 @@ func (a *app) handleDetect(w http.ResponseWriter, r *http.Request) {
 		message := "無法列舉 J-Link，請確認已安裝 nrfutil device 命令"
 		if detail != "" {
 			message = "無法列舉 J-Link：" + detail
+		}
+		if stopped := detectStopMessage(ctx); stopped != "" {
+			message = stopped
 		}
 		writeJSON(w, http.StatusOK, detectResult{
 			JLink: detectCheck{Message: message},
@@ -438,11 +484,28 @@ func (a *app) handleDetect(w http.ResponseWriter, r *http.Request) {
 	var infoOut bytes.Buffer
 	infoArgs := []string{"device", "device-info", "--serial-number", serial, "--json"}
 	if err := a.run(ctx, command, infoArgs, &infoOut); err != nil {
-		result.MCU = detectCheck{Message: "讀不到 MCU（晶片未連接或未供電）"}
+		message := "讀不到 MCU（晶片未連接或未供電）"
+		if stopped := detectStopMessage(ctx); stopped != "" {
+			message = stopped
+		}
+		result.MCU = detectCheck{Message: message}
 	} else {
 		result.MCU = detectCheck{Found: true, Message: "MCU 已連接"}
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+// detectStopMessage explains a detect run that failed because its context
+// ended, so a timeout or a forced stop is not reported as a missing probe or
+// an unpowered chip. It returns "" when the context is still live.
+func detectStopMessage(ctx context.Context) string {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return "偵測逾時"
+	case errors.Is(ctx.Err(), context.Canceled):
+		return "偵測已被強制中止"
+	}
+	return ""
 }
 
 func saveToolBinary(file io.Reader, header *multipart.FileHeader) (string, error) {
@@ -506,11 +569,20 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 func (a *app) beginFlash() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.busy {
+	if a.busy || a.stopping {
 		return false
 	}
 	a.busy = true
 	return true
+}
+
+// stopAccepting refuses every operation that has not started yet. main calls it
+// when shutdown begins, so a request still uploading at that moment cannot
+// start nrfutil after main has already decided nothing is running.
+func (a *app) stopAccepting() {
+	a.mu.Lock()
+	a.stopping = true
+	a.mu.Unlock()
 }
 
 func (a *app) finishFlash(side string, success bool) snapshot {
@@ -695,11 +767,26 @@ func (w *eventWriter) emitLocked(event apiEvent) error {
 	return nil
 }
 
+// execCommand runs nrfutil detached from the terminal's signals and kills its
+// whole process tree when ctx ends. nrfutil is a launcher that starts further
+// processes (nrfutil -> nrfutil -> nrfutil-device); killing only the first one
+// would leave the others writing to the target.
 func execCommand(ctx context.Context, name string, args []string, output io.Writer) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdout = output
 	cmd.Stderr = output
-	return cmd.Run()
+	isolateCommand(cmd)
+	cmd.Cancel = func() error { return killCommandTree(cmd) }
+	// A surviving descendant could keep the output pipe open; do not let that
+	// block Wait forever after the kill.
+	cmd.WaitDelay = killWaitDelay
+	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
+		// nrfutil itself exited successfully; only a leftover descendant kept
+		// the output pipe open. That is not a failed operation.
+		return nil
+	}
+	return err
 }
 
 func probeNRFUtil(command string) toolStatus {
@@ -1195,30 +1282,51 @@ func main() {
 		}
 	}
 
+	application.stopAccepting()
+	forced := false
 	if application.isBusy() {
-		fmt.Println("燒錄仍在進行，等待完成後才停止（再按一次 Ctrl+C 可強制停止）")
-		ticker := time.NewTicker(200 * time.Millisecond)
-		timeout := time.NewTimer(flashTimeout)
-	waitForFlash:
-		for application.isBusy() {
-			select {
-			case s := <-sigCh:
-				fmt.Printf("收到 %s，強制停止\n", s)
-				break waitForFlash
-			case <-ticker.C:
-			case <-timeout.C:
-				fmt.Println("等待燒錄完成逾時，強制停止")
-				break waitForFlash
+		fmt.Println("作業仍在進行，等待完成後才停止（再按一次 Ctrl+C 可強制停止）")
+		if reason := waitUntilIdle(application, sigCh, shutdownWaitLimit); reason != "" {
+			forced = true
+			fmt.Println(reason + "，強制停止：中止 nrfutil；若正在燒錄，目標可能只寫入一部分，請重新燒錄")
+			application.abortOperations()
+			// Wait for the aborted handler to reap nrfutil and release busy (a
+			// nil signal channel means only the grace period ends the wait).
+			// server.Shutdown below then lets that handler send its final
+			// event and run its cleanup, which deletes the temporary firmware.
+			if waitUntilIdle(application, nil, abortGrace) != "" {
+				log.Print("nrfutil 未在期限內結束")
 			}
 		}
-		ticker.Stop()
-		timeout.Stop()
 	}
 
 	session.kill()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		log.Printf("shutdown: %v", err)
 	}
+	cancel()
+	if forced {
+		// A forced stop is not a clean exit; scripts must be able to tell.
+		os.Exit(1)
+	}
+}
+
+// waitUntilIdle blocks until no operation is running and returns "". It gives
+// up early and returns the reason when a signal arrives on sig or limit passes.
+func waitUntilIdle(a *app, sig <-chan os.Signal, limit time.Duration) string {
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	timeout := time.NewTimer(limit)
+	defer timeout.Stop()
+	for a.isBusy() {
+		select {
+		case s := <-sig:
+			return fmt.Sprintf("收到 %s", s)
+		case <-ticker.C:
+		case <-timeout.C:
+			return "等待逾時"
+		}
+	}
+	return ""
 }

@@ -1,0 +1,364 @@
+//go:build !windows
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// These tests build the real binary and drive main() the way an operator's
+// terminal does: Ctrl+C is a SIGINT to the whole foreground process group.
+// nrfutil is replaced by a shell script with the same three-process shape, so
+// no probe or target is touched. Skipped with -short (they build and wait).
+
+// fakeNRFUtilScript answers the calls the app makes and, for `device program`,
+// runs launcher -> core -> device in the foreground with default signal
+// handling. FAKE_DIR receives the pid files; FAKE_SECONDS is the write time.
+const fakeNRFUtilScript = `#!/bin/sh
+case "$1" in
+  __device) echo $$ > "$FAKE_DIR/device.pid"; exec sleep "$FAKE_SECONDS" ;;
+  __core)   echo $$ > "$FAKE_DIR/core.pid"; "$0" __device; exit $? ;;
+esac
+case "$1 $2" in
+  "--version "*) echo "nrfutil 0.0.0-fake" ;;
+  "device --version") echo "nrfutil-device 0.0.0-fake" ;;
+  "device list") echo '{"type":"info","data":{"devices":[{"serialNumber":"FAKE0001","traits":{"jlink":true}}]}}' ;;
+  "device program")
+    echo $$ > "$FAKE_DIR/launcher.pid"
+    echo "Programming (fake)"
+    "$0" __core || exit $?
+    echo done > "$FAKE_DIR/finished"
+    echo "Verified (fake)"
+    ;;
+  *) echo "fake nrfutil: unexpected $*" >&2; exit 2 ;;
+esac
+`
+
+var (
+	buildAppOnce sync.Once
+	builtAppPath string
+	buildAppErr  error
+)
+
+// buildApp compiles the package under test once per test run.
+func buildApp(t *testing.T) string {
+	t.Helper()
+	buildAppOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "nrf-factory-stop-test-")
+		if err != nil {
+			buildAppErr = err
+			return
+		}
+		builtAppPath = filepath.Join(dir, "nrf-factory")
+		out, err := exec.Command("go", "build", "-o", builtAppPath, ".").CombinedOutput()
+		if err != nil {
+			buildAppErr = errors.New("go build: " + err.Error() + "\n" + string(out))
+		}
+	})
+	if buildAppErr != nil {
+		t.Fatal(buildAppErr)
+	}
+	return builtAppPath
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type runningApp struct {
+	t       *testing.T
+	cmd     *exec.Cmd
+	url     string
+	fakeDir string
+	tempDir string
+	console *syncBuffer
+	exited  chan error
+}
+
+// startApp launches the binary as the leader of its own process group, the
+// position it has when started from an interactive shell.
+func startApp(t *testing.T, writeSeconds string) *runningApp {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("builds and runs the real binary; skipped with -short")
+	}
+	binary := buildApp(t)
+	fakeDir := t.TempDir()
+	tempDir := t.TempDir()
+	script := filepath.Join(fakeDir, "nrfutil")
+	if err := os.WriteFile(script, []byte(fakeNRFUtilScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(binary, "-no-browser", "-addr", "127.0.0.1:0")
+	cmd.Dir = t.TempDir() // no 3rd/ folder here, so only NRFUTIL_PATH can win
+	cmd.Env = append(os.Environ(),
+		"NRFUTIL_PATH="+script,
+		"FAKE_DIR="+fakeDir,
+		"FAKE_SECONDS="+writeSeconds,
+		"TMPDIR="+tempDir,
+	)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	console := &syncBuffer{}
+	cmd.Stderr = console
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	app := &runningApp{t: t, cmd: cmd, fakeDir: fakeDir, tempDir: tempDir, console: console, exited: make(chan error, 1)}
+	t.Cleanup(func() {
+		// Never leave the app or a fake write behind, whatever the test did.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		for _, level := range treeLevels {
+			if pid, ok := app.pid(level); ok && alive(pid) {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+
+	urlCh := make(chan string, 1)
+	go func() {
+		scanner := bufio.NewScanner(stdout)
+		for scanner.Scan() {
+			line := scanner.Text()
+			_, _ = io.WriteString(console, line+"\n")
+			if rest, ok := strings.CutPrefix(line, "nRF Factory: "); ok {
+				urlCh <- strings.TrimSpace(rest)
+			}
+		}
+		app.exited <- cmd.Wait()
+	}()
+	select {
+	case app.url = <-urlCh:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("app did not print its URL; console:\n%s", console.String())
+	}
+
+	state, err := http.Get(app.url + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(state.Body)
+	state.Body.Close()
+	if !strings.Contains(string(body), `"command":"`+script+`"`) {
+		t.Fatalf("app is not using the fake nrfutil, refusing to flash: %s", body)
+	}
+	return app
+}
+
+func (a *runningApp) pid(level string) (int, bool) {
+	raw, err := os.ReadFile(filepath.Join(a.fakeDir, level+".pid"))
+	if err != nil {
+		return 0, false
+	}
+	var pid int
+	for _, c := range strings.TrimSpace(string(raw)) {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		pid = pid*10 + int(c-'0')
+	}
+	return pid, pid > 0
+}
+
+// startFlash posts a firmware and returns a channel with the full NDJSON body.
+func (a *runningApp) startFlash() <-chan string {
+	a.t.Helper()
+	var form bytes.Buffer
+	writer := multipart.NewWriter(&form)
+	_ = writer.WriteField("side", "L")
+	part, _ := writer.CreateFormFile("firmware", "app.hex")
+	_, _ = io.WriteString(part, ":00000001FF\n")
+	_ = writer.Close()
+
+	result := make(chan string, 1)
+	go func() {
+		response, err := http.Post(a.url+"/api/flash", writer.FormDataContentType(), &form)
+		if err != nil {
+			result <- "POST failed: " + err.Error()
+			return
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		result <- string(body)
+	}()
+	return result
+}
+
+// waitForWrite blocks until all three fake processes are running.
+func (a *runningApp) waitForWrite() map[string]int {
+	a.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		pids := map[string]int{}
+		for _, level := range treeLevels {
+			if pid, ok := a.pid(level); ok {
+				pids[level] = pid
+			}
+		}
+		if len(pids) == len(treeLevels) {
+			return pids
+		}
+		if time.Now().After(deadline) {
+			a.t.Fatalf("fake write did not start, have %v; console:\n%s", pids, a.console.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// ctrlC does what the terminal does: SIGINT to the app's process group.
+func (a *runningApp) ctrlC() {
+	a.t.Helper()
+	if err := syscall.Kill(-a.cmd.Process.Pid, syscall.SIGINT); err != nil {
+		a.t.Fatalf("signal process group: %v", err)
+	}
+}
+
+func (a *runningApp) waitExit(limit time.Duration) int {
+	a.t.Helper()
+	select {
+	case err := <-a.exited:
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return exitErr.ExitCode()
+		}
+		if err != nil {
+			a.t.Fatalf("wait: %v", err)
+		}
+		return 0
+	case <-time.After(limit):
+		a.t.Fatalf("app did not exit within %v; console:\n%s", limit, a.console.String())
+		return -1
+	}
+}
+
+func (a *runningApp) leftoverFirmware() []string {
+	matches, _ := filepath.Glob(filepath.Join(a.tempDir, "nrf-factory-*.hex"))
+	return matches
+}
+
+func lastLine(body string) string {
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	return lines[len(lines)-1]
+}
+
+// One Ctrl+C during a flash: the write must finish untouched, the count goes
+// up, and only then does the app exit cleanly.
+func TestCtrlCOnceWaitsForRunningFlash(t *testing.T) {
+	app := startApp(t, "3")
+	flash := app.startFlash()
+	pids := app.waitForWrite()
+
+	app.ctrlC()
+	time.Sleep(500 * time.Millisecond)
+	for _, level := range treeLevels {
+		if !alive(pids[level]) {
+			t.Fatalf("%s (pid %d) died from a single Ctrl+C; console:\n%s", level, pids[level], app.console.String())
+		}
+	}
+
+	// Shutdown has begun: nothing new may start while the flash finishes.
+	response, err := http.Post(app.url+"/api/detect", "application/json", nil)
+	if err != nil {
+		t.Fatalf("detect during shutdown: %v", err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusConflict {
+		t.Errorf("detect during shutdown: status = %d, want %d", response.StatusCode, http.StatusConflict)
+	}
+
+	var body string
+	select {
+	case body = <-flash:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("flash did not finish; console:\n%s", app.console.String())
+	}
+	if last := lastLine(body); !strings.Contains(last, `"success":true`) || !strings.Contains(last, `"leftCount":1`) {
+		t.Errorf("last flash event = %s", last)
+	}
+	if code := app.waitExit(10 * time.Second); code != 0 {
+		t.Errorf("exit code = %d, want 0; console:\n%s", code, app.console.String())
+	}
+	if _, err := os.Stat(filepath.Join(app.fakeDir, "finished")); err != nil {
+		t.Errorf("fake write did not run to completion: %v", err)
+	}
+	if left := app.leftoverFirmware(); len(left) != 0 {
+		t.Errorf("temporary firmware left behind: %v", left)
+	}
+}
+
+// A second Ctrl+C forces the stop: every nrfutil process is gone, the client
+// is told the target may be partly written, nothing is counted, the temporary
+// firmware is removed and the exit code says it was not a clean stop.
+func TestCtrlCTwiceKillsRunningFlash(t *testing.T) {
+	app := startApp(t, "60")
+	flash := app.startFlash()
+	pids := app.waitForWrite()
+
+	app.ctrlC()
+	time.Sleep(300 * time.Millisecond)
+	app.ctrlC()
+
+	begin := time.Now()
+	code := app.waitExit(abortGrace + 10*time.Second)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1; console:\n%s", code, app.console.String())
+	}
+	if elapsed := time.Since(begin); elapsed > abortGrace {
+		t.Errorf("forced stop took %v, want well inside abortGrace (%v)", elapsed, abortGrace)
+	}
+	assertTreeGone(t, pids)
+
+	body := waitFor(t, flash, "flash response")
+	last := lastLine(body)
+	if !strings.Contains(last, `"level":"error"`) || !strings.Contains(last, flashAbortedMessage) || !strings.Contains(last, `"leftCount":0`) {
+		t.Errorf("last flash event = %s", last)
+	}
+	if _, err := os.Stat(filepath.Join(app.fakeDir, "finished")); err == nil {
+		t.Error("fake write ran to completion despite the forced stop")
+	}
+	if left := app.leftoverFirmware(); len(left) != 0 {
+		t.Errorf("temporary firmware left behind: %v", left)
+	}
+	if console := app.console.String(); !strings.Contains(console, "強制停止") {
+		t.Errorf("console does not announce the forced stop:\n%s", console)
+	}
+}
+
+// With nothing running, one Ctrl+C is a clean, immediate exit.
+func TestCtrlCWhileIdleExitsCleanly(t *testing.T) {
+	app := startApp(t, "1")
+	app.ctrlC()
+	if code := app.waitExit(10 * time.Second); code != 0 {
+		t.Errorf("exit code = %d, want 0; console:\n%s", code, app.console.String())
+	}
+}
