@@ -814,8 +814,14 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 	// an erase attempt ends other than by failing to open the probe or being
 	// refused for readback protection, every failure is reported as erasedError
 	// so the operator is told the target no longer holds complete firmware.
+	//
+	// The target is reset before the erase: when the previous write had been
+	// aborted, erase --all on its own timed out waiting for RRAMC.READY in 8 of
+	// 52 runs and left the target unreachable until a manual recover (measured
+	// 2026-12-01 on macOS with an nRF54L target).
 	var openFailedSince time.Time
 	var shownSerial, serial string
+	var resetSerial string
 	touched, erased := false, false
 	fail := func(err error) error {
 		if touched {
@@ -844,20 +850,31 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		}
 		retrying := !openFailedSince.IsZero()
 		if eraseAll && !erased {
-			step = "erase"
-			args = []string{"device", "erase", "--all", "--serial-number", serial}
-			if !retrying {
-				_, _ = io.WriteString(output, "整片抹除…\n")
+			if resetSerial != serial {
+				step = "reset"
+				args = []string{"device", "reset", "--serial-number", serial}
+			} else {
+				step = "erase"
+				args = []string{"device", "erase", "--all", "--serial-number", serial}
+				if !retrying {
+					_, _ = io.WriteString(output, "整片抹除…\n")
+				}
 			}
 		}
+		held := retrying || step == "reset"
 		var tail tailBuffer
 		stepOutput := io.MultiWriter(&tail, output)
-		if retrying {
+		if held {
 			stepOutput = &tail
 		}
 		err := a.run(ctx, command, args, stepOutput)
+		if step == "reset" && err == nil {
+			resetSerial = serial
+			openFailedSince = time.Time{}
+			continue
+		}
 		showHeld := func() {
-			if retrying {
+			if held {
 				_, _ = output.Write(tail.buf)
 			}
 		}
@@ -878,6 +895,9 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 			err = fmt.Errorf("nrfutil %s: %w", step, err)
 			if ctx.Err() == nil && readbackProtected(tail.buf) {
 				return fail(&readbackProtectedError{err: err})
+			}
+			if ctx.Err() == nil && step == "reset" {
+				return &resetFailedError{err: err}
 			}
 			if !eraseAll && ctx.Err() == nil && strings.Contains(strings.ToLower(string(tail.buf)), "is in a protected") {
 				return &protectedRegionError{err: err}
@@ -919,13 +939,21 @@ func (e *readbackProtectedError) Unwrap() error { return e.err }
 
 const protectedNoProfileMessage = "目標的開機區受保護，需要整片抹除：請建立專案設定檔並把 erase 設為 all 後重新燒錄"
 
-const erasedNotice = "；目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄"
+const erasedNotice = "；目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄；重燒若仍失敗，可能需要由工程人員執行 nrfutil device recover"
 
 type erasedError struct{ err error }
 
 func (e *erasedError) Error() string { return e.err.Error() + erasedNotice }
 
 func (e *erasedError) Unwrap() error { return e.err }
+
+const resetFailedNotice = "；目標重置失敗，尚未抹除；接線與供電正常仍失敗時，可能需要由工程人員執行 nrfutil device recover"
+
+type resetFailedError struct{ err error }
+
+func (e *resetFailedError) Error() string { return e.err.Error() + resetFailedNotice }
+
+func (e *resetFailedError) Unwrap() error { return e.err }
 
 // A retry runs the same program step an operator would rerun by hand, so it
 // stays safe even if nrfutil prints one of these after a write has started.
