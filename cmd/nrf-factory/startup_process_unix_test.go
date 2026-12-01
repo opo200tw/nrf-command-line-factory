@@ -1,0 +1,232 @@
+//go:build !windows
+
+package main
+
+import (
+	"errors"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+type exitedApp struct {
+	code   int
+	stdout string
+	stderr string
+}
+
+func runAppToExit(t *testing.T, env []string, limit time.Duration, args ...string) (*exec.Cmd, <-chan exitedApp) {
+	t.Helper()
+	cmd := exec.Command(buildApp(t), args...)
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), env...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout := &syncBuffer{}
+	stderr := &syncBuffer{}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+
+	waited := make(chan error, 1)
+	go func() { waited <- cmd.Wait() }()
+	result := make(chan exitedApp, 1)
+	go func() {
+		var err error
+		select {
+		case err = <-waited:
+		case <-time.After(limit):
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			<-waited
+			result <- exitedApp{code: -1, stdout: stdout.String(), stderr: stderr.String()}
+			return
+		}
+		code := 0
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			code = exitErr.ExitCode()
+		} else if err != nil {
+			code = -2
+		}
+		result <- exitedApp{code: code, stdout: stdout.String(), stderr: stderr.String()}
+	}()
+	return cmd, result
+}
+
+func writeScript(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPortInUseFailsBeforePreflight(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the real binary; skipped with -short")
+	}
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	addr := held.Addr().String()
+
+	fakeDir := t.TempDir()
+	marker := filepath.Join(fakeDir, "nrfutil-ran")
+	script := filepath.Join(fakeDir, "nrfutil")
+	writeScript(t, script, `echo "$*" >> "`+marker+`"
+case "$1 $2" in
+  "--version "*) echo "nrfutil 0.0.0-fake" ;;
+  "device --version") echo "nrfutil-device 0.0.0-fake" ;;
+  *) exit 2 ;;
+esac
+`)
+	// A regressed binary runs preflight, which would otherwise find and run the host's JLinkExe.
+	writeScript(t, filepath.Join(fakeDir, "JLinkExe"), "exit 0\n")
+
+	_, result := runAppToExit(t, []string{
+		"NRFUTIL_PATH=" + script,
+		"PATH=" + fakeDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"TMPDIR=" + t.TempDir(),
+	}, 20*time.Second, "-no-browser", "-addr", addr)
+	got := <-result
+
+	if got.code != 1 {
+		t.Errorf("exit code = %d, want 1; stdout:\n%s\nstderr:\n%s", got.code, got.stdout, got.stderr)
+	}
+	want, _ := listenErrorMessage(addr, syscall.EADDRINUSE)
+	if !strings.Contains(got.stderr, want) {
+		t.Errorf("stderr does not carry the port-in-use message %q:\n%s", want, got.stderr)
+	}
+	if calls, err := os.ReadFile(marker); err == nil {
+		t.Errorf("nrfutil ran before the port-in-use error (preflight was not skipped); calls:\n%s", calls)
+	}
+}
+
+func TestCheckModeDoesNotServeOrOpenBrowser(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the real binary; skipped with -short")
+	}
+	const deviceList = `"device list") echo '{"type":"info","data":{"devices":[{"serialNumber":"FAKE0001","traits":{"jlink":true}}]}}' ;;`
+	cases := []struct {
+		name     string
+		device   string
+		wantCode int
+		want     []string
+	}{
+		{
+			name: "all pass",
+			device: `"device --version")
+    if [ "$3" = "--json" ]; then
+      echo '{"expectedVersion":{"version":"JLink_V9.24a"},"dependencies":[{"name":"JlinkARM","version":"JLink_V9.24a"}]}'
+    else
+      echo "nrfutil-device 2.8.0"
+    fi ;;`,
+			wantCode: 0,
+			want: []string{
+				"[PASS] nrfutil：{script} · nrfutil 8.0.0",
+				"[PASS] nrfutil device：nrfutil-device 2.8.0",
+				"[PASS] J-Link 軟體：V9.24a",
+				"[INFO] J-Link 建議版本：V9.24a",
+				"[PASS] J-Link：FAKE0001",
+				"檢查通過",
+			},
+		},
+		{
+			name:     "device command missing",
+			device:   `"device --version") exit 1 ;;`,
+			wantCode: 1,
+			want: []string{
+				"[PASS] nrfutil：{script} · nrfutil 8.0.0",
+				"[FAIL] nrfutil device：缺少 nrfutil device command；請執行 nrfutil install device",
+				"[FAIL] J-Link 軟體：無法檢查（nrfutil 未就緒）",
+				"[FAIL] J-Link：無法檢查（nrfutil 未就緒）",
+				"檢查未通過",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			probe, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := probe.Addr().String()
+			probe.Close()
+
+			binDir := t.TempDir()
+			browserMarker := filepath.Join(binDir, "browser-opened")
+			profileDir := filepath.Join(t.TempDir(), "profile")
+			script := filepath.Join(binDir, "nrfutil")
+			writeScript(t, script, `case "$1 $2" in
+  "--version "*) echo "nrfutil 8.0.0" ;;
+  `+tc.device+`
+  `+deviceList+`
+  *) echo "fake nrfutil: unexpected $*" >&2; exit 2 ;;
+esac
+`)
+			writeScript(t, filepath.Join(binDir, "JLinkExe"), "exit 0\n")
+			for _, opener := range []string{"open", "xdg-open"} {
+				writeScript(t, filepath.Join(binDir, opener), `echo "$*" >> "`+browserMarker+`"`+"\n")
+			}
+
+			cmd, result := runAppToExit(t, []string{
+				"NRFUTIL_PATH=" + script,
+				"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+				// appProfileDir creates this on every path that may start a browser.
+				"NRF_FACTORY_PROFILE=" + profileDir,
+				"TMPDIR=" + t.TempDir(),
+			}, 20*time.Second, "-check", "-addr", addr)
+
+			listening := func() bool {
+				conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+				if err != nil {
+					return false
+				}
+				conn.Close()
+				return true
+			}
+			ticker := time.NewTicker(10 * time.Millisecond)
+			defer ticker.Stop()
+			var got exitedApp
+		wait:
+			for {
+				select {
+				case got = <-result:
+					break wait
+				case <-ticker.C:
+					if listening() {
+						t.Errorf("during -check: %s accepted a connection; -check must not serve", addr)
+						_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+						got = <-result
+						break wait
+					}
+				}
+			}
+			if listening() {
+				t.Errorf("after -check: %s accepted a connection", addr)
+			}
+
+			if got.code != tc.wantCode {
+				t.Errorf("exit code = %d, want %d; stdout:\n%s\nstderr:\n%s", got.code, tc.wantCode, got.stdout, got.stderr)
+			}
+			want := strings.ReplaceAll(strings.Join(tc.want, "\n")+"\n", "{script}", script)
+			if got.stdout != want {
+				t.Errorf("stdout:\n%s\nwant:\n%s", got.stdout, want)
+			}
+			if _, err := os.Stat(profileDir); err == nil {
+				t.Errorf("browser profile %s was created; -check reached the browser launch path", profileDir)
+			}
+			if opened, err := os.ReadFile(browserMarker); err == nil {
+				t.Errorf("a browser was opened during -check: %s", opened)
+			}
+		})
+	}
+}
