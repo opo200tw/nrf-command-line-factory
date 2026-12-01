@@ -4,17 +4,22 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const (
-	keepRunLogs   = 20
-	maxRunLogAge  = 30 * 24 * time.Hour
+	maxRunLogAge = 30 * 24 * time.Hour
+	// maxRunLogs only stops the directory from growing without bound; age is
+	// the real retention rule, since -version and -check runs also leave logs.
+	maxRunLogs    = 500
 	runLogTimeFmt = "20060102-150405"
 )
 
@@ -35,19 +40,19 @@ func runLogName(now time.Time, pid int) string {
 	return fmt.Sprintf("nrf-factory-%s-%d.log", now.Format(runLogTimeFmt), pid)
 }
 
-// openRunLog prunes old logs before creating this run's, so keepRunLogs
-// counts the new file: at most keepRunLogs remain after it is created.
+// openRunLog prunes old logs before creating this run's, so maxRunLogs
+// counts the new file: at most maxRunLogs remain after it is created.
 func openRunLog(dir string, now time.Time, pid int) (*os.File, error) {
 	logs := filepath.Join(dir, "logs")
 	if err := os.MkdirAll(logs, 0o700); err != nil {
 		return nil, err
 	}
-	pruneLogs(logs, now, keepRunLogs-1, maxRunLogAge)
+	pruneLogs(logs, now, maxRunLogs-1, maxRunLogAge)
 	return os.OpenFile(filepath.Join(logs, runLogName(now, pid)), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 }
 
-// pruneLogs keeps the newest keep logs by modification time and removes any
-// older than maxAge. Removal errors are ignored: on Windows another running
+// pruneLogs removes logs older than maxAge by modification time, then the
+// oldest beyond the newest keep. Removal errors are ignored: on Windows another running
 // instance holds its own log open.
 func pruneLogs(dir string, now time.Time, keep int, maxAge time.Duration) {
 	entries, err := os.ReadDir(dir)
@@ -89,6 +94,8 @@ func (t teeWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// Callers must write whole lines in one Write; otherwise fragments from
+// different sources end up joined on one line.
 type stampWriter struct {
 	mu      sync.Mutex
 	w       io.Writer
@@ -120,6 +127,7 @@ type runLogging struct {
 	stdout io.Writer
 	stderr io.Writer
 	file   io.Writer
+	close  func() error
 }
 
 // setupRunLog never fails: without a log file the program still runs and
@@ -132,12 +140,37 @@ func setupRunLog(stdout, stderr io.Writer, now time.Time, pid int) runLogging {
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "無法建立記錄檔，本次執行不寫記錄檔：%v\n", err)
-		return runLogging{stdout: stdout, stderr: stderr, file: io.Discard}
+		return runLogging{stdout: stdout, stderr: stderr, file: io.Discard, close: func() error { return nil }}
 	}
 	file := &stampWriter{w: f, now: time.Now}
 	return runLogging{
 		stdout: teeWriter{stdout, file},
 		stderr: teeWriter{stderr, file},
 		file:   file,
+		close:  f.Close,
 	}
+}
+
+// startRunLog also routes the log package through the run log, so log.Fatal
+// and the HTTP server's error log reach the file.
+func startRunLog(stdout, stderr io.Writer, now time.Time, pid int) runLogging {
+	logs := setupRunLog(stdout, stderr, now, pid)
+	log.SetOutput(logs.stderr)
+	return logs
+}
+
+func (a *app) attachRunLog(logs runLogging) {
+	a.runLog = logs.file
+	a.console = logs.stdout
+}
+
+// logSafe keeps an uploaded file name containing a newline from forging a
+// separate line in the run log.
+func logSafe(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
 }

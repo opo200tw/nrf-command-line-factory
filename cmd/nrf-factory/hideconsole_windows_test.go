@@ -42,19 +42,29 @@ func TestHideConsoleSetsNoWindowFlags(t *testing.T) {
 	}
 }
 
-func TestHideConsoleChildHasNoConsoleWindow(t *testing.T) {
+func probeChildConsoleWindow(t *testing.T, hide bool) string {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(self, "-test.run=^TestHideConsoleWindowProbeHelper$")
 	cmd.Env = append(os.Environ(), windowProbeEnv+"=1")
-	hideConsole(cmd)
+	if hide {
+		hideConsole(cmd)
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("probe: %v; output %q", err, out)
+		t.Fatalf("probe (hide=%v): %v; output %q", hide, err, out)
 	}
-	if got := strings.TrimSpace(string(out)); got != "0" {
+	return strings.TrimSpace(string(out))
+}
+
+func TestHideConsoleChildHasNoConsoleWindow(t *testing.T) {
+	if control := probeChildConsoleWindow(t, false); control == "0" {
+		t.Skip("a child started without hideConsole has no console window either; this environment cannot show the difference")
+	}
+	if got := probeChildConsoleWindow(t, true); got != "0" {
 		t.Errorf("child console window handle = %q, want 0", got)
 	}
 }

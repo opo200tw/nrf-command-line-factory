@@ -6,7 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"mime/multipart"
+	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -82,21 +86,22 @@ func remaining(t *testing.T, dir string) []string {
 	return names
 }
 
-func TestPruneLogsKeepsTheNewest(t *testing.T) {
+func TestPruneLogsCapsTheCountFromTheOldest(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
 	var ages []time.Duration
-	for i := 0; i < 25; i++ {
+	for i := 0; i < 8; i++ {
 		ages = append(ages, time.Duration(i)*time.Hour)
 	}
 	names := writeRunLogs(t, dir, now, ages)
 
-	pruneLogs(dir, now, keepRunLogs, maxRunLogAge)
+	const keep = 5
+	pruneLogs(dir, now, keep, maxRunLogAge)
 
-	want := append([]string(nil), names[:keepRunLogs]...)
+	want := append([]string(nil), names[:keep]...)
 	sort.Strings(want)
 	if got := remaining(t, dir); strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Errorf("kept:\n%v\nwant the %d newest:\n%v", got, keepRunLogs, want)
+		t.Errorf("kept:\n%v\nwant the %d newest:\n%v", got, keep, want)
 	}
 }
 
@@ -110,7 +115,7 @@ func TestPruneLogsRemovesOldLogs(t *testing.T) {
 		90 * 24 * time.Hour,
 	})
 
-	pruneLogs(dir, now, keepRunLogs, maxRunLogAge)
+	pruneLogs(dir, now, maxRunLogs, maxRunLogAge)
 
 	want := []string{names[0], names[1]}
 	sort.Strings(want)
@@ -168,14 +173,17 @@ func TestSetupRunLogWritesConsoleAndFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
+	const recent = 25
 	var ages []time.Duration
-	for i := 1; i <= keepRunLogs+3; i++ {
+	for i := 1; i <= recent; i++ {
 		ages = append(ages, time.Duration(i)*time.Minute)
 	}
-	writeRunLogs(t, logsDir, now, ages)
+	ages = append(ages, 31*24*time.Hour)
+	names := writeRunLogs(t, logsDir, now, ages)
 
 	var stdout, stderr bytes.Buffer
 	logs := setupRunLog(&stdout, &stderr, now, 4242)
+	t.Cleanup(func() { _ = logs.close() })
 	fmt.Fprintln(logs.stdout, "nRF Factory: http://127.0.0.1:1")
 	fmt.Fprintln(logs.stderr, "something failed")
 
@@ -185,8 +193,14 @@ func TestSetupRunLogWritesConsoleAndFile(t *testing.T) {
 	if stderr.String() != "something failed\n" {
 		t.Errorf("stderr = %q, want the line unchanged", stderr.String())
 	}
-	if got := len(remaining(t, logsDir)); got != keepRunLogs {
-		t.Errorf("%d logs after start, want %d including this run's", got, keepRunLogs)
+	kept := remaining(t, logsDir)
+	if len(kept) != recent+1 {
+		t.Errorf("%d logs after start, want the %d recent ones plus this run's", len(kept), recent)
+	}
+	for _, name := range kept {
+		if name == names[recent] {
+			t.Errorf("the 31-day-old log %s was kept", name)
+		}
 	}
 	path := filepath.Join(logsDir, runLogName(now, 4242))
 	content, err := os.ReadFile(path)
@@ -210,6 +224,7 @@ func TestSetupRunLogWithoutAWritableDirStillWorks(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	logs := setupRunLog(&stdout, &stderr, time.Now(), 1)
+	t.Cleanup(func() { _ = logs.close() })
 	if !strings.HasPrefix(stderr.String(), "無法建立記錄檔") || strings.Count(stderr.String(), "\n") != 1 {
 		t.Errorf("stderr = %q, want one warning line", stderr.String())
 	}
@@ -222,16 +237,30 @@ func TestSetupRunLogWithoutAWritableDirStillWorks(t *testing.T) {
 	}
 }
 
-func TestRuntimeConsoleOutputReachesTheRunLog(t *testing.T) {
+// TestRunLogWiring covers what main connects to the run log: the log
+// package, runtime console output and the flash start and result lines.
+func TestRunLogWiring(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("NRF_FACTORY_STATE_DIR", state)
+	oldOutput, oldFlags := log.Writer(), log.Flags()
+	t.Cleanup(func() { log.SetOutput(oldOutput); log.SetFlags(oldFlags) })
 	var stdout, stderr bytes.Buffer
 	now := time.Now()
-	logs := setupRunLog(&stdout, &stderr, now, 4343)
+	logs := startRunLog(&stdout, &stderr, now, 4343)
+	t.Cleanup(func() { _ = logs.close() })
 
-	application := newApp("nrfutil", nil, true, "ready")
+	runner := func(_ context.Context, _ string, args []string, output io.Writer) error {
+		if args[1] == "list" {
+			_, _ = io.WriteString(output, oneJLink)
+		}
+		return nil
+	}
+	application := newApp("nrfutil", runner, true, "ready")
 	application.setProjects([]project{{id: "demo", name: "Demo Board", version: []*regexp.Regexp{fwverPattern}}}, nil)
-	application.console = logs.stdout
+	application.attachRunLog(logs)
+
+	log.SetFlags(0)
+	log.Print("shutdown: fake failure")
 
 	for i := 0; i < cap(versionSlots); i++ {
 		versionSlots <- struct{}{}
@@ -242,16 +271,82 @@ func TestRuntimeConsoleOutputReachesTheRunLog(t *testing.T) {
 		<-versionSlots
 	}
 
-	const line = "版本判定忙碌中，這次略過"
-	if stdout.String() != line+"\n" {
-		t.Errorf("console = %q, want %q unchanged", stdout.String(), line+"\n")
+	application.handleFlash(httptest.NewRecorder(), projectFlashRequest(t, "demo", "L", "demo-left.hex", ":00000001FF\n"))
+
+	const busyLine = "版本判定忙碌中，這次略過"
+	if !strings.HasPrefix(stdout.String(), busyLine+"\n") {
+		t.Errorf("console = %q, want it to start with %q unchanged", stdout.String(), busyLine+"\n")
+	}
+	if stderr.String() != "shutdown: fake failure\n" {
+		t.Errorf("stderr = %q, want the log line unchanged", stderr.String())
 	}
 	content, err := os.ReadFile(filepath.Join(state, "logs", runLogName(now, 4343)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`(?m)^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} ` + line + `$`).Match(content) {
-		t.Errorf("run log lacks a stamped %q line:\n%s", line, content)
+	for _, line := range []string{
+		"shutdown: fake failure",
+		busyLine,
+		"燒錄開始：Demo Board · L 側：準備燒錄 demo-left.hex",
+		"燒錄結果：L 側燒錄成功",
+	} {
+		if !regexp.MustCompile(`(?m)^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} ` + regexp.QuoteMeta(line) + `$`).Match(content) {
+			t.Errorf("run log lacks a stamped %q line:\n%s", line, content)
+		}
+	}
+}
+
+func TestFlashLogKeepsAFileNameOnOneLine(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for field, value := range map[string]string{"project": "demo", "side": "L"} {
+		if err := writer.WriteField(field, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	header := textproto.MIMEHeader{}
+	header.Set("Content-Disposition", `form-data; name="firmware"; filename*=UTF-8''demo%0A2026-01-01%2000%3A00%3A00.000%20fake%0D.hex`)
+	part, err := writer.CreatePart(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(part, ":00000001FF\n")
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/flash", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+
+	runner := func(_ context.Context, _ string, args []string, output io.Writer) error {
+		if args[1] == "list" {
+			_, _ = io.WriteString(output, oneJLink)
+		}
+		return nil
+	}
+	application := newApp("nrfutil", runner, true, "ready")
+	application.setProjects([]project{{id: "demo", name: "Demo Board"}}, nil)
+	var runLog bytes.Buffer
+	application.runLog = &runLog
+	recorder := httptest.NewRecorder()
+
+	application.handleFlash(recorder, request)
+
+	lines := strings.Split(strings.TrimSuffix(runLog.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("run log has %d lines, want start and result:\n%q", len(lines), runLog.String())
+	}
+	if want := "燒錄開始：Demo Board · L 側：準備燒錄 demo 2026-01-01 00:00:00.000 fake .hex"; lines[0] != want {
+		t.Errorf("start line = %q, want %q", lines[0], want)
+	}
+	events := decodeEvents(t, recorder.Body.Bytes())
+	if want := "Demo Board · L 側：準備燒錄 demo\n2026-01-01 00:00:00.000 fake\r.hex"; events[0].Message != want {
+		t.Errorf("screen start message = %q, want the file name unchanged %q", events[0].Message, want)
+	}
+}
+
+func TestLogSafeReplacesControlCharacters(t *testing.T) {
+	if got, want := logSafe("a\nb\r\tc\x00d·e"), "a b  c d·e"; got != want {
+		t.Errorf("logSafe = %q, want %q", got, want)
 	}
 }
 
