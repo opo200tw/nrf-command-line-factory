@@ -5,7 +5,12 @@
 - 狀態: todo
 
 ## 背景
-目前的 macOS 執行檔未簽章、未 notarize。跨機複製時會被 quarantine 屬性擋下，目前只能靠 `xattr` 指令或右鍵開啟繞過，這個做法已寫在 README 裡，但仍是暫時性的權宜方案。
+目前的 macOS 執行檔沒有 Developer ID 簽章，也未 notarize。從網路下載的副本帶有 quarantine 屬性，目前只能靠 xattr 指令或右鍵開啟繞過，這個做法已寫在 README 裡，但仍是暫時性的權宜方案。
+
+2026-12-01 實測：
+- 執行檔不是完全未簽章，已有 linker 自動加上的 ad-hoc 簽章；spctl 的判定是拒絕，沒有 notarization。
+- 從 shell 執行帶 quarantine 的副本不會被擋。
+- 程式已會自動清掉內附 nrfutil 的 quarantine 屬性。
 
 ## 驗收條件
 - [ ] 評估並決策以下三個方向之一：(a) 維持未簽章並在文件中說明 xattr 操作、(b) 採用 ad-hoc codesign、(c) 採用 Developer ID 簽章並送 notarize
@@ -15,3 +20,4 @@
 ## 相關
 - 檔案: README.md, docs/INSTALL-AND-RUN.md
 - 依賴: package-02
+- 實測紀錄: .docs/reviews/2026-12-01-hardware-test-and-gaps.md

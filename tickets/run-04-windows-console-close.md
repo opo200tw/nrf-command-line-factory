@@ -5,13 +5,19 @@
 - 狀態: todo
 
 ## 背景
-signal 處理現已接 `os.Interrupt` 與 `syscall.SIGTERM`，並有 busy-aware graceful shutdown（燒錄中會等待完成、逾時上限、二次訊號強制停止）。但 Windows 上關閉 console 視窗觸發的是 `CTRL_CLOSE_EVENT`，Go 預設不會轉成上述 signal 路徑（無 `SetConsoleCtrlHandler` 專屬處理），收尾仍是 best-effort，可能來不及完成 server shutdown 或 kill 瀏覽器程序。
+原本的前提是 Windows 關閉 console 視窗時，Go 不會把關閉事件導進既有的訊號處理，收尾只能 best-effort。2026-12-01 實測推翻了這點：閒置時關閉 console 視窗，程式有收到事件、印出停止訊息、結束瀏覽器並以結束碼 0 退出。
+
+仍然成立、需要處理的有兩點：
+- 不帶強制選項的 taskkill 對這個程式無效（系統回覆只能強制終止），瀏覽器行程也都還在。現場若以 taskkill 停止程式，必須知道這個行為，目前沒有寫進文件。
+- 燒錄進行中關閉 console 視窗（2026-12-01 於 Windows 11 實測）：nrfutil 與程式共用 console 的版本，燒錄立刻被中斷、目標只寫入一部分。nrfutil 改在獨立的隱藏 console 執行之後，燒錄會寫完，但系統約 5 秒後強制結束程式，畫面收不到結果、計數不增加、暫存韌體檔留在暫存目錄。這 5 秒由系統決定，程式無法延長。
 
 ## 驗收條件
-- [ ] 確認並盡量處理 Windows console close 事件下的 graceful shutdown，涵蓋 server shutdown 與 browser kill
-- [ ] 若採用 package-01 的 windowsgui 變體，此問題影響範圍會縮小，需在文件中標明兩者的關聯
-- [ ] 文件化 Windows 平台下關閉程式的實際收尾行為
+- [ ] 文件寫明 Windows 上停止程式的方式與實際收尾行為，包含不帶強制選項的 taskkill 無效、帶強制選項時瀏覽器行程與暫存檔的處理
+- [x] 在 Windows 上實測燒錄進行中關閉 console 視窗，記錄燒錄是否完成、計數是否正確、瀏覽器行程與暫存檔是否清掉
+- [ ] 程式啟動時清掉先前殘留的暫存韌體檔，不影響其他執行中實例正在使用的檔案
+- [ ] 決定被截斷的那次燒錄要如何讓操作員得知結果，並說明與 package-01 的 GUI 變體的關係（沒有 console 視窗就沒有這條路徑）
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go
 - 依賴: package-01
+- 實測紀錄: .docs/reviews/2026-12-01-hardware-test-and-gaps.md
