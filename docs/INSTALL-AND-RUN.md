@@ -119,7 +119,7 @@ nrfutil 與 J-Link **無法**由 nRF Factory 一鍵代裝（授權與重散布�
 
 #### 用 -check 檢查工站
 
-解壓 release zip（見 B.1 節）之後，可以在終端機以 `-check` 旗標執行 `dist` 下的執行檔，讓 nRF Factory 自己檢查這台工站，不必開畫面。Windows 上請用主控台版 `nrf-factory-windows-amd64-console.exe`；GUI 版在終端機裡看不到輸出。採用哪一個 nrfutil 的規則與正常啟動相同：設定的 nrfutil（A.5 節）、內附的 `3rd`，PATH 上的 nrfutil 只在 `-dev` 採用；以 `-dev -check` 執行時，`NRFUTIL_PATH` 排在最前面。沒有 `-dev` 而設了 `NRFUTIL_PATH` 時，開頭印出 `[INFO] 已忽略 NRFUTIL_PATH（需 -dev）`；加了 `-dev` 時，第一行是 `[INFO] 開發者模式：非生產設定`。找到要用的 nrfutil 時，在檢查項目之前多印一行 `[INFO] nrfutil 來源：`，後接釘選（設定檔）、內附（3rd/）、NRFUTIL_PATH 或 PATH。設定的 nrfutil 不存在而改用內附時，另印一行 `[INFO] 設定的 nrfutil 不存在，已改用內附的 nrfutil`；正式模式沒有可用的來源、但 PATH 上有 nrfutil 時，另印一行 `[INFO] PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev`；設定的 nrfutil 不存在、又沒有內附時，另印一行 `[INFO] 設定的 nrfutil 不存在`。設定的 nrfutil 雜湊不符或設定檔壞掉時，不執行任何 nrfutil，另印一行 `[INFO] nrfutil 來源：釘選（設定檔），未採用：` 後接設定檔記的路徑（設定檔壞掉時沒有冒號與路徑），nrfutil 一項為 `[FAIL]`，細節是 A.5 節列出的對應訊息，結束碼 1；正式模式找不到可採用的 nrfutil 時同樣不執行任何 nrfutil，細節是「找不到 nrfutil，請聯絡工程人員」。取不到使用者設定目錄時，開頭另印一行 `[INFO] 無法取得設定目錄，本次執行不採用釘選的 nrfutil：` 加上原因。
+解壓 release zip（見 B.1 節）之後，可以在終端機以 `-check` 旗標執行 `dist` 下的執行檔，讓 nRF Factory 自己檢查這台工站，不必開畫面。Windows 上請用主控台版 `nrf-factory-windows-amd64-console.exe`；GUI 版在終端機裡看不到輸出。採用哪一個 nrfutil 的規則與正常啟動相同：設定的 nrfutil（A.5 節）、內附的 `3rd`，PATH 上的 nrfutil 只在 `-dev` 採用；以 `-dev -check` 執行時，`NRFUTIL_PATH` 排在最前面。沒有 `-dev` 而設了 `NRFUTIL_PATH` 時，開頭印出 `[INFO] 已忽略 NRFUTIL_PATH（需 -dev）`；加了 `-dev` 時，第一行是 `[INFO] 開發者模式：非生產設定`。找到要用的 nrfutil 時，在檢查項目之前多印一行 `[INFO] nrfutil 來源：`，後接釘選（設定檔）、內附（3rd/）、NRFUTIL_PATH 或 PATH。設定的 nrfutil 不存在而改用內附時，另印一行 `[INFO] 設定的 nrfutil 不存在，已改用內附的 nrfutil`；正式模式沒有可用的來源、但 PATH 上有 nrfutil 時，另印一行 `[INFO] PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev`；設定的 nrfutil 不存在、又沒有內附時，另印一行 `[INFO] 設定的 nrfutil 不存在`。設定的 nrfutil 雜湊不符或設定檔壞掉時，不執行任何 nrfutil（雜湊不符時另印一行 `[INFO] nrfutil 來源：釘選（設定檔），未採用：` 後接設定檔記的路徑），nrfutil 一項為 `[FAIL]`，細節是 A.5 節列出的對應訊息，結束碼 1；正式模式找不到可採用的 nrfutil 時同樣不執行任何 nrfutil，細節是「找不到 nrfutil，請聯絡工程人員」。取不到使用者設定目錄時，開頭另印一行 `[INFO] 無法取得設定目錄，本次執行不採用釘選的 nrfutil：` 加上原因。
 
 檢查的項目依序是：
 
@@ -324,7 +324,7 @@ Windows GUI 版的啟動與停止：
 
 記錄檔的內容是程式輸出的訊息（網址、工具檢查結果、載入的專案與警告、清除暫存檔的數量、錯誤、停止的過程），以及每次燒錄的開始（專案、側別、韌體檔名）與結果（成功、失敗訊息、逾時或中止）。每行前面加上時間；主控台上看到的文字不變。不記錄韌體內容。程式異常終止時由執行環境直接印出的當機訊息不會進記錄檔；Windows GUI 版例外，標準錯誤輸出沒有導向到檔案或管線時，程式盡力把這類訊息導進記錄檔（尚未在 Windows 上實測）。
 
-一般啟動（不帶 `-check` 等會直接結束的選項）在完成工具檢查之後，記錄檔含一行以「工具檢查：」開頭的工具檢查結果，只寫進記錄檔、不印到主控台：採用的 nrfutil 來源、nrfutil 與 device 命令的版本（檢查有取得的才寫）、J-Link 軟體的狀態，以及畫面上顯示的工具狀態訊息；nrfutil 被擋下或找不到時寫那則訊息；設定的 nrfutil 雜湊不符或設定檔壞掉而被擋下時，開頭另寫「nrfutil 來源：釘選（設定檔），未採用：」加上設定檔記的路徑（設定檔壞掉時沒有冒號與路徑）。開發者模式上傳 nrfutil 成功，或按「安裝 device 命令」後重新檢查時，再寫一行以「工具檢查（更新）：」開頭的同樣內容。`-check` 的結果照它在主控台印出的內容進記錄檔。
+一般啟動（不帶 `-check` 等會直接結束的選項）在完成工具檢查之後，記錄檔含一行以「工具檢查：」開頭的工具檢查結果，只寫進記錄檔、不印到主控台：採用的 nrfutil 來源、nrfutil 與 device 命令的版本（檢查有取得的才寫）、J-Link 軟體的狀態，以及畫面上顯示的工具狀態訊息；nrfutil 被擋下或找不到時寫那則訊息；設定的 nrfutil 雜湊不符而被擋下時，開頭另寫「nrfutil 來源：釘選（設定檔），未採用：」加上設定檔記的路徑。開發者模式上傳 nrfutil 成功，或按「安裝 device 命令」後重新檢查時，再寫一行以「工具檢查（更新）：」開頭的同樣內容。`-check` 的結果照它在主控台印出的內容進記錄檔。
 
 每次啟動時刪除超過 30 天的記錄檔（依檔案的修改時間）。另有 500 個的上限，只為了避免資料夾無限長大，超過時從最舊的刪起；`-version`、`-check`、`-set-nrfutil` 與 `-unset-nrfutil` 也會產生記錄檔，所以保留期以天數為準，不以個數為準。資料夾裡其他檔案不動。記錄檔建立不成時（例如資料夾不可寫），主控台印一行警告，程式照常執行、不影響燒錄。Windows GUI 版沒有主控台，這種情況下不會有任何提示，app 視窗照常開啟、可以燒錄，只是這次執行沒有記錄檔。無法辨識的選項與選項的值格式不對發生在建立記錄檔之前，所以不會寫進記錄檔（GUI 版以對話框顯示）。
 

@@ -243,9 +243,9 @@ type pinResult struct {
 
 func pinStatError(arg string, err error) error {
 	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("找不到檔案：%s", arg)
+		return fmt.Errorf("找不到檔案：%s", logSafe(arg))
 	}
-	return fmt.Errorf("無法讀取檔案：%v", err)
+	return fmt.Errorf("無法讀取檔案：%s", logSafe(err.Error()))
 }
 
 func pinNRFUtil(arg, configPath string, magics [][]byte, probe func(string) toolStatus) (pinResult, error) {

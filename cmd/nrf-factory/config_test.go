@@ -378,6 +378,9 @@ func TestPinNRFUtilMissingFileNamesOnlyThePath(t *testing.T) {
 	if err == nil || err.Error() != "找不到檔案："+missing {
 		t.Fatalf("pinNRFUtil(missing) error = %v, want %q", err, "找不到檔案："+missing)
 	}
+	if got := pinStatError("/opt/fake\n未設定 nrfutil：偽造的一行", fs.ErrNotExist).Error(); got != "找不到檔案：/opt/fake 未設定 nrfutil：偽造的一行" {
+		t.Errorf("pinStatError(path with a newline) = %q, want it on one line", got)
+	}
 }
 
 func TestPinStatErrorKeepsOtherReasons(t *testing.T) {
@@ -801,13 +804,13 @@ func TestResolveNRFUtilFailsClosed(t *testing.T) {
 			if choice.block != tc.want || choice.command != "" || choice.source != "" {
 				t.Fatalf("choice = %+v, want block %q with no command", choice, tc.want)
 			}
-			wantPath, wantText := "", "nrfutil 來源：釘選（設定檔），未採用"
+			wantPath, wantText := "", ""
 			if tc.want == nrfutilReplacedText {
 				wantPath = f.pinned
-				wantText += "：" + f.pinned
+				wantText = "nrfutil 來源：釘選（設定檔），未採用：" + f.pinned
 			}
-			if choice.rejected != toolSourcePinned || choice.rejectedPath != wantPath || choice.rejectedText() != wantText {
-				t.Errorf("rejected = %q %q, text %q; want pinned %q, text %q", choice.rejected, choice.rejectedPath, choice.rejectedText(), wantPath, wantText)
+			if choice.rejectedPath != wantPath || choice.rejectedText() != wantText {
+				t.Errorf("rejectedPath = %q, text %q; want %q, text %q", choice.rejectedPath, choice.rejectedText(), wantPath, wantText)
 			}
 		})
 	}
@@ -955,15 +958,25 @@ func TestStartupAppWithoutToolProbesNothing(t *testing.T) {
 }
 
 func TestStartupAppBlockedPinLogsRejectedPath(t *testing.T) {
-	choice := nrfutilChoice{block: nrfutilReplacedText, rejected: toolSourcePinned, rejectedPath: "/opt/fake/nrfutil"}
+	choice := nrfutilChoice{block: nrfutilReplacedText, rejectedPath: "/opt/fake/nrfutil"}
 	application := startupApp(choice, nil, io.Discard)
 	want := "工具檢查：nrfutil 來源：釘選（設定檔），未採用：/opt/fake/nrfutil；J-Link 軟體：未檢查（nrfutil 或 device 命令未就緒）；狀態：" + nrfutilReplacedText
 	if got := application.toolCheckLine("工具檢查："); got != want {
 		t.Errorf("toolCheckLine = %q, want %q", got, want)
 	}
+	if got := startupApp(nrfutilChoice{block: nrfutilConfigInvalidText}, nil, io.Discard).toolCheckLine("工具檢查："); strings.Contains(got, "未採用") {
+		t.Errorf("toolCheckLine for an unreadable config = %q, want no rejected source", got)
+	}
 	state := application.currentSnapshot()
 	if state.ToolMessage != nrfutilReplacedText || strings.Contains(state.ToolMessage, "/opt/fake/nrfutil") || state.ToolSource != "" {
 		t.Errorf("state = %+v; the page must not carry the path", state)
+	}
+}
+
+func TestRejectedTextKeepsAPathWithANewlineOnOneLine(t *testing.T) {
+	choice := nrfutilChoice{block: nrfutilReplacedText, rejectedPath: "/opt/fake\n[PASS] nrfutil：偽造的一行"}
+	if got := choice.rejectedText(); strings.ContainsAny(got, "\r\n") || got != "nrfutil 來源：釘選（設定檔），未採用：/opt/fake [PASS] nrfutil：偽造的一行" {
+		t.Errorf("rejectedText = %q, want it on one line", got)
 	}
 }
 
@@ -1046,5 +1059,26 @@ func TestDevUploadClearsTheBlock(t *testing.T) {
 	}
 	if application.toolBlockMessage() != "" {
 		t.Error("the block message survived the upload")
+	}
+}
+
+func TestDevUploadDropsTheRejectedPinFromTheLog(t *testing.T) {
+	isolateTemp(t)
+	choice := nrfutilChoice{block: nrfutilReplacedText, rejectedPath: "/opt/fake/nrfutil"}
+	application := startupApp(choice, nil, io.Discard)
+	application.devMode = true
+	application.probe = func(path string) toolStatus {
+		return toolStatus{ready: true, deviceReady: true, message: "ok", path: path}
+	}
+	var runLog bytes.Buffer
+	application.runLog = &runLog
+	recorder := httptest.NewRecorder()
+	application.handleTool(recorder, toolRequest(t, "nrfutil", fakeToolBinary()))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	line := runLog.String()
+	if !strings.HasPrefix(line, "工具檢查（更新）：nrfutil 來源：上傳；") || strings.Contains(line, "未採用") {
+		t.Errorf("run log = %q, want the update line without the rejected pin", line)
 	}
 }

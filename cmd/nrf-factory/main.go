@@ -2022,7 +2022,6 @@ type nrfutilChoice struct {
 	command      string
 	source       string
 	block        string
-	rejected     string
 	rejectedPath string
 	warnings     []string
 }
@@ -2039,7 +2038,7 @@ func resolveNRFUtil(dev bool, configPath string) nrfutilChoice {
 	if configPath != "" {
 		config, err := loadStationConfig(configPath)
 		if err != nil {
-			choice.block, choice.rejected = nrfutilConfigInvalidText, toolSourcePinned
+			choice.block = nrfutilConfigInvalidText
 			return choice
 		}
 		if pin := config.NRFUtil; pin != nil {
@@ -2051,8 +2050,7 @@ func resolveNRFUtil(dev bool, configPath string) nrfutilChoice {
 			case errors.Is(err, fs.ErrNotExist):
 				pinMissing = true
 			default:
-				choice.block = nrfutilReplacedText
-				choice.rejected, choice.rejectedPath = toolSourcePinned, pin.Path
+				choice.block, choice.rejectedPath = nrfutilReplacedText, pin.Path
 				return choice
 			}
 		}
@@ -2094,14 +2092,10 @@ func resolveStationNRFUtil(dev bool) nrfutilChoice {
 }
 
 func (c nrfutilChoice) rejectedText() string {
-	if c.block == "" || c.rejected == "" {
+	if c.block == "" || c.rejectedPath == "" {
 		return ""
 	}
-	text := "nrfutil 來源：" + sourceLabel(c.rejected) + "，未採用"
-	if c.rejectedPath != "" {
-		text += "：" + logSafe(c.rejectedPath)
-	}
-	return text
+	return "nrfutil 來源：" + sourceLabel(toolSourcePinned) + "，未採用：" + logSafe(c.rejectedPath)
 }
 
 func choiceProbe(choice nrfutilChoice, probe func(string) toolStatus) func(string) toolStatus {

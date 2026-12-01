@@ -373,7 +373,7 @@ func TestCheckModeFailsClosedOnPinProblems(t *testing.T) {
 		name     string
 		config   func(t *testing.T, script string) string
 		want     string
-		rejected func(script string) string
+		rejected func(script string) []string
 	}{
 		{"hash mismatch", func(t *testing.T, script string) string {
 			dir := pinForProcessTest(t, script)
@@ -389,16 +389,14 @@ func TestCheckModeFailsClosedOnPinProblems(t *testing.T) {
 				t.Fatal(err)
 			}
 			return dir
-		}, nrfutilReplacedText, func(script string) string {
-			return "[INFO] nrfutil 來源：釘選（設定檔），未採用：" + script
+		}, nrfutilReplacedText, func(script string) []string {
+			return []string{"[INFO] nrfutil 來源：釘選（設定檔），未採用：" + script}
 		}},
 		{"broken config", func(t *testing.T, _ string) string {
 			dir := t.TempDir()
 			writeConfigFile(t, dir, `{"nrfutil":{"path":"nrfutil","sha256":"x"}}`)
 			return dir
-		}, nrfutilConfigInvalidText, func(string) string {
-			return "[INFO] nrfutil 來源：釘選（設定檔），未採用"
-		}},
+		}, nrfutilConfigInvalidText, func(string) []string { return nil }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -412,14 +410,13 @@ func TestCheckModeFailsClosedOnPinProblems(t *testing.T) {
 			if got.code != 1 {
 				t.Errorf("exit code = %d, want 1; stdout:\n%s\nstderr:\n%s", got.code, got.stdout, got.stderr)
 			}
-			want := strings.Join([]string{
-				tc.rejected(script),
-				"[FAIL] nrfutil：" + tc.want,
+			want := strings.Join(append(tc.rejected(script),
+				"[FAIL] nrfutil："+tc.want,
 				"[FAIL] nrfutil device：無法檢查（nrfutil 未就緒）",
 				"[FAIL] J-Link 軟體：無法檢查（nrfutil 未就緒）",
 				"[FAIL] J-Link：無法檢查（nrfutil 未就緒）",
 				"檢查未通過",
-			}, "\n") + "\n"
+			), "\n") + "\n"
 			if got.stdout != want {
 				t.Errorf("stdout:\n%s\nwant:\n%s", got.stdout, want)
 			}
