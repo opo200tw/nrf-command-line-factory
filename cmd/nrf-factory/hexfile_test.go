@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -78,6 +79,13 @@ func TestParseIntelHexRejects(t *testing.T) {
 		"overlap":         {hexRecord(0x00, 0x0000, []byte{1, 2, 3, 4}) + hexRecord(0x00, 0x0002, []byte{5}) + hexEOF(), "overlaps"},
 		"overlap earlier": {hexRecord(0x00, 0x0010, []byte{1, 2}) + hexRecord(0x00, 0x0000, []byte{3}) + hexRecord(0x00, 0x0011, []byte{4}) + hexEOF(), "overlaps"},
 		"same address":    {hexRecord(0x00, 0x0000, []byte{1}) + hexRecord(0x00, 0x0000, []byte{1}) + hexEOF(), "overlaps"},
+		"end with data":   {good + hexRecord(0x01, 0, []byte{0}), "end-of-file record carries data"},
+		"segment short":   {hexRecord(0x02, 0, []byte{0x10}) + good + hexEOF(), "bad extended segment address"},
+		"linear long":     {hexRecord(0x04, 0, []byte{0, 1, 0}) + good + hexEOF(), "bad extended linear address"},
+		"segment offset":  {hexRecord(0x02, 0x0010, []byte{0x10, 0x00}) + good + hexEOF(), "nonzero address field"},
+		"linear offset":   {hexRecord(0x04, 0x0100, []byte{0x00, 0x01}) + good + hexEOF(), "nonzero address field"},
+		"start 03 short":  {good + hexRecord(0x03, 0, []byte{0, 0}) + hexEOF(), "bad start address record"},
+		"start 05 long":   {good + hexRecord(0x05, 0, []byte{0, 0, 0, 0, 0}) + hexEOF(), "bad start address record"},
 	}
 	for name, c := range cases {
 		if _, err := parseIntelHex(strings.NewReader(c.text)); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -107,6 +115,85 @@ func TestParseIntelHexSegmentLimit(t *testing.T) {
 	b.WriteString(hexEOF())
 	if _, err := parseIntelHex(strings.NewReader(b.String())); err == nil || !strings.Contains(err.Error(), "non-contiguous segments") {
 		t.Fatalf("err = %v, want segment limit error", err)
+	}
+}
+
+func TestParseIntelHexSegmentLimitExact(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < hexMaxSegments; i++ {
+		b.WriteString(hexLinear(uint16(i >> 8)))
+		b.WriteString(hexRecord(0x00, uint16(i&0xFF)<<8, []byte{1}))
+	}
+	b.WriteString(hexEOF())
+	img := mustParseHex(t, b.String())
+	if len(img.segments) != hexMaxSegments {
+		t.Fatalf("got %d segments, want %d", len(img.segments), hexMaxSegments)
+	}
+}
+
+type segmentSpan struct {
+	addr uint64
+	size int
+}
+
+func segmentSpans(img *hexImage) []segmentSpan {
+	spans := make([]segmentSpan, 0, len(img.segments))
+	for _, s := range img.segments {
+		spans = append(spans, segmentSpan{s.addr, len(s.data)})
+	}
+	return spans
+}
+
+func TestParseIntelHexAcceptsValidForms(t *testing.T) {
+	crlf := func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") }
+	cases := map[string]struct {
+		text string
+		want []segmentSpan
+	}{
+		"crlf": {
+			crlf(hexRecord(0x00, 0x0010, []byte{1, 2}) + hexEOF()),
+			[]segmentSpan{{0x10, 2}},
+		},
+		"no final newline": {
+			hexRecord(0x00, 0x0010, []byte{1, 2}) + strings.TrimSuffix(hexEOF(), "\n"),
+			[]segmentSpan{{0x10, 2}},
+		},
+		"empty data record": {
+			hexRecord(0x00, 0x0010, []byte{1, 2}) + hexRecord(0x00, 0x0040, nil) + hexRecord(0x00, 0x0012, []byte{3}) + hexEOF(),
+			[]segmentSpan{{0x10, 3}},
+		},
+		"segment and linear interleaved": {
+			hexLinear(0x0001) + hexRecord(0x00, 0x0010, []byte{1}) +
+				hexSegmentBase(0x2000) + hexRecord(0x00, 0x0020, []byte{2, 2}) +
+				hexLinear(0x0003) + hexRecord(0x00, 0x0030, []byte{3, 3, 3}) + hexEOF(),
+			[]segmentSpan{{0x00010010, 1}, {0x00020020, 2}, {0x00030030, 3}},
+		},
+		"lowercase digits": {
+			strings.ToLower(hexLinear(0x00AB) + hexRecord(0x00, 0xCDE0, []byte{0xEF, 0xFA}) + hexEOF()),
+			[]segmentSpan{{0x00ABCDE0, 2}},
+		},
+		"ends at 64 KiB boundary": {
+			hexLinear(0x0001) + hexRecord(0x00, 0xFFFC, []byte{1, 2, 3, 4}) + hexEOF(),
+			[]segmentSpan{{0x0001FFFC, 4}},
+		},
+		"top of address space": {
+			hexLinear(0xFFFF) + hexRecord(0x00, 0xFFF0, bytes.Repeat([]byte{0xA5}, 16)) + hexEOF(),
+			[]segmentSpan{{0xFFFFFFF0, 16}},
+		},
+	}
+	for name, c := range cases {
+		img, err := parseIntelHex(strings.NewReader(c.text))
+		if err != nil {
+			t.Errorf("%s: parse: %v", name, err)
+			continue
+		}
+		if got := segmentSpans(img); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: segments = %+v, want %+v", name, got, c.want)
+		}
+	}
+	img := mustParseHex(t, hexLinear(0xFFFF)+hexRecord(0x00, 0xFFF0, bytes.Repeat([]byte{0xA5}, 16))+hexEOF())
+	if got, ok := img.read(0xFFFFFFF0, 16); !ok || len(got) != 16 {
+		t.Fatalf("read at top of address space = %v, %v", got, ok)
 	}
 }
 

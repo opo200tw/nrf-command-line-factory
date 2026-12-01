@@ -152,7 +152,10 @@ func loadProject(dir, id string) (project, string, bool) {
 	if profile.Schema != projectSchema {
 		return project{}, projectWarning(id, "不支援的 schema（必須為 1）"), false
 	}
-	if !onlyKnownProjectKeys(data) {
+	if ok, duplicate := onlyKnownProjectKeys(data); !ok {
+		if duplicate {
+			return project{}, projectWarning(id, "含有重複的欄位"), false
+		}
 		return project{}, projectWarning(id, "含有未知的欄位"), false
 	}
 	name := strings.TrimSpace(profile.Name)
@@ -227,20 +230,42 @@ func repeatsBounded(re *syntax.Regexp) bool {
 }
 
 // onlyKnownProjectKeys compares keys exactly; encoding/json matches field names
-// case-insensitively, so a stray "Side" would otherwise pass as known.
-func onlyKnownProjectKeys(data []byte) bool {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return false
+// case-insensitively, so a stray "Side" would otherwise pass as known. It also
+// rejects a repeated key, which encoding/json resolves silently to the last
+// value and so could replace or switch off the side rules.
+func onlyKnownProjectKeys(data []byte) (ok, duplicate bool) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return false, false
 	}
-	for key := range fields {
+	seen := make(map[string]bool)
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return false, false
+		}
+		key, isKey := tok.(string)
+		if !isKey {
+			return false, false
+		}
 		switch key {
 		case "schema", "name", "side", "version":
 		default:
-			return false
+			return false, false
+		}
+		if seen[key] {
+			return false, true
+		}
+		seen[key] = true
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return false, false
 		}
 	}
-	return true
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return false, false
+	}
+	return true, false
 }
 
 // ok is false when side is present but invalid, so the project must not load

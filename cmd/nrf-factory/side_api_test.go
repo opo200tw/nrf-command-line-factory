@@ -149,10 +149,11 @@ func TestInspectRejectsBadRequests(t *testing.T) {
 func TestInspectIgnoresBusyAndStopping(t *testing.T) {
 	application := sideApp(t, nil)
 	handler := application.routes()
-	if !application.beginFlash() {
+	gen, ok := application.beginFlash()
+	if !ok {
 		t.Fatal("could not start flash")
 	}
-	defer application.clearBusy()
+	defer application.clearBusy(gen)
 
 	want := sideResult{Status: "detected", Side: "R", Message: "韌體判定為 R 側"}
 	if code, got, body := inspect(t, handler, "sided", sideHex("SIDE=R")); code != http.StatusOK || got.sideResult != want {
@@ -178,6 +179,7 @@ func TestFlashRejectsSideMismatch(t *testing.T) {
 		{"unknown", "L", sideHex("nothing"), "韌體內容不符合此專案的側別規則"},
 		{"conflict", "L", sideHex("SIDE=L SIDE=R"), "無法判定韌體側別：規則結果互相矛盾"},
 		{"invalid", "L", "SIDE=L but not a hex file", "韌體不是有效的 Intel HEX"},
+		{"data after end", "R", sideHex("SIDE=R") + sideHex("SIDE=L"), "韌體不是有效的 Intel HEX"},
 	}
 	for _, c := range cases {
 		forbidTempFiles(t)

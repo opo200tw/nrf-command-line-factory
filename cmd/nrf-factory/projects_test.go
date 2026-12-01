@@ -62,6 +62,9 @@ func TestLoadProjectsWarnsAndSkipsInvalidProfiles(t *testing.T) {
 		{"future-field", `{"schema":1,"name":"Future","future":{"x":[1,2]}}`, "含有未知的欄位"},
 		{"misspelled-side", `{"schema":1,"name":"Typo","sides":{"rules":[{"type":"text","left":"L","right":"R"}]}}`, "含有未知的欄位"},
 		{"capital-side", `{"schema":1,"name":"Caps","side":{"rules":[{"type":"text","left":"L","right":"R"}]},"Side":null}`, "含有未知的欄位"},
+		{"dup-side-null", `{"schema":1,"name":"DupNull","side":{"rules":[{"type":"text","left":"L","right":"R"}]},"side":null}`, "含有重複的欄位"},
+		{"dup-side-rule", `{"schema":1,"name":"DupRule","side":{"rules":[{"type":"text","left":"L","right":"R"}]},"side":{"rules":[{"type":"text","left":"LEFT","right":"RIGHT"}]}}`, "含有重複的欄位"},
+		{"dup-name", `{"schema":1,"name":"First","name":"Second"}`, "含有重複的欄位"},
 	}
 
 	root := t.TempDir()
