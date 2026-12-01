@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const oneJLink = `{"type":"info","data":{"devices":[{"serialNumber":"000802009570","traits":{"jlink":true}}]}}` + "\n"
+const oneJLink = `{"type":"info","data":{"devices":[{"serialNumber":"000000000123","traits":{"jlink":true}}]}}` + "\n"
 const zeroDevices = `{"type":"info","data":{"devices":[]}}` + "\n"
 const twoJLinks = `{"type":"info","data":{"devices":[{"serialNumber":"AAA","traits":{"jlink":true}},{"serialNumber":"BBB","traits":{"jlink":true}}]}}` + "\n"
 
@@ -76,7 +76,7 @@ func TestFlashEndpointSuccess(t *testing.T) {
 	}
 
 	wantOptions := "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM"
-	if !containsPair(programArgs, "--serial-number", "000802009570") {
+	if !containsPair(programArgs, "--serial-number", "000000000123") {
 		t.Fatalf("missing serial number in %v", programArgs)
 	}
 	if !containsPair(programArgs, "--options", wantOptions) {
@@ -453,8 +453,8 @@ func TestDetectDevice(t *testing.T) {
 		mcuFound      bool
 		jlinkContains string
 	}{
-		{"one+mcu", oneJLink, nil, nil, true, true, "000802009570"},
-		{"one-no-mcu", oneJLink, nil, errors.New("no core"), true, false, "000802009570"},
+		{"one+mcu", oneJLink, nil, nil, true, true, "000000000123"},
+		{"one-no-mcu", oneJLink, nil, errors.New("no core"), true, false, "000000000123"},
 		{"none", zeroDevices, nil, nil, false, false, "未偵測到"},
 		{"multiple", twoJLinks, nil, nil, false, false, "多個"},
 		{"error", "", errors.New("boom"), nil, false, false, "無法列舉"},
