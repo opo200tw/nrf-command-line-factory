@@ -599,6 +599,13 @@
     let selectedProject = null;
     let lastState = null;
     const shownWarnings = new Set();
+    let inspectSeq = 0;
+    let inspectPending = false;
+    let inspectBlocked = false;
+    let lockedSide = null;
+    let polledState = null;
+    let activeOp = null;
+    let opTimer = null;
 
     function readStoredProject() {
       try {
@@ -640,9 +647,13 @@
     }
 
     function renderProjects(state) {
+      const previous = currentProject();
       projects = Array.isArray(state.projects) ? state.projects : [];
       let forcedProject = null;
-      if (projects.length > 0 && !currentProject()) {
+      const current = currentProject();
+      if (previous && current && (previous.sideDetection === true) !== (current.sideDetection === true)) {
+        forcedProject = current;
+      } else if (projects.length > 0 && !current) {
         // A non-null selection means the list was loaded before; losing it here
         // is a forced switch, not the initial pick.
         const hadSelection = selectedProject !== null;
@@ -653,7 +664,7 @@
         selectedProject = null;
       }
 
-      const signature = JSON.stringify(projects.map(project => [project.id, project.name]));
+      const signature = JSON.stringify(projects.map(project => [project.id, project.name, project.sideDetection === true]));
       if (signature !== projectSignature) {
         projectSignature = signature;
         const hadFocus = projectTabs.contains(document.activeElement);
@@ -699,6 +710,92 @@
       firmwareInput.value = "";
       fileName.textContent = "選擇 .hex 韌體";
       fileHint.textContent = "檔案不會嵌入程式";
+      resetSideDetection();
+    }
+
+    function resetSideDetection() {
+      inspectSeq += 1;
+      inspectPending = false;
+      inspectBlocked = false;
+      lockedSide = null;
+      applyStationState();
+    }
+
+    function applyStationState() {
+      stations.forEach(button => button.disabled = busy || inspectBlocked || button.dataset.side === lockedSide);
+    }
+
+    function selectSide(side) {
+      selectedSide = side;
+      stations.forEach(item => {
+        const active = item.dataset.side === side;
+        item.classList.toggle("active", active);
+        item.setAttribute("aria-pressed", String(active));
+      });
+      refreshFlashButton();
+    }
+
+    function fileSizeHint(file) {
+      return `${Math.max(1, Math.ceil(file.size / 1024))} KB · 僅本次作業`;
+    }
+
+    async function inspectSide(file) {
+      const project = currentProject();
+      if (!project) return;
+      const sideDetection = project.sideDetection === true;
+      if (!sideDetection && project.versionDetection !== true) return;
+      const seq = ++inspectSeq;
+      if (sideDetection) {
+        inspectPending = true;
+        fileHint.textContent = "判定側別中…";
+        refreshFlashButton();
+      }
+
+      let result = null;
+      let failed = false;
+      try {
+        const form = new FormData();
+        form.append("firmware", file, file.name);
+        if (project.id) form.append("project", project.id);
+        const response = await fetch("/api/inspect", { method: "POST", body: form, signal: AbortSignal.timeout(10000) });
+        if (response.ok) result = await response.json();
+        else failed = true;
+      } catch (_) {
+        result = null;
+        failed = true;
+      }
+      if (seq !== inspectSeq) return;
+
+      inspectPending = false;
+      const status = result && result.status;
+      const message = (result && result.message) || "";
+      if (status === "detected" && (result.side === "L" || result.side === "R")) {
+        selectSide(result.side);
+        lockedSide = result.side === "L" ? "R" : "L";
+        applyStationState();
+        fileHint.textContent = message;
+        appendLog(`${file.name}：${message}`);
+      } else if (status === "unknown" || status === "conflict" || status === "invalid") {
+        inspectBlocked = true;
+        applyStationState();
+        fileHint.textContent = message;
+        appendLog(`${file.name}：${message}`, "error");
+      } else if (failed && sideDetection) {
+        const notice = "無法判定側別，燒錄時仍會檢查";
+        fileHint.textContent = `${fileSizeHint(file)} · ${notice}`;
+        appendLog(`${file.name}：${notice}`);
+      } else {
+        fileHint.textContent = fileSizeHint(file);
+      }
+      const versionStatus = result && result.versionStatus;
+      if (versionStatus === "detected" && typeof result.version === "string" && result.version) {
+        fileHint.textContent += ` · 版本 ${result.version}`;
+        appendLog(`${file.name}：韌體版本 ${result.version}`);
+      } else if (versionStatus === "unknown" || versionStatus === "conflict") {
+        fileHint.textContent += " · 讀不到版本";
+        appendLog(`${file.name}：讀不到韌體版本`);
+      }
+      refreshFlashButton();
     }
 
     function selectProject(id) {
@@ -767,46 +864,103 @@
       toolFile.disabled = busy;
       // device command already installed => nothing to install, so grey it out.
       installButton.disabled = busy || !serverOnline || deviceReady;
-      installButton.textContent = deviceReady ? "device 命令已安裝" : "安裝 device 命令";
+      refreshInstallButtonText();
       detectButton.disabled = busy || !serverOnline;
-      stations.forEach(button => button.disabled = busy);
+      applyStationState();
       applyProjectTabState();
       refreshFlashButton();
     }
 
     function refreshFlashButton() {
-      flashButton.textContent = busy ? `正在燒錄 ${selectedSide}` : `開始燒錄 ${selectedSide}`;
-      flashButton.disabled = busy || !serverOnline || firmwareInput.files.length === 0;
+      flashButton.textContent = busy ? `正在燒錄 ${selectedSide}${elapsedSuffix("flash")}` : `開始燒錄 ${selectedSide}`;
+      flashButton.disabled = busy || !serverOnline || firmwareInput.files.length === 0 || inspectPending || inspectBlocked;
+    }
+
+    function elapsedSuffix(kind) {
+      if (!busy || !activeOp || activeOp.kind !== kind) return "";
+      const seconds = Math.floor((Date.now() - activeOp.start) / 1000);
+      return seconds >= 1 ? ` · ${seconds} 秒` : "";
+    }
+
+    function formatMinutes(seconds) {
+      return String(Math.round(seconds / 6) / 10);
+    }
+
+    function startOperation(kind, limitField) {
+      const limit = polledState ? polledState[limitField] : undefined;
+      activeOp = {
+        kind,
+        start: Date.now(),
+        limit: typeof limit === "number" && limit > 0 ? limit : 0,
+        waitNoticeShown: false,
+        timeoutNoticeShown: false,
+      };
+      clearInterval(opTimer);
+      opTimer = setInterval(tickOperation, 1000);
+    }
+
+    function tickOperation() {
+      if (!activeOp) return;
+      const elapsed = (Date.now() - activeOp.start) / 1000;
+      if (elapsed >= 30 && !activeOp.waitNoticeShown) {
+        activeOp.waitNoticeShown = true;
+        appendLog("已等待 30 秒，nrfutil 仍在執行…");
+      }
+      if (activeOp.limit > 0 && elapsed >= activeOp.limit * 0.8 && !activeOp.timeoutNoticeShown) {
+        activeOp.timeoutNoticeShown = true;
+        appendLog(`即將逾時（上限 ${formatMinutes(activeOp.limit)} 分鐘），逾時後會自動停止`);
+      }
+      if (activeOp.kind === "flash") {
+        refreshFlashButton();
+      } else {
+        refreshInstallButtonText();
+      }
+    }
+
+    function refreshInstallButtonText() {
+      installButton.textContent = (deviceReady ? "device 命令已安裝" : "安裝 device 命令") + elapsedSuffix("install");
+    }
+
+    function stopOperation() {
+      clearInterval(opTimer);
+      opTimer = null;
+      activeOp = null;
     }
 
     async function pingServer() {
       const response = await fetch("/api/state", { cache: "no-store" });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      renderState(await response.json());
+      const state = await response.json();
+      polledState = state;
+      renderState(state);
     }
 
     stations.forEach(button => {
-      button.addEventListener("click", () => {
-        selectedSide = button.dataset.side;
-        stations.forEach(item => {
-          const active = item === button;
-          item.classList.toggle("active", active);
-          item.setAttribute("aria-pressed", String(active));
-        });
-        refreshFlashButton();
-      });
+      button.addEventListener("click", () => selectSide(button.dataset.side));
     });
 
-    firmwareInput.addEventListener("change", () => {
-      const file = firmwareInput.files[0];
-      fileName.textContent = file ? file.name : "選擇 .hex 韌體";
-      fileHint.textContent = file ? `${Math.max(1, Math.ceil(file.size / 1024))} KB · 僅本次作業` : "檔案不會嵌入程式";
+    // Picking the same file name again must re-inspect: the build may have
+    // changed the content. Clearing up front also keeps a cancelled dialog from
+    // showing a file that is no longer selected.
+    firmwareInput.addEventListener("click", () => {
+      clearFirmware();
       refreshFlashButton();
     });
 
-    flashButton.addEventListener("click", async () => {
+    firmwareInput.addEventListener("change", () => {
+      resetSideDetection();
       const file = firmwareInput.files[0];
-      if (!file || busy) return;
+      fileName.textContent = file ? file.name : "選擇 .hex 韌體";
+      fileHint.textContent = file ? fileSizeHint(file) : "檔案不會嵌入程式";
+      refreshFlashButton();
+      if (file) inspectSide(file);
+    });
+
+    flashButton.addEventListener("click", async () => {
+      if (firmwareInput.files.length === 0 || busy || inspectPending || inspectBlocked) return;
+      // A version-only inspect may still be in flight; the flash events report
+      // the version, so its late answer must not rewrite the hint or the log.
+      inspectSeq += 1;
 
       setBusy(true);
       try {
@@ -814,6 +968,13 @@
       } catch (error) {
         markOffline("本機服務已停止");
         appendLog(networkHint(error), "error");
+        setBusy(false);
+        return;
+      }
+
+      // The ping may have forced a project switch that dropped the firmware.
+      const file = firmwareInput.files[0];
+      if (!file || inspectPending || inspectBlocked) {
         setBusy(false);
         return;
       }
@@ -826,6 +987,7 @@
       form.append("firmware", file, file.name);
       if (selectedProject) form.append("project", selectedProject);
 
+      startOperation("flash", "flashTimeoutSeconds");
       try {
         const response = await fetch("/api/flash", { method: "POST", body: form });
         if (!response.ok) {
@@ -845,6 +1007,7 @@
           markOffline("本機服務已停止");
         }
       } finally {
+        stopOperation();
         setBusy(false);
       }
     });
@@ -904,6 +1067,7 @@
       if (busy) return;
       appendLog("開始安裝 nrfutil device 命令…（下載需一點時間）");
       setBusy(true);
+      startOperation("install", "installTimeoutSeconds");
       try {
         const response = await fetch("/api/install-device", { method: "POST" });
         if (!response.ok) {
@@ -923,6 +1087,7 @@
           markOffline("本機服務已停止");
         }
       } finally {
+        stopOperation();
         setBusy(false);
       }
     });

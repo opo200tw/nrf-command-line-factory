@@ -122,10 +122,13 @@ type projectCounts struct {
 }
 
 type projectState struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	LeftCount  int    `json:"leftCount"`
-	RightCount int    `json:"rightCount"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	LeftCount        int    `json:"leftCount"`
+	RightCount       int    `json:"rightCount"`
+	SideDetection    bool   `json:"sideDetection"`
+	VersionDetection bool   `json:"versionDetection"`
+	Erase            string `json:"erase"`
 }
 
 type snapshot struct {
@@ -179,12 +182,7 @@ func (a *app) setProjects(projects []project, warnings []string) {
 	}
 }
 
-// findProjectLocked returns the index of the project with the given id, or of
-// the first project when id is empty. The caller holds a.mu.
 func (a *app) findProjectLocked(id string) (int, bool) {
-	if id == "" {
-		return 0, true
-	}
 	for i := range a.projects {
 		if a.projects[i].id == id {
 			return i, true
@@ -193,15 +191,22 @@ func (a *app) findProjectLocked(id string) (int, bool) {
 	return 0, false
 }
 
-// lookupProject resolves a requested project id; see findProjectLocked.
-func (a *app) lookupProject(id string) (project, bool) {
+// The id may be omitted only while there is a single project; otherwise the
+// request could land on the wrong project's side rules.
+func (a *app) lookupProject(id string) (project, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if id == "" {
+		if len(a.projects) != 1 {
+			return project{}, "請指定專案"
+		}
+		return a.projects[0].project, ""
+	}
 	i, ok := a.findProjectLocked(id)
 	if !ok {
-		return project{}, false
+		return project{}, "未知的專案"
 	}
-	return a.projects[i].project, true
+	return a.projects[i].project, ""
 }
 
 // opContext bounds one nrfutil operation. It is detached from the HTTP request
@@ -223,6 +228,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("/api/state", a.handleState)
 	mux.HandleFunc("/api/reset", a.handleReset)
 	mux.HandleFunc("/api/flash", a.handleFlash)
+	mux.HandleFunc("/api/inspect", a.handleInspect)
 	mux.HandleFunc("/api/tool", a.handleTool)
 	mux.HandleFunc("/api/install-device", a.handleInstallDevice)
 	mux.HandleFunc("/api/detect", a.handleDetect)
@@ -259,7 +265,17 @@ func (a *app) handleState(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	writeJSON(w, http.StatusOK, a.currentSnapshot())
+	writeJSON(w, http.StatusOK, stateResponse{
+		snapshot:              a.currentSnapshot(),
+		FlashTimeoutSeconds:   int(flashTimeout / time.Second),
+		InstallTimeoutSeconds: int(installTimeout / time.Second),
+	})
+}
+
+type stateResponse struct {
+	snapshot
+	FlashTimeoutSeconds   int `json:"flashTimeoutSeconds"`
+	InstallTimeoutSeconds int `json:"installTimeoutSeconds"`
 }
 
 func (a *app) handleReset(w http.ResponseWriter, r *http.Request) {
@@ -335,10 +351,9 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// An absent or empty project means the first project in the list.
-	target, ok := a.lookupProject(r.FormValue("project"))
-	if !ok {
-		writeError(w, http.StatusBadRequest, "未知的專案")
+	target, problem := a.lookupProject(r.FormValue("project"))
+	if problem != "" {
+		writeError(w, http.StatusBadRequest, problem)
 		return
 	}
 
@@ -353,6 +368,31 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	if !strings.EqualFold(filepath.Ext(displayName), ".hex") {
 		writeError(w, http.StatusBadRequest, "第一版只支援 .hex 韌體")
 		return
+	}
+
+	versionMessage := ""
+	if len(target.side) > 0 || len(target.version) > 0 {
+		result := inspectFirmware(firmware, target)
+		if len(target.side) > 0 {
+			if result.Status != sideStatusDetected {
+				writeError(w, http.StatusBadRequest, result.Message)
+				return
+			}
+			if result.Side != side {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("韌體內容判定為 %s 側，與選擇的 %s 側不符", result.Side, side))
+				return
+			}
+		}
+		switch result.VersionStatus {
+		case versionStatusDetected:
+			versionMessage = "韌體版本 " + result.Version
+		case versionStatusUnknown, versionStatusConflict:
+			versionMessage = "讀不到韌體版本"
+		}
+		if _, err := firmware.Seek(0, io.SeekStart); err != nil {
+			writeError(w, http.StatusInternalServerError, "無法讀取韌體檔案")
+			return
+		}
 	}
 
 	temp, err := os.CreateTemp("", "nrf-factory-*.hex")
@@ -389,12 +429,18 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		startMessage = target.name + " · " + startMessage
 	}
 	_ = stream.event("info", startMessage, false, false, nil)
+	if len(target.side) > 0 {
+		_ = stream.event("info", fmt.Sprintf("韌體內容判定為 %s 側", side), false, false, nil)
+	}
+	if versionMessage != "" {
+		_ = stream.event("info", versionMessage, false, false, nil)
+	}
 
 	// Hardware writes must finish once started. a.busy prevents re-entry,
 	// while the timeout still places an upper bound on the operation.
 	ctx, cancel := a.opContext(flashTimeout)
 	defer cancel()
-	err = a.program(ctx, stream, tempPath)
+	err = a.program(ctx, stream, tempPath, target.eraseAll)
 	_ = stream.flushPending()
 
 	success := err == nil
@@ -404,14 +450,58 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	eraseBegan := errors.As(err, new(*erasedError))
 	message := "燒錄失敗：" + err.Error()
+	if target.id == "" && errors.As(err, new(*protectedRegionError)) {
+		message = "燒錄失敗：" + protectedNoProfileMessage
+	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		message = "燒錄逾時，已停止 nrfutil"
+		if eraseBegan {
+			message += erasedNotice
+		}
 	case errors.Is(ctx.Err(), context.Canceled):
 		message = "燒錄已被強制中止，目標可能只寫入一部分，請重新燒錄"
+		if eraseBegan {
+			message = "燒錄已被強制中止" + erasedNotice
+		}
 	}
 	_ = stream.event("error", message, true, false, &state)
+}
+
+// handleInspect never touches busy or the stopping flag: it only reads the
+// upload and never reaches nrfutil.
+func (a *app) handleInspect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+		writeError(w, http.StatusBadRequest, "韌體上傳失敗或檔案過大")
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+
+	target, problem := a.lookupProject(r.FormValue("project"))
+	if problem != "" {
+		writeError(w, http.StatusBadRequest, problem)
+		return
+	}
+
+	firmware, _, err := r.FormFile("firmware")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "請選擇韌體檔案")
+		return
+	}
+	defer firmware.Close()
+
+	writeJSON(w, http.StatusOK, inspectFirmware(firmware, target))
 }
 
 // handleTool accepts an uploaded nrfutil executable, stores it, points the app
@@ -664,7 +754,7 @@ func saveToolBinary(file io.Reader, header *multipart.FileHeader) (string, error
 	return path, nil
 }
 
-func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string) error {
+func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string, eraseAll bool) error {
 	command := a.currentCommand()
 	listArgs := []string{"device", "list", "--traits", "jlink", "--json"}
 	listJLinks := func() ([]string, error) {
@@ -714,59 +804,112 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		return serials[0], nil
 	}
 
+	// The erase runs once and the program step follows on the same probe. Once
+	// an erase attempt got past opening the probe, every failure is reported as
+	// erasedError so the operator is told the target no longer holds complete
+	// firmware.
 	var openFailedSince time.Time
-	var shownSerial string
+	var shownSerial, serial string
+	announced, touched, erased := false, false, false
+	fail := func(err error) error {
+		if touched {
+			return &erasedError{err: err}
+		}
+		return err
+	}
 	for {
-		serial, err := waitForOneJLink()
-		if err != nil {
-			return err
+		if !erased {
+			found, err := waitForOneJLink()
+			if err != nil {
+				return fail(err)
+			}
+			serial = found
 		}
 		if serial != shownSerial {
 			_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
 			shownSerial = serial
 		}
+		step := "program"
 		args := []string{
 			"device", "program",
 			"--serial-number", serial,
 			"--firmware", firmwarePath,
 			"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM",
 		}
+		if eraseAll && !erased {
+			step = "erase"
+			args = []string{"device", "erase", "--all", "--serial-number", serial}
+			if !announced {
+				_, _ = io.WriteString(output, "整片抹除…\n")
+			}
+			announced = true
+		}
 		retrying := !openFailedSince.IsZero()
 		var tail tailBuffer
-		programOutput := io.MultiWriter(&tail, output)
+		stepOutput := io.MultiWriter(&tail, output)
 		if retrying {
-			programOutput = &tail
+			stepOutput = &tail
 		}
-		err = a.run(ctx, command, args, programOutput)
+		err := a.run(ctx, command, args, stepOutput)
 		showHeld := func() {
 			if retrying {
 				_, _ = output.Write(tail.buf)
 			}
 		}
+		if step == "erase" && (err == nil || ctx.Err() != nil || !probeOpenFailed(tail.buf)) {
+			touched = true
+		}
 		if err == nil {
 			showHeld()
+			if step == "erase" {
+				erased = true
+				openFailedSince = time.Time{}
+				continue
+			}
 			return nil
 		}
 		if ctx.Err() != nil || !probeOpenFailed(tail.buf) {
 			showHeld()
-			return fmt.Errorf("nrfutil program: %w", err)
+			err = fmt.Errorf("nrfutil %s: %w", step, err)
+			if !eraseAll && ctx.Err() == nil && strings.Contains(strings.ToLower(string(tail.buf)), "is in a protected") {
+				return &protectedRegionError{err: err}
+			}
+			return fail(err)
 		}
 		if !retrying {
 			openFailedSince = time.Now()
 			_, _ = io.WriteString(output, "J-Link 尚未就緒，等待後重試…\n")
 		} else if time.Since(openFailedSince) >= jlinkOpenRetryWait {
 			showHeld()
-			return &probeOpenError{err: err}
+			return fail(&probeOpenError{err: err})
 		}
 		timer := time.NewTimer(jlinkSettlePoll)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return fmt.Errorf("nrfutil program: %w", ctx.Err())
+			return fail(fmt.Errorf("nrfutil %s: %w", step, ctx.Err()))
 		case <-timer.C:
 		}
 	}
 }
+
+type protectedRegionError struct{ err error }
+
+func (e *protectedRegionError) Error() string {
+	return "目標的開機區受保護，需要整片抹除：請在專案設定檔把 erase 設為 all 後重新燒錄"
+}
+
+func (e *protectedRegionError) Unwrap() error { return e.err }
+
+const protectedNoProfileMessage = "目標的開機區受保護，需要整片抹除：請建立專案設定檔並把 erase 設為 all 後重新燒錄"
+
+const erasedNotice = "；目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄"
+
+type erasedError struct{ err error }
+
+func (e *erasedError) Error() string { return e.err.Error() + erasedNotice }
+
+func (e *erasedError) Unwrap() error { return e.err }
 
 // A retry runs the same program step an operator would rerun by hand, so it
 // stays safe even if nrfutil prints one of these after a write has started.
@@ -824,8 +967,8 @@ func (a *app) stopAccepting() {
 	a.mu.Unlock()
 }
 
-// finishProjectFlash credits a success to the given project's side (an empty
-// id means the first project) and releases busy.
+// finishProjectFlash credits a success to the given project's side and
+// releases busy.
 func (a *app) finishProjectFlash(gen uint64, projectID, side string, success bool) snapshot {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -883,7 +1026,11 @@ func (a *app) snapshotLocked() snapshot {
 		Version:     version,
 	}
 	for i, p := range a.projects {
-		state.Projects[i] = projectState{ID: p.id, Name: p.name, LeftCount: p.leftCount, RightCount: p.rightCount}
+		erase := eraseRanges
+		if p.eraseAll {
+			erase = eraseAll
+		}
+		state.Projects[i] = projectState{ID: p.id, Name: p.name, LeftCount: p.leftCount, RightCount: p.rightCount, SideDetection: len(p.side) > 0, VersionDetection: len(p.version) > 0, Erase: erase}
 		state.LeftCount += p.leftCount
 		state.RightCount += p.rightCount
 	}

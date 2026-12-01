@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp/syntax"
 	"strings"
 	"testing"
 )
@@ -23,7 +25,7 @@ func writeProject(t *testing.T, root, id, content string) {
 func TestLoadProjectsSortsAndIgnoresFoldersWithoutProfile(t *testing.T) {
 	root := t.TempDir()
 	writeProject(t, root, "zeta-board", `{"schema":1,"name":"  Zeta 測試板  "}`)
-	writeProject(t, root, "alpha_1.0", `{"schema":1,"name":"Alpha","future":{"x":[1,2]}}`)
+	writeProject(t, root, "alpha_1.0", `{"schema":1,"name":"Alpha"}`)
 	if err := os.Mkdir(filepath.Join(root, "no-profile"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +59,12 @@ func TestLoadProjectsWarnsAndSkipsInvalidProfiles(t *testing.T) {
 		{"too-big", `{"schema":1,"name":"Big","pad":"` + strings.Repeat("x", projectFileLimit) + `"}`, "64 KiB"},
 		{"-leading-dash", `{"schema":1,"name":"Dash"}`, "資料夾名稱"},
 		{strings.Repeat("a", 65), `{"schema":1,"name":"Long id"}`, "資料夾名稱"},
+		{"future-field", `{"schema":1,"name":"Future","future":{"x":[1,2]}}`, "含有未知的欄位"},
+		{"misspelled-side", `{"schema":1,"name":"Typo","sides":{"rules":[{"type":"text","left":"L","right":"R"}]}}`, "含有未知的欄位"},
+		{"capital-side", `{"schema":1,"name":"Caps","side":{"rules":[{"type":"text","left":"L","right":"R"}]},"Side":null}`, "含有未知的欄位"},
+		{"dup-side-null", `{"schema":1,"name":"DupNull","side":{"rules":[{"type":"text","left":"L","right":"R"}]},"side":null}`, "含有重複的欄位"},
+		{"dup-side-rule", `{"schema":1,"name":"DupRule","side":{"rules":[{"type":"text","left":"L","right":"R"}]},"side":{"rules":[{"type":"text","left":"LEFT","right":"RIGHT"}]}}`, "含有重複的欄位"},
+		{"dup-name", `{"schema":1,"name":"First","name":"Second"}`, "含有重複的欄位"},
 	}
 
 	root := t.TempDir()
@@ -162,7 +170,7 @@ func TestLoadProjectsSkipsSymlinkedFolder(t *testing.T) {
 	if want := []project{{id: "good", name: "Good"}}; !reflect.DeepEqual(projects, want) {
 		t.Fatalf("projects = %+v, want %+v", projects, want)
 	}
-	want := projectWarning("linked-folder", "資料夾是符號連結，已略過")
+	want := projectWarning("linked-folder", "資料夾是連結（符號連結或 junction），已略過")
 	if !reflect.DeepEqual(warnings, []string{want}) {
 		t.Fatalf("warnings = %q, want %q", warnings, want)
 	}
@@ -173,6 +181,316 @@ func TestLoadProjectsNameLengthCountsRunes(t *testing.T) {
 	writeProject(t, root, "forty", `{"schema":1,"name":"`+strings.Repeat("名", 40)+`"}`)
 	projects, warnings := loadProjects(root)
 	if len(projects) != 1 || len(warnings) != 0 {
+		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
+	}
+}
+
+func TestLoadProjectsSideRules(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "with-side", `{"schema":1,"name":"Side","side":{"rules":[
+		{"type":"text","left":"SIDE=L\u0000","right":"SIDE=Rÿ"},
+		{"type":"bytes","address":"0x1000","left":"4c","right":"52AA"},
+		{"type":"bytes","address":"0X1000","left":"00","right":"01"},
+		{"type":"bytes","address":"0x00ffFFfF","left":"02","right":"03"}]}}`)
+	writeProject(t, root, "null-side", `{"schema":1,"name":"Null","side":null}`)
+	writeProject(t, root, "no-side", `{"schema":1,"name":"None"}`)
+
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %q", warnings)
+	}
+	want := []project{
+		{id: "no-side", name: "None"},
+		{id: "null-side", name: "Null"},
+		{id: "with-side", name: "Side", side: []sideRule{
+			{kind: sideRuleText, left: []byte("SIDE=L\x00"), right: []byte("SIDE=R\xff")},
+			{kind: sideRuleBytes, address: 0x1000, left: []byte{0x4C}, right: []byte{0x52, 0xAA}},
+			{kind: sideRuleBytes, address: 0x1000, left: []byte{0x00}, right: []byte{0x01}},
+			{kind: sideRuleBytes, address: 0xFFFFFF, left: []byte{0x02}, right: []byte{0x03}},
+		}},
+	}
+	if !reflect.DeepEqual(projects, want) {
+		t.Fatalf("projects = %+v, want %+v", projects, want)
+	}
+}
+
+func TestLoadProjectsRejectsInvalidSideRules(t *testing.T) {
+	rule := `{"type":"bytes","address":"0x10","left":"01","right":"02"}`
+	cases := map[string]string{
+		"unknown-type":  `{"rules":[{"type":"regex","left":"a","right":"b"}]}`,
+		"empty-rules":   `{"rules":[]}`,
+		"no-rules":      `{}`,
+		"too-many":      `{"rules":[` + strings.TrimSuffix(strings.Repeat(rule+",", 9), ",") + `]}`,
+		"bad-hex":       `{"rules":[{"type":"bytes","address":"0x10","left":"0G","right":"02"}]}`,
+		"odd-hex":       `{"rules":[{"type":"bytes","address":"0x10","left":"012","right":"02"}]}`,
+		"empty-hex":     `{"rules":[{"type":"bytes","address":"0x10","left":"","right":"02"}]}`,
+		"long-hex":      `{"rules":[{"type":"bytes","address":"0x10","left":"` + strings.Repeat("00", 65) + `","right":"02"}]}`,
+		"same-bytes":    `{"rules":[{"type":"bytes","address":"0x10","left":"0a","right":"0A"}]}`,
+		"same-text":     `{"rules":[{"type":"text","left":"X","right":"X"}]}`,
+		"wide-text":     `{"rules":[{"type":"text","left":"Ā","right":"R"}]}`,
+		"cjk-text":      `{"rules":[{"type":"text","left":"左","right":"R"}]}`,
+		"long-text":     `{"rules":[{"type":"text","left":"` + strings.Repeat("a", 65) + `","right":"R"}]}`,
+		"empty-text":    `{"rules":[{"type":"text","left":"","right":"R"}]}`,
+		"bad-address":   `{"rules":[{"type":"bytes","address":"0xZZ","left":"01","right":"02"}]}`,
+		"big-address":   `{"rules":[{"type":"bytes","address":"0x100000000","left":"01","right":"02"}]}`,
+		"no-address":    `{"rules":[{"type":"bytes","left":"01","right":"02"}]}`,
+		"number-addr":   `{"rules":[{"type":"bytes","address":16,"left":"01","right":"02"}]}`,
+		"decimal-addr":  `{"rules":[{"type":"bytes","address":"4096","left":"01","right":"02"}]}`,
+		"padded-addr":   `{"rules":[{"type":"bytes","address":"010","left":"01","right":"02"}]}`,
+		"bare-0x":       `{"rules":[{"type":"bytes","address":"0x","left":"01","right":"02"}]}`,
+		"bare-upper-0x": `{"rules":[{"type":"bytes","address":"0X","left":"01","right":"02"}]}`,
+		"0x-garbage":    `{"rules":[{"type":"bytes","address":"0x10G","left":"01","right":"02"}]}`,
+		"0x-underscore": `{"rules":[{"type":"bytes","address":"0x1_000","left":"01","right":"02"}]}`,
+		"0x-sign":       `{"rules":[{"type":"bytes","address":"0x+10","left":"01","right":"02"}]}`,
+		"0x-spaced":     `{"rules":[{"type":"bytes","address":" 0x10","left":"01","right":"02"}]}`,
+		"0o-octal":      `{"rules":[{"type":"bytes","address":"0o10","left":"01","right":"02"}]}`,
+		"side-string":   `"L"`,
+		"rules-object":  `{"rules":{"type":"text"}}`,
+		"second-broken": `{"rules":[` + rule + `,{"type":"text","left":"a","right":"a"}]}`,
+		"bytes-prefix":  `{"rules":[{"type":"bytes","address":"0x10","left":"4c","right":"4c52"}]}`,
+		"bytes-prefix2": `{"rules":[{"type":"bytes","address":"0x10","left":"4C5200","right":"4c52"}]}`,
+		"text-contains": `{"rules":[{"type":"text","left":"SIDE=L","right":"XSIDE=LX"}]}`,
+		"text-inside":   `{"rules":[{"type":"text","left":"ABSIDE","right":"SIDE"}]}`,
+	}
+
+	root := t.TempDir()
+	eight := strings.TrimSuffix(strings.Repeat(rule+",", sideRulesMax), ",")
+	writeProject(t, root, "good", `{"schema":1,"name":"Good","side":{"rules":[`+eight+`]}}`)
+	for id, side := range cases {
+		writeProject(t, root, id, `{"schema":1,"name":"N","side":`+side+`}`)
+	}
+
+	projects, warnings := loadProjects(root)
+	if len(projects) != 1 || projects[0].id != "good" || len(projects[0].side) != sideRulesMax {
+		t.Fatalf("projects = %+v", projects)
+	}
+	if len(warnings) != len(cases) {
+		t.Fatalf("got %d warnings, want %d: %q", len(warnings), len(cases), warnings)
+	}
+	for id := range cases {
+		want := projectWarning(id, "side 規則不合規定")
+		found := false
+		for _, warning := range warnings {
+			if warning == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no warning %q in %q", want, warnings)
+		}
+	}
+}
+
+func TestLoadProjectsVersionPatterns(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "with-version", `{"schema":1,"name":"Version","version":{"patterns":[
+		"FWVER=([0-9.]+)",
+		"APPV:(?P<v>[^;]+);",
+		"(?:BUILD)-([A-Z])",
+		"`+strings.Repeat("a", versionPatternMaxBytes-3)+`(b)"]}}`)
+	writeProject(t, root, "null-version", `{"schema":1,"name":"Null","version":null}`)
+	writeProject(t, root, "no-version", `{"schema":1,"name":"None"}`)
+
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %q", warnings)
+	}
+	if len(projects) != 3 {
+		t.Fatalf("projects = %+v", projects)
+	}
+	for _, p := range projects[:2] {
+		if p.version != nil {
+			t.Errorf("%s: version = %v, want nil", p.id, p.version)
+		}
+	}
+	got := []string{}
+	for _, pattern := range projects[2].version {
+		got = append(got, pattern.String())
+	}
+	want := []string{"FWVER=([0-9.]+)", "APPV:(?P<v>[^;]+);", "(?:BUILD)-([A-Z])", strings.Repeat("a", versionPatternMaxBytes-3) + "(b)"}
+	if projects[2].id != "with-version" || !reflect.DeepEqual(got, want) {
+		t.Fatalf("version patterns = %q, want %q", got, want)
+	}
+}
+
+func instsChain(n int) string {
+	source := "(?s)(" + strings.Repeat(".{32}", 7) + ")"
+	for {
+		re, err := syntax.Parse(source, syntax.Perl)
+		if err != nil {
+			panic(err)
+		}
+		prog, err := syntax.Compile(re.Simplify())
+		if err != nil {
+			panic(err)
+		}
+		if len(prog.Inst) >= n {
+			return source
+		}
+		source += "Z"
+	}
+}
+
+func TestLoadProjectsAcceptsBoundedVersionPatterns(t *testing.T) {
+	atLimit := instsChain(versionPatternMaxInsts)
+	re, _ := syntax.Parse(atLimit, syntax.Perl)
+	if prog, _ := syntax.Compile(re.Simplify()); len(prog.Inst) != versionPatternMaxInsts {
+		t.Fatalf("fixture has %d instructions, want %d", len(prog.Inst), versionPatternMaxInsts)
+	}
+	multibyte := strings.Repeat("版", 65) + "(b)aa"
+	if len(multibyte) != versionPatternMaxBytes {
+		t.Fatalf("multibyte fixture is %d bytes", len(multibyte))
+	}
+	sources := []string{atLimit, "(a{32})", "(a{3,})x*y+z?", multibyte}
+	root := t.TempDir()
+	quoted, err := json.Marshal(sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProject(t, root, "bounded", `{"schema":1,"name":"Bounded","version":{"patterns":`+string(quoted)+`}}`)
+
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 || len(projects) != 1 {
+		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
+	}
+	got := []string{}
+	for _, pattern := range projects[0].version {
+		got = append(got, pattern.String())
+	}
+	if !reflect.DeepEqual(got, sources) {
+		t.Fatalf("version patterns = %q, want %q", got, sources)
+	}
+}
+
+func TestLoadProjectsRejectsInvalidVersion(t *testing.T) {
+	cases := map[string]string{
+		"empty-patterns":  `{"patterns":[]}`,
+		"no-patterns":     `{}`,
+		"too-many":        `{"patterns":["a(1)","a(2)","a(3)","a(4)","a(5)"]}`,
+		"bad-regexp":      `{"patterns":["FWVER=([0-9]+"]}`,
+		"no-group":        `{"patterns":["FWVER=[0-9.]+"]}`,
+		"two-groups":      `{"patterns":["FWVER=([0-9]+)\\.([0-9]+)"]}`,
+		"too-long":        `{"patterns":["` + strings.Repeat("a", versionPatternMaxBytes-2) + `(b)"]}`,
+		"too-long-bytes":  `{"patterns":["` + strings.Repeat("版", 66) + `(b)"]}`,
+		"repeat-max":      `{"patterns":["(a{33})"]}`,
+		"repeat-range":    `{"patterns":["(a{1,33})"]}`,
+		"repeat-at-least": `{"patterns":["(a{33,})"]}`,
+		"nested-repeat":   `{"patterns":["((?:a{2}){33})"]}`,
+		"too-many-insts":  `{"patterns":["` + instsChain(versionPatternMaxInsts+1) + `"]}`,
+		"empty-pattern":   `{"patterns":[""]}`,
+		"second-broken":   `{"patterns":["FWVER=([0-9.]+)","APPV"]}`,
+		"version-string":  `"FWVER=(.*)"`,
+		"pattern-number":  `{"patterns":[1]}`,
+	}
+
+	root := t.TempDir()
+	writeProject(t, root, "good", `{"schema":1,"name":"Good","version":{"patterns":["a(1)","a(2)","a(3)","a(4)"]}}`)
+	for id, version := range cases {
+		writeProject(t, root, id, `{"schema":1,"name":"N","version":`+version+`}`)
+	}
+
+	projects, warnings := loadProjects(root)
+	if len(projects) != 1 || projects[0].id != "good" || len(projects[0].version) != versionPatternsMax {
+		t.Fatalf("projects = %+v", projects)
+	}
+	if len(warnings) != len(cases) {
+		t.Fatalf("got %d warnings, want %d: %q", len(warnings), len(cases), warnings)
+	}
+	for id := range cases {
+		want := projectWarning(id, "version 規則不合規定")
+		found := false
+		for _, warning := range warnings {
+			if warning == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no warning %q in %q", want, warnings)
+		}
+	}
+}
+
+func TestLoadProjectsErasePolicy(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "erase-all", `{"schema":1,"name":"All","erase":"all"}`)
+	writeProject(t, root, "erase-ranges", `{"schema":1,"name":"Ranges","erase":"ranges"}`)
+	writeProject(t, root, "no-erase", `{"schema":1,"name":"None"}`)
+	writeProject(t, root, "null-erase", `{"schema":1,"name":"Null","erase":null}`)
+
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %q", warnings)
+	}
+	want := []project{
+		{id: "erase-all", name: "All", eraseAll: true},
+		{id: "erase-ranges", name: "Ranges"},
+		{id: "no-erase", name: "None"},
+		{id: "null-erase", name: "Null"},
+	}
+	if !reflect.DeepEqual(projects, want) {
+		t.Fatalf("projects = %+v, want %+v", projects, want)
+	}
+}
+
+func TestLoadProjectsRejectsInvalidErase(t *testing.T) {
+	cases := map[string]string{
+		"upper-all":    `"ALL"`,
+		"title-ranges": `"Ranges"`,
+		"empty":        `""`,
+		"spaced":       `" all"`,
+		"unknown":      `"chip"`,
+		"number":       `1`,
+		"boolean":      `true`,
+		"array":        `["all"]`,
+		"object":       `{"mode":"all"}`,
+		"nrfutil-args": `"all --serial-number 1"`,
+	}
+
+	root := t.TempDir()
+	writeProject(t, root, "good", `{"schema":1,"name":"Good","erase":"all"}`)
+	for id, erase := range cases {
+		writeProject(t, root, id, `{"schema":1,"name":"N","erase":`+erase+`}`)
+	}
+
+	projects, warnings := loadProjects(root)
+	if want := []project{{id: "good", name: "Good", eraseAll: true}}; !reflect.DeepEqual(projects, want) {
+		t.Fatalf("projects = %+v, want %+v", projects, want)
+	}
+	if len(warnings) != len(cases) {
+		t.Fatalf("got %d warnings, want %d: %q", len(warnings), len(cases), warnings)
+	}
+	for id := range cases {
+		want := projectWarning(id, "erase 只能是 ranges 或 all")
+		found := false
+		for _, warning := range warnings {
+			if warning == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no warning %q in %q", want, warnings)
+		}
+	}
+}
+
+func TestLoadProjectsAcceptsUTF8BOM(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "bom", "\xEF\xBB\xBF"+`{"schema":1,"name":"BOM","side":{"rules":[{"type":"text","left":"SIDE=L","right":"SIDE=R"}]}}`)
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 || len(projects) != 1 || projects[0].name != "BOM" || len(projects[0].side) != 1 {
+		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
+	}
+}
+
+func TestLoadProjectsExampleProfile(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "examples", "project.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeProject(t, root, "example", string(data))
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 || len(projects) != 1 || len(projects[0].side) != 2 {
 		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
 	}
 }
