@@ -170,6 +170,8 @@ A' 遇到 SIGTERM 時要不要保留 app 視窗，是一個需要決定的取捨
 
 - 把 `main()` 從等待結束條件到決定結束碼的停止流程抽成 `runStop`，參數為 app、session、server、`interrupts` 與 `terms` 兩個訊號通道及設定，回傳結束碼，由 `main` 呼叫 `os.Exit`。
 - 分成兩個訊號通道：`interrupts` 只收 `os.Interrupt`，`terms` 收 SIGTERM（Unix 再加 SIGHUP）。
+  - 實際做法（PR 67）：維持單一訊號通道，不拆。拆成兩個通道會讓 Ctrl+C 與其他結束訊號的先後順序遺失，或讓待處理的訊號變多，兩者都會改變現有行為；訊號種類仍可在 `runStop` 內判斷。
+- 註：本節的行為規則（等待中只有 Ctrl+C 會強制停止，其他結束訊號只提示一次）在 main 上已是現況；`runStop` 的抽出見 PR 67。
 - `waitUntilIdle` 只把 `interrupts` 當成強制。SIGTERM 在等待中不會觸發中止。
 - Unix 上的行為變更：連送兩次 SIGTERM 不再強制停止，要寫進 CHANGELOG。
 - 測試：

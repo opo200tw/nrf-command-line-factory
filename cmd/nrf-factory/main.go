@@ -457,7 +457,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	if target.name != "" {
 		startMessage = target.name + " · " + startMessage
 	}
-	fmt.Fprintln(a.runLog, "燒錄開始："+startMessage)
+	fmt.Fprintln(a.runLog, "燒錄開始："+logSafe(startMessage))
 	_ = stream.event("info", startMessage, false, false, nil)
 	if len(target.side) > 0 {
 		_ = stream.event("info", fmt.Sprintf("韌體內容判定為 %s 側", side), false, false, nil)
@@ -477,7 +477,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	state := a.finishProjectFlash(gen, target.id, side, success)
 	if success {
 		message := fmt.Sprintf("%s 側燒錄成功", side)
-		fmt.Fprintln(a.runLog, "燒錄結果："+message)
+		fmt.Fprintln(a.runLog, "燒錄結果："+logSafe(message))
 		marker.release()
 		_ = stream.event("success", message, true, true, &state)
 		return
@@ -500,7 +500,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 			message = "燒錄已被強制中止" + erasedNotice
 		}
 	}
-	fmt.Fprintln(a.runLog, "燒錄結果："+message)
+	fmt.Fprintln(a.runLog, "燒錄結果："+logSafe(message))
 	marker.release()
 	_ = stream.event("error", message, true, false, &state)
 }
@@ -1193,9 +1193,9 @@ func (a *app) beginFlash() (uint64, bool) {
 	return a.busyGen, true
 }
 
-// stopAccepting refuses every operation that has not started yet. main calls it
-// when shutdown begins, so a request still uploading at that moment cannot
-// start nrfutil after main has already decided nothing is running.
+// stopAccepting refuses every operation that has not started yet. runStop calls
+// it when shutdown begins, so a request still uploading at that moment cannot
+// start nrfutil after runStop has already decided nothing is running.
 func (a *app) stopAccepting() {
 	a.mu.Lock()
 	a.stopping = true
@@ -1881,9 +1881,8 @@ func main() {
 	projectsFlag := flag.String("projects", "", "directory holding one folder per project, each with a project.json")
 	flag.Parse()
 
-	logs := setupRunLog(os.Stdout, os.Stderr, time.Now(), os.Getpid())
+	logs := startRunLog(os.Stdout, os.Stderr, time.Now(), os.Getpid())
 	stdout, stderr := logs.stdout, logs.stderr
-	log.SetOutput(stderr)
 
 	if *showVersion {
 		fmt.Fprintf(stdout, "nRF Factory %s (%s, built %s)\n", version, commit, date)
@@ -1939,8 +1938,7 @@ func main() {
 	status := preflight(command)
 	application := newApp(command, execCommand, status.ready, status.message)
 	application.deviceReady = status.deviceReady
-	application.runLog = logs.file
-	application.console = stdout
+	application.attachRunLog(logs)
 	projects, projectWarnings := loadProjects(resolveProjectsDir(*projectsFlag))
 	application.setProjects(projects, projectWarnings)
 	for _, p := range projects {
