@@ -119,7 +119,7 @@ nrfutil 與 J-Link **無法**由 nRF Factory 一鍵代裝（授權與重散布�
 
 #### 用 -check 檢查工站
 
-解壓 release zip（見 B.1 節）之後，可以在終端機以 `-check` 旗標執行 `dist` 下的執行檔，讓 nRF Factory 自己檢查這台工站，不必開畫面。採用哪一個 nrfutil 的順序與正常啟動相同：內附的 `3rd`、PATH；以 `-dev -check` 執行時，`NRFUTIL_PATH` 排在最前面。沒有 `-dev` 而設了 `NRFUTIL_PATH` 時，第一行印出「已忽略 NRFUTIL_PATH（需 -dev）」，再照內附的 `3rd`、PATH 的順序檢查；加了 `-dev` 時，第一行是「開發者模式：非生產設定」。
+解壓 release zip（見 B.1 節）之後，可以在終端機以 `-check` 旗標執行 `dist` 下的執行檔，讓 nRF Factory 自己檢查這台工站，不必開畫面。採用哪一個 nrfutil 的順序與正常啟動相同：內附的 `3rd`、PATH；以 `-dev -check` 執行時，`NRFUTIL_PATH` 排在最前面。沒有 `-dev` 而設了 `NRFUTIL_PATH` 時，第一行印出 `[INFO] 已忽略 NRFUTIL_PATH（需 -dev）`，再照內附的 `3rd`、PATH 的順序檢查實際採用的那一份；加了 `-dev` 時，第一行是 `[INFO] 開發者模式：非生產設定`。
 
 檢查的項目依序是：
 
@@ -136,7 +136,7 @@ nrfutil 與 J-Link **無法**由 nRF Factory 一鍵代裝（授權與重散布�
 - device 命令就緒，而且 nrfutil 回報了 device 命令測試過的 J-Link 版本時，多印一行 `[INFO]`，內容是「J-Link 建議版本：」加上該版本（見 A.1 節的 tested 版）。
 - 最後一行是「檢查通過」或「檢查未通過」。
 
-全部通過時結束碼為 0，任一項失敗為 1，可以寫進工站的開機或架設腳本。
+全部通過時結束碼為 0，任一項失敗為 1，可以寫進工站的開機或架設腳本。開頭的 `[INFO]` 行只是提示，`NRFUTIL_PATH` 被忽略不會讓結束碼變成 1。
 
 `-check` 檢查完就結束：不啟動服務、不開瀏覽器、不載入專案設定檔，也不檢查 `-addr`。J-Link 只列舉，不連線目標，也不讀寫目標；列舉最多等 30 秒。已知限制：因為只列舉、不實際開啟 J-Link，J-Link 列得到但連不上時（例如被別的程式佔用，或 USB 供電異常），`-check` 仍顯示通過，要到第一次燒錄才會失敗（2026-12-01 在 macOS 實測）。同時指定 `-version` 時只印版本。
 
@@ -255,7 +255,7 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 啟動後確認右上角狀態點：
 
 - **綠燈**：nrfutil、`device` 命令、J-Link 三者皆偵測正常，顯示類似 `nrfutil … · nrfutil-device … · SEGGER J-Link V9.60 OK`（**必須**讀到本機安裝版號；讀不到會紅燈並要求重新安裝 J-Link）。
-- **紅燈**：缺 nrfutil、缺 `device` 命令、或缺 J-Link，畫面會標明缺哪一項；依訊息安裝後**重開程式**。正式啟動（沒有 `-dev`）時，nRF Util 一欄仍顯示目前採用的是哪一份 nrfutil（內附的 `3rd`、PATH 或完整路徑）與「安裝 device 命令」按鈕，但沒有指定 nrfutil 的選取項目，操作員不需要也不能在畫面上換工具；找不到 nrfutil 執行檔時另外顯示「找不到 nrfutil，請聯絡工程人員」，找得到但缺 `device` 命令或 J-Link 時只顯示原本的狀態說明。
+- **紅燈**：缺 nrfutil、缺 `device` 命令、或缺 J-Link，畫面會標明缺哪一項；依訊息安裝後**重開程式**。正式啟動（沒有 `-dev`）時，nRF Util 一欄仍顯示目前採用的是哪一份 nrfutil（內附的 `3rd`、PATH 或完整路徑）與「安裝 device 命令」按鈕，但沒有指定 nrfutil 的選取項目，操作員不需要也不能在畫面上換工具；找不到 nrfutil 執行檔時不顯示採用哪一份，改為顯示「找不到 nrfutil，請聯絡工程人員」，找得到但缺 `device` 命令或 J-Link 時只顯示原本的狀態說明。
 - **紅色橫幅「開發者模式：非生產設定」**：程式以 `-dev` 啟動，只用於工程人員除錯。這時 nRF Util 一欄有指定 nrfutil 的選取項目。產線上看到這條橫幅時請聯絡工程人員。
 
 正常燒錄操作順序：

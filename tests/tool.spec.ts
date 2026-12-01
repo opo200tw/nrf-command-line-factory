@@ -218,6 +218,22 @@ test.describe("developer mode", () => {
     await expect(page.locator("#installButton")).toBeVisible();
   });
 
+  test("a missing nrfutil hides the tool source in both modes", async ({ page }) => {
+    const toolMessage = "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command";
+    const state = await gotoApp(page, { toolReady: false, deviceReady: false, toolMissing: true, toolMessage });
+
+    await expect(page.locator("#toolSource")).toBeHidden();
+    await expect(page.getByText("使用 PATH 上的 nrfutil")).toBeHidden();
+    await expect(page.locator("#toolContact")).toBeVisible();
+
+    state.devMode = true;
+    await expect(page.locator("#devBanner")).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator("#toolSource")).toBeHidden();
+    await expect(page.getByText("使用 PATH 上的 nrfutil")).toBeHidden();
+    await expect(page.locator("#toolContact")).toBeHidden();
+    await expect(page.locator("#toolMessage")).toHaveText(toolMessage);
+  });
+
   test("production mode keeps the J-Link status and shows no engineer notice when nrfutil is found", async ({ page }) => {
     const toolMessage =
       "偵測到 SEGGER J-Link 但讀不到安裝版本，請重新安裝 J-Link Software（SEGGER 官網），請至 SEGGER 官網下載 J-Link Software and Documentation Pack。裝到標準路徑後重開程式";

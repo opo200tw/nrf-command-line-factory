@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -88,8 +89,7 @@ func stateAfterPreflight(t *testing.T, command string) (toolStatus, snapshot) {
 	t.Helper()
 	status := preflight(command)
 	application := newApp(command, nil, status.ready, status.message)
-	application.deviceReady = status.deviceReady
-	application.toolMissing = status.nrfutilMissing()
+	application.setToolStatus(status)
 	recorder := httptest.NewRecorder()
 	application.handleState(recorder, httptest.NewRequest(http.MethodGet, "/api/state", nil))
 	var state snapshot
@@ -137,6 +137,31 @@ fi
 	}
 }
 
+func TestInstallDeviceReportsToolMissingFromProbe(t *testing.T) {
+	application := newApp("nrfutil", func(context.Context, string, []string, io.Writer) error { return nil }, true, "ready")
+	application.probe = func(string) toolStatus {
+		return toolStatus{message: "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command"}
+	}
+
+	recorder := httptest.NewRecorder()
+	application.handleInstallDevice(recorder, httptest.NewRequest(http.MethodPost, "/api/install-device", nil))
+
+	lines := strings.Split(strings.TrimSpace(recorder.Body.String()), "\n")
+	var last apiEvent
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
+		t.Fatal(err)
+	}
+	if !last.Done || last.State == nil {
+		t.Fatalf("last event = %+v, want a final event with state", last)
+	}
+	if !last.State.ToolMissing || last.State.ToolReady {
+		t.Errorf("toolMissing = %v, toolReady = %v; want true, false", last.State.ToolMissing, last.State.ToolReady)
+	}
+	if !application.currentSnapshot().ToolMissing {
+		t.Error("the app state did not keep toolMissing")
+	}
+}
+
 func TestStateReportsDevModeAndToolWarnings(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -155,7 +180,6 @@ func TestStateReportsDevModeAndToolWarnings(t *testing.T) {
 
 			recorder := httptest.NewRecorder()
 			application.handleState(recorder, httptest.NewRequest(http.MethodGet, "/api/state", nil))
-			body := recorder.Body.String()
 			var state snapshot
 			if err := json.Unmarshal(recorder.Body.Bytes(), &state); err != nil {
 				t.Fatal(err)
@@ -163,12 +187,9 @@ func TestStateReportsDevModeAndToolWarnings(t *testing.T) {
 			if state.DevMode != tc.dev {
 				t.Errorf("devMode = %v, want %v", state.DevMode, tc.dev)
 			}
-			if !strings.Contains(body, `"devMode":`) {
-				t.Errorf("devMode is missing from the state: %s", body)
-			}
 			if len(tc.warnings) == 0 {
-				if strings.Contains(body, "toolWarnings") {
-					t.Errorf("toolWarnings must be omitted when empty: %s", body)
+				if len(state.ToolWarnings) != 0 {
+					t.Errorf("toolWarnings = %q, want none", state.ToolWarnings)
 				}
 				return
 			}

@@ -3,8 +3,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,7 +133,7 @@ func TestCheckModeDoesNotServeOrOpenBrowser(t *testing.T) {
     fi ;;`,
 			wantCode: 0,
 			want: []string{
-				"開發者模式：非生產設定",
+				"[INFO] 開發者模式：非生產設定",
 				"[PASS] nrfutil：{script} · nrfutil 8.0.0",
 				"[PASS] nrfutil device：nrfutil-device 2.8.0",
 				"[PASS] J-Link 軟體：V9.24a",
@@ -145,7 +147,7 @@ func TestCheckModeDoesNotServeOrOpenBrowser(t *testing.T) {
 			device:   `"device --version") exit 1 ;;`,
 			wantCode: 1,
 			want: []string{
-				"開發者模式：非生產設定",
+				"[INFO] 開發者模式：非生產設定",
 				"[PASS] nrfutil：{script} · nrfutil 8.0.0",
 				"[FAIL] nrfutil device：缺少 nrfutil device command；請執行 nrfutil install device",
 				"[FAIL] J-Link 軟體：無法檢查（nrfutil 未就緒）",
@@ -233,12 +235,12 @@ esac
 	}
 }
 
-func TestCheckModeIgnoresNRFUtilPathWithoutDev(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds and runs the real binary; skipped with -short")
-	}
+// ignoredNRFUtilPathEnv puts a working fake nrfutil and JLinkExe on PATH and
+// points NRFUTIL_PATH at a second script that only records that it ran.
+func ignoredNRFUtilPathEnv(t *testing.T) (env []string, onPath, envMarker string) {
+	t.Helper()
 	binDir := t.TempDir()
-	onPath := filepath.Join(binDir, "nrfutil")
+	onPath = filepath.Join(binDir, "nrfutil")
 	writeScript(t, onPath, `case "$1 $2" in
   "--version "*) echo "nrfutil 8.0.0" ;;
   "device --version")
@@ -253,25 +255,34 @@ esac
 `)
 	writeScript(t, filepath.Join(binDir, "JLinkExe"), "exit 0\n")
 	envDir := t.TempDir()
-	envMarker := filepath.Join(envDir, "env-nrfutil-ran")
+	envMarker = filepath.Join(envDir, "env-nrfutil-ran")
 	envScript := filepath.Join(envDir, "nrfutil")
 	writeScript(t, envScript, `echo "$*" >> "`+envMarker+`"
 exit 2
 `)
-
-	_, result := runAppToExit(t, []string{
+	env = []string{
 		"NRFUTIL_PATH=" + envScript,
 		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"NRF_FACTORY_PROFILE=" + filepath.Join(t.TempDir(), "profile"),
 		"TMPDIR=" + t.TempDir(),
-	}, 20*time.Second, "-check")
+	}
+	return env, onPath, envMarker
+}
+
+func TestCheckModeIgnoresNRFUtilPathWithoutDev(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the real binary; skipped with -short")
+	}
+	env, onPath, envMarker := ignoredNRFUtilPathEnv(t)
+
+	_, result := runAppToExit(t, env, 20*time.Second, "-check")
 	got := <-result
 
 	if got.code != 0 {
 		t.Errorf("exit code = %d, want 0; stdout:\n%s\nstderr:\n%s", got.code, got.stdout, got.stderr)
 	}
 	want := strings.Join([]string{
-		"已忽略 NRFUTIL_PATH（需 -dev）",
+		"[INFO] 已忽略 NRFUTIL_PATH（需 -dev）",
 		"[PASS] nrfutil：" + onPath + " · nrfutil 8.0.0",
 		"[PASS] nrfutil device：nrfutil-device 2.8.0",
 		"[PASS] J-Link 軟體：V9.24a",
@@ -282,6 +293,94 @@ exit 2
 	if got.stdout != want {
 		t.Errorf("stdout:\n%s\nwant:\n%s", got.stdout, want)
 	}
+	if calls, err := os.ReadFile(envMarker); err == nil {
+		t.Errorf("the NRFUTIL_PATH nrfutil ran without -dev; calls:\n%s", calls)
+	}
+}
+
+func TestServerWithoutDevIgnoresNRFUtilPathAndRefusesToolUpload(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the real binary; skipped with -short")
+	}
+	env, _, envMarker := ignoredNRFUtilPathEnv(t)
+
+	cmd := exec.Command(buildApp(t), "-no-browser", "-addr", "127.0.0.1:0")
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), env...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout := &syncBuffer{}
+	stderr := &syncBuffer{}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+	})
+
+	var base string
+	for deadline := time.Now().Add(20 * time.Second); base == ""; {
+		for _, line := range strings.Split(stdout.String(), "\n") {
+			if rest, ok := strings.CutPrefix(line, "nRF Factory: "); ok {
+				base = strings.TrimSpace(rest)
+			}
+		}
+		if base == "" {
+			if time.Now().After(deadline) {
+				t.Fatalf("app did not print its URL; stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+
+	if !strings.Contains(stdout.String(), ignoredNRFUtilPath+"\n") {
+		t.Errorf("stdout does not report the ignored NRFUTIL_PATH:\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), devModeNotice) {
+		t.Errorf("stdout announces developer mode without -dev:\n%s", stdout.String())
+	}
+
+	response, err := http.Get(base + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state snapshot
+	err = json.NewDecoder(response.Body).Decode(&state)
+	response.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.DevMode {
+		t.Error("devMode = true without -dev")
+	}
+	if len(state.ToolWarnings) != 1 || state.ToolWarnings[0] != ignoredNRFUtilPath {
+		t.Errorf("toolWarnings = %q, want [%q]", state.ToolWarnings, ignoredNRFUtilPath)
+	}
+
+	request, err := http.NewRequest(http.MethodPost, base+"/api/tool", strings.NewReader("not a real nrfutil"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Origin", base)
+	request.Header.Set("Content-Type", "application/octet-stream")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var apiErr struct {
+		Error string `json:"error"`
+	}
+	err = json.NewDecoder(response.Body).Decode(&apiErr)
+	response.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusForbidden || apiErr.Error != toolUploadDevOnlyText {
+		t.Errorf("POST /api/tool = %d %q, want %d %q", response.StatusCode, apiErr.Error, http.StatusForbidden, toolUploadDevOnlyText)
+	}
+
 	if calls, err := os.ReadFile(envMarker); err == nil {
 		t.Errorf("the NRFUTIL_PATH nrfutil ran without -dev; calls:\n%s", calls)
 	}

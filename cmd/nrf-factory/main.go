@@ -96,8 +96,9 @@ type app struct {
 	// (empty id and name) stands in when no project profile is loaded.
 	projects        []projectCounts
 	projectWarnings []string
-	// devMode and toolWarnings are set once before the server starts, so
-	// handleTool reads devMode without a.mu.
+	// devMode and toolWarnings are set once before the server starts and never
+	// change, so handleTool reads devMode without a.mu and snapshots share the
+	// toolWarnings slice without copying it.
 	devMode      bool
 	toolWarnings []string
 	// busy is the single, app-wide mutual exclusion flag: there is one J-Link,
@@ -605,10 +606,7 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 	a.uploadedTool = path
 	adopted = true
 	a.command = path
-	a.toolReady = status.ready
-	a.deviceReady = status.deviceReady
-	a.toolMessage = status.message
-	a.toolMissing = status.nrfutilMissing()
+	a.setToolStatus(status)
 	// Release busy before the snapshot is written, so the response reports the
 	// idle state the server is actually in; the deferred clearBusy still covers
 	// the early returns above.
@@ -659,10 +657,7 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 	} else {
 		status := a.probe(command)
 		a.mu.Lock()
-		a.toolReady = status.ready
-		a.deviceReady = status.deviceReady
-		a.toolMessage = status.message
-		a.toolMissing = status.nrfutilMissing()
+		a.setToolStatus(status)
 		a.releaseBusyLocked(gen)
 		state = a.snapshotLocked()
 		a.mu.Unlock()
@@ -1233,6 +1228,15 @@ func (a *app) releaseBusyLocked(gen uint64) {
 	}
 }
 
+// setToolStatus records a preflight result. Callers hold a.mu once the server
+// is running.
+func (a *app) setToolStatus(status toolStatus) {
+	a.toolReady = status.ready
+	a.deviceReady = status.deviceReady
+	a.toolMessage = status.message
+	a.toolMissing = status.nrfutilMissing()
+}
+
 func (a *app) currentCommand() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1247,18 +1251,16 @@ func (a *app) currentSnapshot() snapshot {
 
 func (a *app) snapshotLocked() snapshot {
 	state := snapshot{
-		Projects:    make([]projectState, len(a.projects)),
-		Busy:        a.busy,
-		ToolReady:   a.toolReady,
-		DeviceReady: a.deviceReady,
-		ToolMessage: a.toolMessage,
-		ToolMissing: a.toolMissing,
-		Command:     a.command,
-		Version:     version,
-		DevMode:     a.devMode,
-	}
-	if len(a.toolWarnings) > 0 {
-		state.ToolWarnings = append([]string(nil), a.toolWarnings...)
+		Projects:     make([]projectState, len(a.projects)),
+		Busy:         a.busy,
+		ToolReady:    a.toolReady,
+		DeviceReady:  a.deviceReady,
+		ToolMessage:  a.toolMessage,
+		ToolMissing:  a.toolMissing,
+		Command:      a.command,
+		Version:      version,
+		DevMode:      a.devMode,
+		ToolWarnings: a.toolWarnings,
 	}
 	for i, p := range a.projects {
 		erase := eraseRanges
@@ -1879,19 +1881,22 @@ func main() {
 		return
 	}
 
-	if *dev {
-		fmt.Println(devModeNotice)
-	}
-
 	if *check {
+		if *dev {
+			fmt.Println("[INFO] " + devModeNotice)
+		}
 		command, ignoredEnv := resolveNRFUtil(*dev)
 		if ignoredEnv {
-			fmt.Println(ignoredNRFUtilPath)
+			fmt.Println("[INFO] " + ignoredNRFUtilPath)
 		}
 		if !runCheck(command, preflight, suggestedJLinkVersion, execCommand, os.Stdout) {
 			os.Exit(1)
 		}
 		return
+	}
+
+	if *dev {
+		fmt.Println(devModeNotice)
 	}
 
 	listenAddr := strings.TrimSpace(*addr)
@@ -1938,8 +1943,7 @@ func main() {
 	}
 	status := preflight(command)
 	application := newApp(command, execCommand, status.ready, status.message)
-	application.deviceReady = status.deviceReady
-	application.toolMissing = status.nrfutilMissing()
+	application.setToolStatus(status)
 	application.devMode = *dev
 	if ignoredEnv {
 		application.toolWarnings = []string{ignoredNRFUtilPath}
