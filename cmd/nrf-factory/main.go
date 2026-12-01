@@ -814,9 +814,14 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 	// an erase attempt ends other than by failing to open the probe or being
 	// refused for readback protection, every failure is reported as erasedError
 	// so the operator is told the target no longer holds complete firmware.
+	//
+	// The target is reset before the erase: when the previous write had been
+	// aborted, erase --all on its own timed out waiting for RRAMC.READY in 8 of
+	// 52 runs and left the target unreachable until a manual recover (measured
+	// 2026-12-01 on macOS with an nRF54L target).
 	var openFailedSince time.Time
 	var shownSerial, serial string
-	touched, erased := false, false
+	reset, touched, erased := false, false, false
 	fail := func(err error) error {
 		if touched {
 			return &erasedError{err: err}
@@ -844,20 +849,31 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		}
 		retrying := !openFailedSince.IsZero()
 		if eraseAll && !erased {
-			step = "erase"
-			args = []string{"device", "erase", "--all", "--serial-number", serial}
-			if !retrying {
-				_, _ = io.WriteString(output, "整片抹除…\n")
+			if !reset {
+				step = "reset"
+				args = []string{"device", "reset", "--serial-number", serial}
+			} else {
+				step = "erase"
+				args = []string{"device", "erase", "--all", "--serial-number", serial}
+				if !retrying {
+					_, _ = io.WriteString(output, "整片抹除…\n")
+				}
 			}
 		}
+		held := retrying || step == "reset"
 		var tail tailBuffer
 		stepOutput := io.MultiWriter(&tail, output)
-		if retrying {
+		if held {
 			stepOutput = &tail
 		}
 		err := a.run(ctx, command, args, stepOutput)
+		if step == "reset" && err == nil {
+			reset = true
+			openFailedSince = time.Time{}
+			continue
+		}
 		showHeld := func() {
-			if retrying {
+			if held {
 				_, _ = output.Write(tail.buf)
 			}
 		}
