@@ -195,7 +195,8 @@ func TestLoadProjectsSideRules(t *testing.T) {
 	writeProject(t, root, "with-side", `{"schema":1,"name":"Side","side":{"rules":[
 		{"type":"text","left":"SIDE=L\u0000","right":"SIDE=Rÿ"},
 		{"type":"bytes","address":"0x1000","left":"4c","right":"52AA"},
-		{"type":"bytes","address":"4096","left":"00","right":"01"}]}}`)
+		{"type":"bytes","address":"0X1000","left":"00","right":"01"},
+		{"type":"bytes","address":"0x00ffFFfF","left":"02","right":"03"}]}}`)
 	writeProject(t, root, "null-side", `{"schema":1,"name":"Null","side":null}`)
 	writeProject(t, root, "no-side", `{"schema":1,"name":"None"}`)
 
@@ -209,7 +210,8 @@ func TestLoadProjectsSideRules(t *testing.T) {
 		{id: "with-side", name: "Side", side: []sideRule{
 			{kind: sideRuleText, left: []byte("SIDE=L\x00"), right: []byte("SIDE=R\xff")},
 			{kind: sideRuleBytes, address: 0x1000, left: []byte{0x4C}, right: []byte{0x52, 0xAA}},
-			{kind: sideRuleBytes, address: 4096, left: []byte{0x00}, right: []byte{0x01}},
+			{kind: sideRuleBytes, address: 0x1000, left: []byte{0x00}, right: []byte{0x01}},
+			{kind: sideRuleBytes, address: 0xFFFFFF, left: []byte{0x02}, right: []byte{0x03}},
 		}},
 	}
 	if !reflect.DeepEqual(projects, want) {
@@ -238,6 +240,15 @@ func TestLoadProjectsRejectsInvalidSideRules(t *testing.T) {
 		"big-address":   `{"rules":[{"type":"bytes","address":"0x100000000","left":"01","right":"02"}]}`,
 		"no-address":    `{"rules":[{"type":"bytes","left":"01","right":"02"}]}`,
 		"number-addr":   `{"rules":[{"type":"bytes","address":16,"left":"01","right":"02"}]}`,
+		"decimal-addr":  `{"rules":[{"type":"bytes","address":"4096","left":"01","right":"02"}]}`,
+		"padded-addr":   `{"rules":[{"type":"bytes","address":"010","left":"01","right":"02"}]}`,
+		"bare-0x":       `{"rules":[{"type":"bytes","address":"0x","left":"01","right":"02"}]}`,
+		"bare-upper-0x": `{"rules":[{"type":"bytes","address":"0X","left":"01","right":"02"}]}`,
+		"0x-garbage":    `{"rules":[{"type":"bytes","address":"0x10G","left":"01","right":"02"}]}`,
+		"0x-underscore": `{"rules":[{"type":"bytes","address":"0x1_000","left":"01","right":"02"}]}`,
+		"0x-sign":       `{"rules":[{"type":"bytes","address":"0x+10","left":"01","right":"02"}]}`,
+		"0x-spaced":     `{"rules":[{"type":"bytes","address":" 0x10","left":"01","right":"02"}]}`,
+		"0o-octal":      `{"rules":[{"type":"bytes","address":"0o10","left":"01","right":"02"}]}`,
 		"side-string":   `"L"`,
 		"rules-object":  `{"rules":{"type":"text"}}`,
 		"second-broken": `{"rules":[` + rule + `,{"type":"text","left":"a","right":"a"}]}`,
@@ -261,8 +272,16 @@ func TestLoadProjectsRejectsInvalidSideRules(t *testing.T) {
 	if len(warnings) != len(cases) {
 		t.Fatalf("got %d warnings, want %d: %q", len(warnings), len(cases), warnings)
 	}
+	badAddress := map[string]bool{
+		"bad-address": true, "big-address": true, "no-address": true, "decimal-addr": true,
+		"padded-addr": true, "bare-0x": true, "bare-upper-0x": true, "0x-garbage": true,
+		"0x-underscore": true, "0x-sign": true, "0x-spaced": true, "0o-octal": true,
+	}
 	for id := range cases {
 		want := projectWarning(id, "side 規則不合規定")
+		if badAddress[id] {
+			want = projectWarning(id, "side 規則的 address 必須是 0x 開頭、32 位元以內的十六進位")
+		}
 		found := false
 		for _, warning := range warnings {
 			if warning == want {
@@ -411,6 +430,69 @@ func TestLoadProjectsRejectsInvalidVersion(t *testing.T) {
 	}
 	for id := range cases {
 		want := projectWarning(id, "version 規則不合規定")
+		found := false
+		for _, warning := range warnings {
+			if warning == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no warning %q in %q", want, warnings)
+		}
+	}
+}
+
+func TestLoadProjectsErasePolicy(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "erase-all", `{"schema":1,"name":"All","erase":"all"}`)
+	writeProject(t, root, "erase-ranges", `{"schema":1,"name":"Ranges","erase":"ranges"}`)
+	writeProject(t, root, "no-erase", `{"schema":1,"name":"None"}`)
+	writeProject(t, root, "null-erase", `{"schema":1,"name":"Null","erase":null}`)
+
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %q", warnings)
+	}
+	want := []project{
+		{id: "erase-all", name: "All", eraseAll: true},
+		{id: "erase-ranges", name: "Ranges"},
+		{id: "no-erase", name: "None"},
+		{id: "null-erase", name: "Null"},
+	}
+	if !reflect.DeepEqual(projects, want) {
+		t.Fatalf("projects = %+v, want %+v", projects, want)
+	}
+}
+
+func TestLoadProjectsRejectsInvalidErase(t *testing.T) {
+	cases := map[string]string{
+		"upper-all":    `"ALL"`,
+		"title-ranges": `"Ranges"`,
+		"empty":        `""`,
+		"spaced":       `" all"`,
+		"unknown":      `"chip"`,
+		"number":       `1`,
+		"boolean":      `true`,
+		"array":        `["all"]`,
+		"object":       `{"mode":"all"}`,
+		"nrfutil-args": `"all --serial-number 1"`,
+	}
+
+	root := t.TempDir()
+	writeProject(t, root, "good", `{"schema":1,"name":"Good","erase":"all"}`)
+	for id, erase := range cases {
+		writeProject(t, root, id, `{"schema":1,"name":"N","erase":`+erase+`}`)
+	}
+
+	projects, warnings := loadProjects(root)
+	if want := []project{{id: "good", name: "Good", eraseAll: true}}; !reflect.DeepEqual(projects, want) {
+		t.Fatalf("projects = %+v, want %+v", projects, want)
+	}
+	if len(warnings) != len(cases) {
+		t.Fatalf("got %d warnings, want %d: %q", len(warnings), len(cases), warnings)
+	}
+	for id := range cases {
+		want := projectWarning(id, "erase 只能是 ranges 或 all")
 		found := false
 		for _, warning := range warnings {
 			if warning == want {

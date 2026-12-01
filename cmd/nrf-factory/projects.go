@@ -45,11 +45,17 @@ var projectIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 // project is one firmware project loaded from its project profile. The zero
 // value is the implicit default project used when no profile is loaded.
 type project struct {
-	id      string
-	name    string
-	side    []sideRule
-	version []*regexp.Regexp
+	id       string
+	name     string
+	side     []sideRule
+	version  []*regexp.Regexp
+	eraseAll bool
 }
+
+const (
+	eraseRanges = "ranges"
+	eraseAll    = "all"
+)
 
 // projectFile is the on-disk project profile. A profile with any other
 // top-level key is rejected: a misspelled side, or one this build does not know,
@@ -59,6 +65,7 @@ type projectFile struct {
 	Name    string          `json:"name"`
 	Side    json.RawMessage `json:"side"`
 	Version json.RawMessage `json:"version"`
+	Erase   json.RawMessage `json:"erase"`
 }
 
 type versionFile struct {
@@ -167,15 +174,36 @@ func loadProject(dir, id string) (project, string, bool) {
 	if strings.IndexFunc(name, isHiddenNameRune) >= 0 {
 		return project{}, projectWarning(id, "name 不可包含控制字元或不可見的格式字元"), false
 	}
-	rules, ok := parseSideRules(profile.Side)
-	if !ok {
-		return project{}, projectWarning(id, "side 規則不合規定"), false
+	rules, reason := parseSideRules(profile.Side)
+	if reason != "" {
+		return project{}, projectWarning(id, reason), false
 	}
 	patterns, ok := parseVersionPatterns(profile.Version)
 	if !ok {
 		return project{}, projectWarning(id, "version 規則不合規定"), false
 	}
-	return project{id: id, name: name, side: rules, version: patterns}, "", true
+	all, ok := parseErasePolicy(profile.Erase)
+	if !ok {
+		return project{}, projectWarning(id, "erase 只能是 ranges 或 all"), false
+	}
+	return project{id: id, name: name, side: rules, version: patterns, eraseAll: all}, "", true
+}
+
+func parseErasePolicy(raw json.RawMessage) (all, ok bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return false, true
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return false, false
+	}
+	switch value {
+	case eraseRanges:
+		return false, true
+	case eraseAll:
+		return true, true
+	}
+	return false, false
 }
 
 // parseVersionPatterns returns nil for an absent or null version; ok is false
@@ -282,7 +310,7 @@ func onlyKnownProjectKeys(data []byte) (ok, duplicate bool) {
 			return false, false
 		}
 		switch key {
-		case "schema", "name", "side", "version":
+		case "schema", "name", "side", "version", "erase":
 		default:
 			return false, false
 		}
@@ -301,18 +329,23 @@ func onlyKnownProjectKeys(data []byte) (ok, duplicate bool) {
 	return true, false
 }
 
-// ok is false when side is present but invalid, so the project must not load
-// at all.
-func parseSideRules(raw json.RawMessage) ([]sideRule, bool) {
+const (
+	sideRulesInvalid = "side 規則不合規定"
+	sideAddressBad   = "side 規則的 address 必須是 0x 開頭、32 位元以內的十六進位"
+)
+
+// reason is non-empty when side is present but invalid, so the project must
+// not load at all.
+func parseSideRules(raw json.RawMessage) ([]sideRule, string) {
 	if len(raw) == 0 || string(raw) == "null" {
-		return nil, true
+		return nil, ""
 	}
 	var side sideFile
 	if err := json.Unmarshal(raw, &side); err != nil {
-		return nil, false
+		return nil, sideRulesInvalid
 	}
 	if len(side.Rules) < 1 || len(side.Rules) > sideRulesMax {
-		return nil, false
+		return nil, sideRulesInvalid
 	}
 	rules := make([]sideRule, 0, len(side.Rules))
 	for _, file := range side.Rules {
@@ -320,31 +353,48 @@ func parseSideRules(raw json.RawMessage) ([]sideRule, bool) {
 		var leftOK, rightOK bool
 		switch file.Type {
 		case sideRuleBytes:
-			address, err := strconv.ParseUint(file.Address, 0, 32)
-			if err != nil {
-				return nil, false
+			address, ok := parseSideAddress(file.Address)
+			if !ok {
+				return nil, sideAddressBad
 			}
-			rule.address = uint32(address)
+			rule.address = address
 			rule.left, leftOK = decodeSideHex(file.Left)
 			rule.right, rightOK = decodeSideHex(file.Right)
 		case sideRuleText:
 			rule.left, leftOK = decodeSideText(file.Left)
 			rule.right, rightOK = decodeSideText(file.Right)
 		default:
-			return nil, false
+			return nil, sideRulesInvalid
 		}
 		if !leftOK || !rightOK {
-			return nil, false
+			return nil, sideRulesInvalid
 		}
 		if rule.kind == sideRuleBytes && (bytes.HasPrefix(rule.left, rule.right) || bytes.HasPrefix(rule.right, rule.left)) {
-			return nil, false
+			return nil, sideRulesInvalid
 		}
 		if rule.kind == sideRuleText && (bytes.Contains(rule.left, rule.right) || bytes.Contains(rule.right, rule.left)) {
-			return nil, false
+			return nil, sideRulesInvalid
 		}
 		rules = append(rules, rule)
 	}
-	return rules, true
+	return rules, ""
+}
+
+// Base 0 would read a zero-padded address as octal and accept underscores, so
+// only an explicit 0x/0X hex string is allowed.
+func parseSideAddress(s string) (uint32, bool) {
+	digits, found := strings.CutPrefix(s, "0x")
+	if !found {
+		digits, found = strings.CutPrefix(s, "0X")
+	}
+	if !found {
+		return 0, false
+	}
+	address, err := strconv.ParseUint(digits, 16, 32)
+	if err != nil {
+		return 0, false
+	}
+	return uint32(address), true
 }
 
 func decodeSideHex(s string) ([]byte, bool) {
