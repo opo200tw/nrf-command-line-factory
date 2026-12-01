@@ -45,6 +45,26 @@ test.describe("real backend", () => {
     expect(((await after.json()) as AppState).leftCount).toBe(0);
   });
 
+  test("the page and one interaction raise no Content Security Policy errors", async ({ page }) => {
+    const cspErrors: string[] = [];
+    page.on("console", (message) => {
+      if (message.type() === "error" && message.text().includes("Content Security Policy")) {
+        cspErrors.push(message.text());
+      }
+    });
+    await page.goto("/");
+    await expect(page.locator("#resetButton")).toBeEnabled();
+
+    const resetResponse = page.waitForResponse(
+      (response) => response.url().endsWith("/api/reset") && response.request().method() === "POST",
+    );
+    await page.locator("#resetButton").click();
+    expect((await resetResponse).status()).toBe(200);
+    await expect(page.locator("#terminal")).toContainText("L/R 成功計數已清除");
+
+    expect(cspErrors).toEqual([]);
+  });
+
   test("uploading a non-.hex firmware is rejected with 400 and shown as an error", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator("#resetButton")).toBeEnabled();
