@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,24 @@ func inflightFiles(t *testing.T, dir string) []string {
 	return names
 }
 
+// scanUntilEmpty scans until the directory is empty and returns every notice.
+// On Windows an antivirus or indexing service can hold a just-closed file for
+// a moment, so a single scan may legitimately skip it.
+func scanUntilEmpty(t *testing.T, dir string) []string {
+	t.Helper()
+	var notices []string
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		notices = append(notices, scanInflight(dir)...)
+		names := inflightFiles(t, dir)
+		if len(names) == 0 {
+			return notices
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("marker still there after scanning for 5s: %v", names)
+		}
+	}
+}
+
 func TestInflightNoticeText(t *testing.T) {
 	record := testInflightRecord()
 	stamp := record.Started.Local().Format("2006-01-02 15:04:05")
@@ -49,6 +68,24 @@ func TestInflightNoticeText(t *testing.T) {
 	want = "上次有一筆燒錄沒有得到結果（R 側、demo-right.hex、" + stamp + "）：程式在燒錄中被結束，目標可能已經寫完也可能沒有，請重新燒錄那一片確認"
 	if got := inflightNotice(data); got != want {
 		t.Errorf("notice without project = %q, want %q", got, want)
+	}
+}
+
+// A file name with a newline or ESC must not forge a line in the console or
+// the run log.
+func TestInflightNoticeStripsControlCharacters(t *testing.T) {
+	record := testInflightRecord()
+	record.Project = "Demo\x1b[31m"
+	record.Firmware = "demo\n2026-01-01 00:00:00.000 燒錄結果：R 側燒錄成功\r.hex"
+	data, _ := json.Marshal(record)
+	got := inflightNotice(data)
+	if strings.ContainsAny(got, "\n\r\x1b") {
+		t.Fatalf("notice keeps control characters: %q", got)
+	}
+	stamp := record.Started.Local().Format("2006-01-02 15:04:05")
+	want := "上次有一筆燒錄沒有得到結果（Demo [31m、R 側、demo 2026-01-01 00:00:00.000 燒錄結果：R 側燒錄成功 .hex、" + stamp + "）：程式在燒錄中被結束，目標可能已經寫完也可能沒有，請重新燒錄那一片確認"
+	if got != want {
+		t.Errorf("notice = %q, want %q", got, want)
 	}
 }
 
@@ -107,11 +144,8 @@ func TestInflightHeldMarkerIsSkippedAndAbandonedOneReported(t *testing.T) {
 	}
 	data, _ := json.Marshal(record)
 	want := []string{inflightNotice(data)}
-	if notices := scanInflight(dir); !reflect.DeepEqual(notices, want) {
+	if notices := scanUntilEmpty(t, dir); !reflect.DeepEqual(notices, want) {
 		t.Fatalf("notices = %q, want %q", notices, want)
-	}
-	if names := inflightFiles(t, dir); len(names) != 0 {
-		t.Errorf("abandoned marker not removed: %v", names)
 	}
 	if notices := scanInflight(dir); len(notices) != 0 {
 		t.Errorf("second scan reported again: %q", notices)
@@ -210,6 +244,60 @@ func TestInflightDoneMarkerRemovedWithoutNotice(t *testing.T) {
 	}
 }
 
+func TestInflightClaimAndTempNames(t *testing.T) {
+	path := filepath.Join("state", inflightDirName, "flash-12-34.json")
+	claim := inflightClaimPath(path, 56, time.Unix(0, 78))
+	if want := filepath.Join("state", inflightDirName, ".flash-12-34.json.claim-56-78"); claim != want {
+		t.Errorf("claim path = %q, want %q", claim, want)
+	}
+	temp := inflightTempPath(path)
+	if want := filepath.Join("state", inflightDirName, ".flash-12-34.json.tmp"); temp != want {
+		t.Errorf("temp path = %q, want %q", temp, want)
+	}
+	for _, name := range []string{filepath.Base(claim), filepath.Base(temp)} {
+		if inflightNameRe.MatchString(name) {
+			t.Errorf("%q matches the marker pattern; a scan would claim it again", name)
+		}
+	}
+	if !inflightClaimRe.MatchString(filepath.Base(claim)) || !inflightTempRe.MatchString(filepath.Base(temp)) {
+		t.Error("claim or temp name does not match its own leftover pattern")
+	}
+}
+
+func TestInflightScanRemovesOnlyOldLeftovers(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	old := now.Add(-inflightLeftoverAge - time.Minute)
+	marker := filepath.Join(dir, "flash-1-2.json")
+	oldClaim := filepath.Base(inflightClaimPath(marker, 3, old))
+	newClaim := filepath.Base(inflightClaimPath(marker, 3, now))
+	files := []string{oldClaim, newClaim, ".flash-1-5.json.tmp", ".flash-1-6.json.tmp", ".flash-1-7.json.other", "notes.txt"}
+	for _, name := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A claim file keeps the marker's old modification time; only the claim
+	// time in its name decides, so give the fresh claim an old mtime too.
+	for _, name := range []string{newClaim, ".flash-1-5.json.tmp"} {
+		if err := os.Chtimes(filepath.Join(dir, name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(filepath.Join(dir, oldClaim), now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	if notices := scanInflight(dir); len(notices) != 0 {
+		t.Errorf("leftovers produced notices: %q", notices)
+	}
+	want := []string{newClaim, ".flash-1-6.json.tmp", ".flash-1-7.json.other", "notes.txt"}
+	sort.Strings(want)
+	if got := inflightFiles(t, dir); !reflect.DeepEqual(got, want) {
+		t.Errorf("files after scan = %v, want %v", got, want)
+	}
+}
+
 func TestInflightScanMissingDir(t *testing.T) {
 	if notices := scanInflight(filepath.Join(t.TempDir(), "absent")); notices != nil {
 		t.Errorf("notices = %q", notices)
@@ -231,6 +319,24 @@ func (l *markerCheckingLog) Write(p []byte) (int, error) {
 		l.resultLines = append(l.resultLines, line)
 	}
 	return len(p), nil
+}
+
+// markerCheckingRecorder records whether the marker was already gone when the
+// final event reached the client: a slow client must not keep it on disk.
+type markerCheckingRecorder struct {
+	*httptest.ResponseRecorder
+	dir           string
+	finalSeen     bool
+	goneWhenFinal bool
+}
+
+func (r *markerCheckingRecorder) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(`"done":true`)) {
+		entries, _ := os.ReadDir(r.dir)
+		r.finalSeen = true
+		r.goneWhenFinal = len(entries) == 0
+	}
+	return r.ResponseRecorder.Write(p)
 }
 
 func TestFlashRemovesInflightMarkerAfterEveryResult(t *testing.T) {
@@ -265,8 +371,15 @@ func TestFlashRemovesInflightMarkerAfterEveryResult(t *testing.T) {
 			runLog := &markerCheckingLog{dir: dir}
 			application.runLog = runLog
 
-			application.handleFlash(httptest.NewRecorder(), flashRequest(t, "R", "demo-right.hex", ":00000001FF\n"))
+			recorder := &markerCheckingRecorder{ResponseRecorder: httptest.NewRecorder(), dir: dir}
+			application.handleFlash(recorder, flashRequest(t, "R", "demo-right.hex", ":00000001FF\n"))
 
+			if !recorder.finalSeen {
+				t.Fatalf("no final event; body = %s", recorder.Body.String())
+			}
+			if !recorder.goneWhenFinal {
+				t.Error("marker still on disk when the final event was sent")
+			}
 			if len(markersDuringProgram) != 1 || !inflightNameRe.MatchString(markersDuringProgram[0]) {
 				t.Fatalf("markers while programming = %v", markersDuringProgram)
 			}

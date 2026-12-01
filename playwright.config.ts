@@ -14,9 +14,12 @@ const STATE_DIR = path.join(os.tmpdir(), "nrf-factory-playwright-state");
 
 // A run interrupted mid-flash leaves an unconfirmed-flash marker that would add
 // a notice to the next run. Workers load this file too, so only the runner,
-// before it starts the server, clears it.
+// before it starts the server, clears it. Failing to clear only risks that
+// extra notice, so it must not stop the config from loading.
 if (!process.env.TEST_WORKER_INDEX) {
-  fs.rmSync(path.join(STATE_DIR, "inflight"), { recursive: true, force: true });
+  try {
+    fs.rmSync(path.join(STATE_DIR, "inflight"), { recursive: true, force: true });
+  } catch {}
 }
 
 export default defineConfig({

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,7 +22,15 @@ const (
 	inflightBareNote  = "上次有一筆燒錄沒有得到結果：程式在燒錄中被結束，請重新燒錄那一片確認"
 )
 
-var inflightNameRe = regexp.MustCompile(`^flash-\d+-\d+\.json$`)
+// A temporary or claim file lives for milliseconds; one this old was left by a
+// process that died mid-step and holds nothing anyone still needs.
+const inflightLeftoverAge = time.Hour
+
+var (
+	inflightNameRe  = regexp.MustCompile(`^flash-\d+-\d+\.json$`)
+	inflightTempRe  = regexp.MustCompile(`^\.flash-\d+-\d+\.json\.tmp$`)
+	inflightClaimRe = regexp.MustCompile(`^\.flash-\d+-\d+\.json\.claim-\d+-(\d+)$`)
+)
 
 type inflightRecord struct {
 	Project  string    `json:"project"`
@@ -46,6 +55,43 @@ type inflightMarker struct {
 
 func inflightName(pid int, started time.Time) string {
 	return fmt.Sprintf("flash-%d-%d.json", pid, started.UnixNano())
+}
+
+func inflightTempPath(path string) string {
+	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".tmp")
+}
+
+// The claim time is in the name because a rename keeps the marker's own
+// modification time, which is as old as the flash.
+func inflightClaimPath(path string, pid int, now time.Time) string {
+	return filepath.Join(filepath.Dir(path), fmt.Sprintf(".%s.claim-%d-%d", filepath.Base(path), pid, now.UnixNano()))
+}
+
+func removeInflightLeftovers(dir string, entries []os.DirEntry, now time.Time) {
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		var made time.Time
+		if m := inflightClaimRe.FindStringSubmatch(e.Name()); m != nil {
+			ns, err := strconv.ParseInt(m[1], 10, 64)
+			if err != nil {
+				continue
+			}
+			made = time.Unix(0, ns)
+		} else if inflightTempRe.MatchString(e.Name()) {
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			made = info.ModTime()
+		} else {
+			continue
+		}
+		if now.Sub(made) > inflightLeftoverAge {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 func writeInflightMarker(dir string, record inflightRecord, pid int) (*inflightMarker, error) {
@@ -87,6 +133,7 @@ func scanInflight(dir string) []string {
 	if err != nil {
 		return nil
 	}
+	removeInflightLeftovers(dir, entries, time.Now())
 	var notices []string
 	for _, e := range entries {
 		if !e.Type().IsRegular() || !inflightNameRe.MatchString(e.Name()) {
@@ -111,7 +158,7 @@ func inflightNotice(data []byte) string {
 		parts = append(parts, record.Project)
 	}
 	parts = append(parts, record.Side+" 側", record.Firmware, record.Started.Local().Format(inflightTimeFmt))
-	return "上次有一筆燒錄沒有得到結果（" + strings.Join(parts, "、") + "）" + inflightNoticeEnd
+	return logSafe("上次有一筆燒錄沒有得到結果（" + strings.Join(parts, "、") + "）" + inflightNoticeEnd)
 }
 
 func validInflight(record inflightRecord) bool {

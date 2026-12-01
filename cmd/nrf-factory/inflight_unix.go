@@ -4,14 +4,13 @@ package main
 
 import (
 	"os"
-	"path/filepath"
 	"syscall"
 )
 
 // createInflight writes under a name the scan ignores and renames only after
 // the lock is held, so a scan never finds an unlocked, still-empty marker.
 func createInflight(path string, data []byte) (*os.File, error) {
-	temp := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".tmp")
+	temp := inflightTempPath(path)
 	file, err := os.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
@@ -38,8 +37,10 @@ func releaseInflight(file *os.File, path string) {
 	_ = file.Close()
 }
 
+// O_NONBLOCK keeps a FIFO planted under a marker name from blocking the open;
+// regular files ignore it, and flock is unaffected.
 func claimInflight(path string) ([]byte, bool) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, false
 	}

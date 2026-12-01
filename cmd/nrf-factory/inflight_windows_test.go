@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"testing"
@@ -66,11 +67,71 @@ func TestInflightRewrittenButNotRemovedIsNotReported(t *testing.T) {
 	if !inflightDone(data) {
 		t.Fatalf("rewritten marker = %s, want the done state", data)
 	}
-	if notices := scanInflight(dir); len(notices) != 0 {
+	if notices := scanUntilEmpty(t, dir); len(notices) != 0 {
 		t.Errorf("done marker reported: %q", notices)
 	}
-	if names := inflightFiles(t, dir); len(names) != 0 {
-		t.Errorf("done marker not removed: %v", names)
+}
+
+// While the holder keeps the marker open the rename fails, so the scan never
+// reads it: neither old content nor the empty file between truncate and write.
+func TestInflightClaimRenameFailsWhileHeld(t *testing.T) {
+	dir := t.TempDir()
+	marker, err := writeInflightMarker(dir, testInflightRecord(), 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer marker.release()
+
+	if data, ok := claimInflight(marker.path); ok {
+		t.Fatalf("held marker claimed: %q", data)
+	}
+	if err := marker.file.Truncate(0); err != nil {
+		t.Fatal(err)
+	}
+	if data, ok := claimInflight(marker.path); ok {
+		t.Fatalf("held, truncated marker claimed: %q", data)
+	}
+	names := inflightFiles(t, dir)
+	if len(names) != 1 || names[0] != filepath.Base(marker.path) {
+		t.Fatalf("held marker renamed or touched: %v", names)
+	}
+}
+
+func TestInflightClaimLeavesNoClaimFile(t *testing.T) {
+	dir := t.TempDir()
+	record := testInflightRecord()
+	marker, err := writeInflightMarker(dir, record, 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := marker.file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(record)
+	want := []string{inflightNotice(data)}
+	if notices := scanUntilEmpty(t, dir); !reflect.DeepEqual(notices, want) {
+		t.Fatalf("notices = %q, want %q", notices, want)
+	}
+}
+
+// A scan that died after its rename leaves a claim file; the next scan only
+// removes it once it is old, and never reports it.
+func TestInflightStaleClaimFileRemoved(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "flash-1-2.json")
+	valid, _ := json.Marshal(testInflightRecord())
+	stale := inflightClaimPath(marker, 3, time.Now().Add(-inflightLeftoverAge-time.Minute))
+	fresh := inflightClaimPath(marker, 3, time.Now())
+	for _, path := range []string{stale, fresh} {
+		if err := os.WriteFile(path, valid, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if notices := scanInflight(dir); len(notices) != 0 {
+		t.Errorf("claim files reported: %q", notices)
+	}
+	if names := inflightFiles(t, dir); !reflect.DeepEqual(names, []string{filepath.Base(fresh)}) {
+		t.Errorf("files after scan = %v, want only the fresh claim", names)
 	}
 }
 
@@ -131,16 +192,7 @@ func TestInflightMarkerHeldByAnotherProcess(t *testing.T) {
 
 	data, _ := json.Marshal(testInflightRecord())
 	want := []string{inflightNotice(data)}
-	var notices []string
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if notices = scanInflight(dir); len(notices) > 0 || time.Now().After(deadline) {
-			break
-		}
-	}
-	if !reflect.DeepEqual(notices, want) {
+	if notices := scanUntilEmpty(t, dir); !reflect.DeepEqual(notices, want) {
 		t.Fatalf("notices after the holder died = %q, want %q", notices, want)
-	}
-	if names := inflightFiles(t, dir); len(names) != 0 {
-		t.Errorf("abandoned marker not removed: %v", names)
 	}
 }
