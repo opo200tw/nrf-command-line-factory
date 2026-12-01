@@ -1260,10 +1260,12 @@ func main() {
 		fmt.Printf("已清除 %d 個先前殘留的暫存韌體檔\n", n)
 	}
 
-	command := resolveNRFUtil()
-	status := preflight(command)
-	application := newApp(command, execCommand, status.ready, status.message)
-	application.deviceReady = status.deviceReady
+	if !*noBrowser {
+		if dir, err := appProfileDir(); err == nil && profileInUse(dir) {
+			fmt.Fprintln(os.Stderr, profileInUseMessage)
+			os.Exit(1)
+		}
+	}
 
 	listenAddr := strings.TrimSpace(*addr)
 	if listenAddr == "" {
@@ -1271,8 +1273,18 @@ func main() {
 	}
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
+		if msg, ok := listenErrorMessage(listenAddr, err); ok {
+			fmt.Fprintln(os.Stderr, msg)
+			os.Exit(1)
+		}
 		log.Fatal(err)
 	}
+
+	command := resolveNRFUtil()
+	status := preflight(command)
+	application := newApp(command, execCommand, status.ready, status.message)
+	application.deviceReady = status.deviceReady
+
 	url := "http://" + listener.Addr().String()
 	fmt.Printf("nRF Factory %s\n", version)
 	fmt.Println("nRF Factory:", url)
