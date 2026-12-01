@@ -387,7 +387,7 @@ func TestWaitUntilIdle(t *testing.T) {
 		application.beginFlash()
 		go func() {
 			time.Sleep(120 * time.Millisecond)
-			application.finishFlash("L", true)
+			application.clearBusy()
 		}()
 		begin := time.Now()
 		if reason := waitUntilIdle(application, make(chan os.Signal), time.Minute); reason != "" {
