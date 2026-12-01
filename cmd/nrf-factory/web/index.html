@@ -590,6 +590,7 @@
     const detectMCU = document.querySelector("#detectMCU");
     let selectedSide = "L";
     let busy = false;
+    let backendBusy = false;
     let serverOnline = false;
     let deviceReady = false;
     const projectTabs = document.querySelector("#projectTabs");
@@ -858,6 +859,7 @@
       const appVersion = document.querySelector("#appVersion");
       if (appVersion) appVersion.textContent = state.version || "—";
       deviceReady = !!state.deviceReady;
+      backendBusy = !!state.busy;
       setBusy(state.busy);
     }
 
@@ -878,7 +880,11 @@
 
     function refreshFlashButton() {
       flashButton.textContent = busy ? `正在燒錄 ${selectedSide}${elapsedSuffix("flash")}` : `開始燒錄 ${selectedSide}`;
-      flashButton.disabled = busy || !serverOnline || firmwareInput.files.length === 0 || inspectPending || inspectBlocked;
+      flashButton.disabled = busy || !serverOnline || !isHexFile(firmwareInput.files[0]) || inspectPending || inspectBlocked;
+    }
+
+    function isHexFile(file) {
+      return !!file && /\.hex$/i.test(file.name);
     }
 
     function elapsedSuffix(kind) {
@@ -956,13 +962,20 @@
       resetSideDetection();
       const file = firmwareInput.files[0];
       fileName.textContent = file ? file.name : "選擇 .hex 韌體";
+      if (file && !isHexFile(file)) {
+        const notice = "只支援 .hex 韌體，請重新選擇";
+        fileHint.textContent = notice;
+        appendLog(`${file.name}：${notice}`, "error");
+        refreshFlashButton();
+        return;
+      }
       fileHint.textContent = file ? fileSizeHint(file) : "檔案不會嵌入程式";
       refreshFlashButton();
       if (file) inspectSide(file);
     });
 
     flashButton.addEventListener("click", async () => {
-      if (firmwareInput.files.length === 0 || busy || inspectPending || inspectBlocked) return;
+      if (!isHexFile(firmwareInput.files[0]) || busy || inspectPending || inspectBlocked) return;
       // A version-only inspect may still be in flight; the flash events report
       // the version, so its late answer must not rewrite the hint or the log.
       inspectSeq += 1;
@@ -1003,7 +1016,10 @@
           } catch (_) { /* non-JSON error body */ }
           throw new Error(message);
         }
-        await readEvents(response.body);
+        if (!(await readEvents(response.body))) {
+          appendLog("燒錄結果不明：連線在結果回來前中斷，請重新燒錄", "error");
+          await pingServer();
+        }
       } catch (error) {
         appendLog(networkHint(error), "error");
         try {
@@ -1013,7 +1029,9 @@
         }
       } finally {
         stopOperation();
-        setBusy(false);
+        // The backend may still be busy (another window, or a flash whose
+        // stream was cut); the poll unlocks the page when it finishes.
+        setBusy(backendBusy);
       }
     });
 
@@ -1139,23 +1157,26 @@
       const reader = body.getReader();
       const decoder = new TextDecoder();
       let pending = "";
+      let finished = false;
 
       while (true) {
         const { value, done } = await reader.read();
         pending += decoder.decode(value || new Uint8Array(), { stream: !done });
         const lines = pending.split("\n");
         pending = lines.pop();
-        for (const line of lines) handleEvent(line);
+        for (const line of lines) finished = handleEvent(line) || finished;
         if (done) break;
       }
-      if (pending.trim()) handleEvent(pending);
+      if (pending.trim()) finished = handleEvent(pending) || finished;
+      return finished;
     }
 
     function handleEvent(line) {
-      if (!line.trim()) return;
+      if (!line.trim()) return false;
       const event = JSON.parse(line);
       appendLog(event.message, event.level);
       if (event.state) renderState(event.state);
+      return event.done === true;
     }
 
     async function loadState() {
@@ -1174,9 +1195,12 @@
     });
 
     loadState();
-    // Stale green status after the Go process dies is confusing; poll while idle.
+    // Stale green status after the Go process dies is confusing, so the state
+    // is polled. Busy reported by the backend (page opened mid-operation, or a
+    // stream that ended without its result) has no local handler to clear it,
+    // so only an operation this page started may pause the poll.
     setInterval(() => {
-      if (busy) return;
+      if (busy && !backendBusy) return;
       pingServer().catch(() => markOffline("本機服務已停止 — 請重新啟動程式"));
     }, 3000);
   </script>

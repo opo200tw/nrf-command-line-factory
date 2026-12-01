@@ -68,23 +68,23 @@ test.describe("real backend", () => {
     expect(cspErrors).toEqual([]);
   });
 
-  test("uploading a non-.hex firmware is rejected with 400 and shown as an error", async ({ page }) => {
+  test("a non-.hex firmware is blocked in the page and rejected with 400 by the backend", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator("#resetButton")).toBeEnabled();
     await page.setInputFiles("#firmware", firmwareFile("firmware.bin"));
-    await expect(page.locator("#flashButton")).toBeEnabled();
+    await expect(page.locator("#flashButton")).toBeDisabled();
+    await expect(page.locator("#fileHint")).toHaveText("只支援 .hex 韌體，請重新選擇");
 
-    const flashResponse = page.waitForResponse(
-      (response) => response.url().endsWith("/api/flash") && response.request().method() === "POST",
-    );
-    await page.locator("#flashButton").click();
-    const response = await flashResponse;
-    expect(response.status()).toBe(400);
-    expect(await response.json()).toEqual({ error: "第一版只支援 .hex 韌體" });
-
-    await expect(page.locator("#terminal .log-line.error").last()).toHaveText("第一版只支援 .hex 韌體");
-    await expect(page.locator("body")).not.toHaveClass(/busy/);
-    await expect(page.locator("#flashButton")).toBeEnabled();
+    const result = await page.evaluate(async () => {
+      const state = await (await fetch("/api/state", { cache: "no-store" })).json();
+      const form = new FormData();
+      form.append("side", "L");
+      form.append("firmware", new Blob([":00000001FF\n"]), "firmware.bin");
+      if (Array.isArray(state.projects) && state.projects.length > 0) form.append("project", state.projects[0].id);
+      const response = await fetch("/api/flash", { method: "POST", body: form });
+      return { status: response.status, body: await response.json() };
+    });
+    expect(result).toEqual({ status: 400, body: { error: "第一版只支援 .hex 韌體" } });
   });
 
   test("uploading a script as the tool is rejected with 400 and leaves the command unchanged", async ({ page }) => {
