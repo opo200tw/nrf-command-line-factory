@@ -532,9 +532,9 @@
         <div class="setup-block">
           <div class="tool-setup">
             <span class="label">nRF Util</span>
-            <div id="toolSource" class="tool-source file-copy">
+            <div id="toolSource" class="tool-source file-copy" hidden>
               <strong id="toolFileName">nrfutil</strong>
-              <span id="toolFileHint">使用 PATH 上的 nrfutil</span>
+              <span id="toolFileHint"></span>
             </div>
             <p id="toolContact" class="tool-contact" role="status" hidden>找不到 nrfutil，請聯絡工程人員</p>
             <label id="toolPicker" class="file-drop" for="toolFile" hidden>
@@ -624,6 +624,14 @@
     const toolPicker = document.querySelector("#toolPicker");
     const toolContact = document.querySelector("#toolContact");
     const devBanner = document.querySelector("#devBanner");
+    const TOOL_MISSING_CONTACT = "找不到 nrfutil，請聯絡工程人員";
+    const TOOL_SOURCE_HINTS = {
+      pinned: "使用設定的 nrfutil",
+      bundled: "使用內附的 nrfutil",
+      env: "使用 NRFUTIL_PATH 指定的 nrfutil",
+      upload: "使用上傳的 nrfutil",
+      path: "使用 PATH 上的 nrfutil",
+    };
     const installButton = document.querySelector("#installButton");
     const detectButton = document.querySelector("#detectButton");
     const detectJLink = document.querySelector("#detectJLink");
@@ -904,10 +912,13 @@
       toolMessage.textContent = state.toolMessage;
       const devMode = state.devMode === true;
       const toolMissing = state.toolMissing === true;
+      const toolBlocked = state.toolBlocked === true;
+      const sourceHint = TOOL_SOURCE_HINTS[state.toolSource];
       devBanner.hidden = !devMode;
       toolPicker.hidden = !devMode;
-      toolSource.hidden = toolMissing;
-      toolContact.hidden = devMode || !toolMissing;
+      toolSource.hidden = toolMissing || toolBlocked || !sourceHint || !state.command;
+      toolContact.textContent = toolBlocked ? state.toolMessage : TOOL_MISSING_CONTACT;
+      toolContact.hidden = !toolBlocked && (devMode || !toolMissing);
       if (Array.isArray(state.toolWarnings)) {
         state.toolWarnings.forEach(warning => {
           if (shownWarnings.has(warning)) return;
@@ -915,11 +926,9 @@
           appendLog(warning, "error");
         });
       }
-      if (state.command) {
+      if (state.command && sourceHint) {
         toolFileName.textContent = state.command.split(/[\\/]/).pop();
-        document.querySelector("#toolFileHint").textContent = state.command === "nrfutil"
-          ? "使用 PATH 上的 nrfutil"
-          : /(^|[\\/])3rd[\\/]/.test(state.command) ? "使用內附 nrfutil（3rd/）" : state.command;
+        document.querySelector("#toolFileHint").textContent = sourceHint;
       }
       const appVersion = document.querySelector("#appVersion");
       if (appVersion) appVersion.textContent = state.version || "—";

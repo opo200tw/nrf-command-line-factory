@@ -46,6 +46,7 @@ function startInstance(): { instance: Instance; ready: Promise<void> } {
   const fakeDir = path.join(root, "fake");
   const tempDir = path.join(root, "tmp");
   const projectsDir = path.join(root, "projects");
+  const configDir = path.join(root, "config");
   for (const dir of [fakeDir, tempDir, projectsDir]) mkdirSync(dir);
   const script = path.join(fakeDir, "nrfutil");
   writeFileSync(script, FAKE_NRFUTIL, { mode: 0o755 });
@@ -59,6 +60,7 @@ function startInstance(): { instance: Instance; ready: Promise<void> } {
       FAKE_DIR: fakeDir,
       TMPDIR: tempDir,
       NRF_FACTORY_STATE_DIR: path.join(root, "state"),
+      NRF_FACTORY_CONFIG_DIR: configDir,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

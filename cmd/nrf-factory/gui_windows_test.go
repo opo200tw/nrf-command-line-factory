@@ -81,6 +81,7 @@ func TestGUIBuildServesWithoutAConsole(t *testing.T) {
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(os.Environ(),
 		"NRF_FACTORY_STATE_DIR="+stateDir,
+		configDirEnv+"="+filepath.Join(tempDir, "config"),
 		// A missing nrfutil keeps preflight from running any real tool.
 		"NRFUTIL_PATH="+filepath.Join(tempDir, "no-such-nrfutil.exe"),
 		"TMP="+tempDir,

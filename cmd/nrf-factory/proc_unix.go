@@ -38,6 +38,15 @@ func isolateCommand(cmd *exec.Cmd) {
 
 func hideConsole(*exec.Cmd) {}
 
+// killExitedCommandTree kills what is left of the child's process group after
+// the child itself has exited. The group id cannot be reused while any member
+// is still alive, so this cannot hit an unrelated process.
+func killExitedCommandTree(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+}
+
 // killCommandTree kills the child's whole process group, i.e. nrfutil and every
 // process it started.
 func killCommandTree(cmd *exec.Cmd) error {

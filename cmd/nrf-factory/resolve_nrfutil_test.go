@@ -74,13 +74,24 @@ func symlinkOrSkip(t *testing.T, target, link string) {
 	}
 }
 
+// noConfigPath is a config path in an empty directory, so no pin applies.
+func noConfigPath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "config.json")
+}
+
 func resolveForTest(t *testing.T, dev bool) string {
 	t.Helper()
-	command, ignored := resolveNRFUtil(dev)
-	if ignored {
-		t.Fatalf("resolveNRFUtil(%v) reported NRFUTIL_PATH as ignored; it is empty or developer mode is on", dev)
+	choice := resolveNRFUtil(dev, noConfigPath(t))
+	for _, warning := range choice.warnings {
+		if warning == ignoredNRFUtilPath {
+			t.Fatalf("resolveNRFUtil(%v) reported NRFUTIL_PATH as ignored; it is empty or developer mode is on", dev)
+		}
 	}
-	return command
+	if choice.block != "" {
+		t.Fatalf("resolveNRFUtil(%v) blocked: %q", dev, choice.block)
+	}
+	return choice.command
 }
 
 func TestResolveNRFUtilPrefersEnvironmentVariableInDevMode(t *testing.T) {
@@ -101,29 +112,32 @@ func TestResolveNRFUtilIgnoresEnvironmentVariableOutsideDevMode(t *testing.T) {
 	setExecutableForTest(t, filepath.Join(root, "dist", "nrf-factory"))
 	t.Setenv("NRFUTIL_PATH", filepath.Join(t.TempDir(), "custom", nrfutilBinaryName()))
 
-	got, ignored := resolveNRFUtil(false)
-	if !ignored {
-		t.Error("resolveNRFUtil(false) did not report the set NRFUTIL_PATH as ignored")
+	choice := resolveNRFUtil(false, noConfigPath(t))
+	if len(choice.warnings) != 1 || choice.warnings[0] != ignoredNRFUtilPath {
+		t.Errorf("warnings = %q, want only %q", choice.warnings, ignoredNRFUtilPath)
 	}
-	assertResolvesTo(t, got, bundled)
+	assertResolvesTo(t, choice.command, bundled)
 }
 
-func TestResolveNRFUtilIgnoredEnvironmentVariableFallsBackToPath(t *testing.T) {
+func TestResolveNRFUtilIgnoredEnvironmentVariableLeavesNoToolInProduction(t *testing.T) {
 	setExecutableForTest(t, filepath.Join(t.TempDir(), "dist", "nrf-factory"))
 	t.Setenv("NRFUTIL_PATH", filepath.Join(t.TempDir(), "custom", nrfutilBinaryName()))
+	t.Setenv("PATH", t.TempDir())
 
-	got, ignored := resolveNRFUtil(false)
-	if !ignored || got != "nrfutil" {
-		t.Fatalf("resolveNRFUtil(false) = %q, ignored %v; want plain %q, ignored true", got, ignored, "nrfutil")
+	choice := resolveNRFUtil(false, noConfigPath(t))
+	if choice.command != "" || choice.block != nrfutilUnavailableText || len(choice.warnings) != 1 || choice.warnings[0] != ignoredNRFUtilPath {
+		t.Fatalf("resolveNRFUtil(false) = %+v; want no command, the not-found block and only the ignored NRFUTIL_PATH warning", choice)
 	}
 }
 
 func TestResolveNRFUtilBlankEnvironmentVariableIsNotReportedAsIgnored(t *testing.T) {
 	setExecutableForTest(t, filepath.Join(t.TempDir(), "dist", "nrf-factory"))
 	t.Setenv("NRFUTIL_PATH", " \t")
+	t.Setenv("PATH", t.TempDir())
 
-	if got := resolveForTest(t, false); got != "nrfutil" {
-		t.Fatalf("resolveNRFUtil = %q, want plain %q", got, "nrfutil")
+	choice := resolveNRFUtil(false, noConfigPath(t))
+	if choice.command != "" || choice.block != nrfutilUnavailableText || len(choice.warnings) != 0 {
+		t.Fatalf("resolveNRFUtil(false) = %+v, want no command, the not-found block and no warning", choice)
 	}
 }
 
@@ -196,16 +210,16 @@ func TestResolveNRFUtilIgnoresWorkingDirectoryCopy(t *testing.T) {
 	chdirForTest(t, work)
 	t.Setenv("NRFUTIL_PATH", "")
 
-	if got := resolveForTest(t, false); got != "nrfutil" {
+	if got := resolveForTest(t, true); got != "nrfutil" {
 		t.Fatalf("resolveNRFUtil = %q, want plain %q: a 3rd/ in the working directory must not be used", got, "nrfutil")
 	}
 }
 
-func TestResolveNRFUtilFallsBackToPathLookup(t *testing.T) {
+func TestResolveNRFUtilFallsBackToPathLookupInDevMode(t *testing.T) {
 	setExecutableForTest(t, filepath.Join(t.TempDir(), "dist", "nrf-factory"))
 	t.Setenv("NRFUTIL_PATH", "")
 
-	if got := resolveForTest(t, false); got != "nrfutil" {
+	if got := resolveForTest(t, true); got != "nrfutil" {
 		t.Fatalf("resolveNRFUtil = %q, want plain %q for PATH lookup", got, "nrfutil")
 	}
 }

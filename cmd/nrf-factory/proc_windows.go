@@ -67,6 +67,11 @@ func killCommandTree(cmd *exec.Cmd) error {
 	return nil
 }
 
+// killExitedCommandTree does nothing on Windows: once the child has exited its
+// PID may already belong to an unrelated process, and taskkill /T would walk
+// that process's tree instead.
+func killExitedCommandTree(*exec.Cmd) {}
+
 // taskkillPath prefers the system copy so a trimmed PATH cannot turn the tree
 // kill into a launcher-only kill.
 func taskkillPath() string {

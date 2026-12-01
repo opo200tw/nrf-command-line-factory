@@ -66,6 +66,23 @@ const (
 	devModeNotice         = "開發者模式：非生產設定"
 	ignoredNRFUtilPath    = "已忽略 NRFUTIL_PATH（需 -dev）"
 	toolUploadDevOnlyText = "上傳 nrfutil 只在開發者模式（-dev）開放"
+
+	nrfutilNotFoundText      = "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command"
+	nrfutilReplacedText      = "nrfutil 已被更換（雜湊不符），請工程師重新設定"
+	nrfutilConfigInvalidText = "nrfutil 設定檔無法讀取，請工程師重新設定"
+	nrfutilUnavailableText   = "找不到 nrfutil，請聯絡工程人員"
+	pinnedMissingText        = "設定的 nrfutil 不存在，已改用內附的 nrfutil"
+	pinnedMissingPathText    = "設定的 nrfutil 不存在，已改用 PATH 上的 nrfutil"
+	configDirUnavailableText = "無法取得設定目錄，本次執行不採用釘選的 nrfutil："
+	pathNotAdoptedText       = "PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev"
+)
+
+const (
+	toolSourcePinned  = "pinned"
+	toolSourceBundled = "bundled"
+	toolSourceEnv     = "env"
+	toolSourceUpload  = "upload"
+	toolSourcePath    = "path"
 )
 
 // Build metadata, injected via
@@ -125,6 +142,12 @@ type app struct {
 	deviceReady bool
 	toolMessage string
 	toolMissing bool
+	toolSource  string
+	// toolBlock is the fail-closed message for a pinned nrfutil that no longer
+	// matches, a config that cannot be read, or production mode with no nrfutil
+	// it may adopt. While it is set no nrfutil may run; only a developer-mode
+	// upload clears it.
+	toolBlock string
 	// stopping is set once shutdown begins; no new operation may start after.
 	stopping bool
 	// opCtx is the parent of every nrfutil run. abortOps cancels it, which
@@ -198,6 +221,8 @@ type snapshot struct {
 	DeviceReady     bool           `json:"deviceReady"`
 	ToolMessage     string         `json:"toolMessage"`
 	ToolMissing     bool           `json:"toolMissing,omitempty"`
+	ToolSource      string         `json:"toolSource,omitempty"`
+	ToolBlocked     bool           `json:"toolBlocked,omitempty"`
 	Command         string         `json:"command"`
 	Version         string         `json:"version"`
 }
@@ -394,6 +419,10 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.isBusy() {
 		writeError(w, http.StatusConflict, "已有燒錄工作進行中")
+		return
+	}
+	if message := a.toolBlockMessage(); message != "" {
+		writeError(w, http.StatusConflict, message)
 		return
 	}
 
@@ -657,6 +686,8 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 	a.uploadedTool = path
 	adopted = true
 	a.command = path
+	a.toolSource = toolSourceUpload
+	a.toolBlock = ""
 	a.setToolStatus(status)
 	// Release busy before the snapshot is written, so the response reports the
 	// idle state the server is actually in; the deferred clearBusy still covers
@@ -677,6 +708,10 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if message := a.toolBlockMessage(); message != "" {
+		writeError(w, http.StatusConflict, message)
 		return
 	}
 	gen, ok := a.beginFlash()
@@ -752,6 +787,10 @@ func (a *app) handleDetect(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if message := a.toolBlockMessage(); message != "" {
+		writeError(w, http.StatusConflict, message)
 		return
 	}
 	gen, ok := a.beginFlash()
@@ -1263,7 +1302,20 @@ func (a *app) setToolStatus(status toolStatus) {
 	a.toolReady = status.ready
 	a.deviceReady = status.deviceReady
 	a.toolMessage = status.message
-	a.toolMissing = status.nrfutilMissing()
+	a.toolMissing = status.nrfutilMissing() && a.toolBlock == ""
+}
+
+func (a *app) blockToolLocked(message string) {
+	a.command = ""
+	a.toolSource = ""
+	a.toolBlock = message
+	a.setToolStatus(toolStatus{message: message})
+}
+
+func (a *app) toolBlockMessage() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.toolBlock
 }
 
 func (a *app) currentCommand() string {
@@ -1286,6 +1338,8 @@ func (a *app) snapshotLocked() snapshot {
 		DeviceReady:  a.deviceReady,
 		ToolMessage:  a.toolMessage,
 		ToolMissing:  a.toolMissing,
+		ToolSource:   a.toolSource,
+		ToolBlocked:  a.toolBlock != "",
 		Command:      a.command,
 		Version:      version,
 		DevMode:      a.devMode,
@@ -1484,18 +1538,36 @@ func execCommand(ctx context.Context, name string, args []string, output io.Writ
 	return err
 }
 
-func probeNRFUtil(command string) toolStatus {
+var (
+	probeTimeout   = 10 * time.Second
+	probeWaitDelay = killWaitDelay
+)
+
+// probeNRFUtilCore runs only "nrfutil --version": the device command is a
+// separate executable that a pinned hash does not cover.
+func probeNRFUtilCore(command string) toolStatus {
 	path, err := exec.LookPath(command)
 	if err != nil {
-		return toolStatus{message: "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command"}
+		return toolStatus{message: nrfutilNotFoundText}
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 	coreVersion, err := firstOutputLine(ctx, path, "--version")
 	if err != nil {
 		return toolStatus{message: "nrfutil 無法執行", path: path}
 	}
+	return toolStatus{path: path, coreVersion: coreVersion}
+}
+
+func probeNRFUtil(command string) toolStatus {
+	status := probeNRFUtilCore(command)
+	if status.coreVersion == "" {
+		return status
+	}
+	path, coreVersion := status.path, status.coreVersion
+
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
 	deviceVersion, err := firstOutputLine(ctx, path, "device", "--version")
 	if err != nil {
 		return toolStatus{message: "缺少 nrfutil device command；請執行 nrfutil install device", path: path, coreVersion: coreVersion}
@@ -1816,14 +1888,28 @@ func preflight(command string) toolStatus {
 	return status
 }
 
+// firstOutputLine shares execCommand's isolation and tree kill: a candidate
+// that leaves a descendant holding its output would otherwise block
+// CombinedOutput long after the timeout.
 func firstOutputLine(ctx context.Context, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	hideConsole(cmd)
-	output, err := cmd.CombinedOutput()
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	isolateCommand(cmd)
+	cmd.Cancel = func() error { return killCommandTree(cmd) }
+	cmd.WaitDelay = probeWaitDelay
+	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		killExitedCommandTree(cmd)
+		if ctx.Err() == nil {
+			err = nil
+		}
+	}
 	if err != nil {
 		return "", err
 	}
-	scanner := bufio.NewScanner(bytes.NewReader(output))
+	scanner := bufio.NewScanner(bytes.NewReader(output.Bytes()))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line != "" {
@@ -1897,21 +1983,132 @@ func findBundledNRFUtil(dirs []string) (string, bool) {
 	return "", false
 }
 
-// resolveNRFUtil picks the nrfutil to use: NRFUTIL_PATH (developer mode only),
-// then the bundled 3rd/ copy shipped with the release, then plain "nrfutil" on
-// PATH. ignoredEnv reports a non-empty NRFUTIL_PATH that was skipped.
-func resolveNRFUtil(dev bool) (command string, ignoredEnv bool) {
+// An empty command means no nrfutil may run, not "look it up on PATH".
+type nrfutilChoice struct {
+	command string
+	source  string
+	block   string
+	// warnings go to the console and the page; hints only to the console.
+	warnings []string
+	hints    []string
+}
+
+func resolveNRFUtil(dev bool, configPath string) nrfutilChoice {
+	var choice nrfutilChoice
 	if path := strings.TrimSpace(os.Getenv("NRFUTIL_PATH")); path != "" {
 		if dev {
-			return path, false
+			return nrfutilChoice{command: path, source: toolSourceEnv}
 		}
-		ignoredEnv = true
+		choice.warnings = append(choice.warnings, ignoredNRFUtilPath)
 	}
-	if path, ok := findBundledNRFUtil(bundledNRFUtilDirs()); ok {
-		prepareBundled(path)
-		return path, ignoredEnv
+	pinMissing := false
+	if configPath != "" {
+		config, err := loadStationConfig(configPath)
+		if err != nil {
+			choice.block = nrfutilConfigInvalidText
+			return choice
+		}
+		if pin := config.NRFUtil; pin != nil {
+			err := verifyPinnedNRFUtil(*pin)
+			switch {
+			case err == nil:
+				choice.command, choice.source = pin.Path, toolSourcePinned
+				return choice
+			case errors.Is(err, fs.ErrNotExist):
+				pinMissing = true
+			default:
+				choice.block = nrfutilReplacedText
+				return choice
+			}
+		}
 	}
-	return "nrfutil", ignoredEnv
+	if path, ok := useBundledNRFUtil(bundledNRFUtilDirs()); ok {
+		if pinMissing {
+			choice.warnings = append(choice.warnings, pinnedMissingText)
+		}
+		choice.command, choice.source = path, toolSourceBundled
+		return choice
+	}
+	if dev {
+		if pinMissing {
+			choice.warnings = append(choice.warnings, pinnedMissingPathText)
+		}
+		choice.command, choice.source = "nrfutil", toolSourcePath
+		return choice
+	}
+	if _, err := exec.LookPath("nrfutil"); err == nil {
+		choice.hints = append(choice.hints, pathNotAdoptedText)
+	}
+	choice.block = nrfutilUnavailableText
+	return choice
+}
+
+// resolveStationNRFUtil treats an unknown config directory as "no pin" so the
+// station can still use the bundled copy, but says so on the console and page.
+func resolveStationNRFUtil(dev bool) nrfutilChoice {
+	configPath, err := stationConfigPath()
+	if err != nil {
+		choice := resolveNRFUtil(dev, "")
+		choice.warnings = append([]string{configDirUnavailableText + err.Error()}, choice.warnings...)
+		return choice
+	}
+	return resolveNRFUtil(dev, configPath)
+}
+
+func (c nrfutilChoice) consoleLines() []string {
+	return append(append([]string(nil), c.warnings...), c.hints...)
+}
+
+func choiceProbe(choice nrfutilChoice, probe func(string) toolStatus) func(string) toolStatus {
+	if choice.block != "" {
+		return func(string) toolStatus { return toolStatus{message: choice.block} }
+	}
+	return probe
+}
+
+func startupApp(choice nrfutilChoice, probe func(string) toolStatus, out io.Writer) *app {
+	for _, line := range choice.consoleLines() {
+		fmt.Fprintln(out, line)
+	}
+	status := choiceProbe(choice, probe)(choice.command)
+	application := newApp(choice.command, execCommand, status.ready, status.message)
+	if choice.block != "" {
+		fmt.Fprintln(out, choice.block)
+		application.blockToolLocked(choice.block)
+	} else {
+		application.setToolStatus(status)
+		application.toolSource = choice.source
+	}
+	application.toolWarnings = choice.warnings
+	return application
+}
+
+// useBundledNRFUtil is the single place that accepts the bundled copy. It is
+// not hash-verified yet; that check belongs here once the release embeds the
+// expected SHA-256.
+func useBundledNRFUtil(dirs []string) (string, bool) {
+	path, ok := findBundledNRFUtil(dirs)
+	if !ok {
+		return "", false
+	}
+	prepareBundled(path)
+	return path, true
+}
+
+func sourceLabel(source string) string {
+	switch source {
+	case toolSourcePinned:
+		return "釘選（設定檔）"
+	case toolSourceBundled:
+		return "內附（3rd/）"
+	case toolSourceEnv:
+		return "NRFUTIL_PATH"
+	case toolSourceUpload:
+		return "上傳"
+	case toolSourcePath:
+		return "PATH"
+	}
+	return source
 }
 
 // prepareBundled makes a bundled tool runnable. Zipping can drop the exec bit,
@@ -1935,7 +2132,9 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "loopback listen address (host:port)")
 	check := flag.Bool("check", false, "check the tool environment and the J-Link, print the result, and exit")
 	projectsFlag := flag.String("projects", "", "directory holding one folder per project, each with a project.json")
-	dev := flag.Bool("dev", false, "developer mode (not for production): allows NRFUTIL_PATH and uploading nrfutil from the page")
+	dev := flag.Bool("dev", false, "developer mode (not for production): allows NRFUTIL_PATH, nrfutil on PATH, and uploading nrfutil from the page")
+	setNRFUtil := flag.String("set-nrfutil", "", "pin the nrfutil executable at this path (with its SHA-256) in the station config, and exit")
+	unsetNRFUtil := flag.Bool("unset-nrfutil", false, "remove the pinned nrfutil from the station config, and exit")
 	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
 		os.Exit(flagErrorExit(err))
 	}
@@ -1943,20 +2142,35 @@ func main() {
 	logs := startRunLog(os.Stdout, os.Stderr, time.Now(), os.Getpid())
 	stdout, stderr := logs.stdout, logs.stderr
 
+	given := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	given["unset-nrfutil"] = *unsetNRFUtil
+	if err := earlyExitConflict(given); err != nil {
+		fmt.Fprintln(stderr, err)
+		os.Exit(2)
+	}
+
 	if *showVersion {
 		fmt.Fprintf(stdout, "nRF Factory %s (%s, built %s)\n", version, commit, date)
 		return
+	}
+
+	if given["set-nrfutil"] || *unsetNRFUtil {
+		os.Exit(runPinCommand(given["set-nrfutil"], *setNRFUtil, stdout, stderr))
 	}
 
 	if *check {
 		if *dev {
 			fmt.Fprintln(stdout, "[INFO] "+devModeNotice)
 		}
-		command, ignoredEnv := resolveNRFUtil(*dev)
-		if ignoredEnv {
-			fmt.Fprintln(stdout, "[INFO] "+ignoredNRFUtilPath)
+		choice := resolveStationNRFUtil(*dev)
+		for _, line := range choice.consoleLines() {
+			fmt.Fprintln(stdout, "[INFO] "+line)
 		}
-		if !runCheck(command, preflight, suggestedJLinkVersion, execCommand, stdout) {
+		if choice.block == "" && choice.source != "" {
+			fmt.Fprintln(stdout, "[INFO] nrfutil 來源："+sourceLabel(choice.source))
+		}
+		if !runCheck(choice.command, choiceProbe(choice, preflight), suggestedJLinkVersion, execCommand, stdout) {
 			os.Exit(1)
 		}
 		return
@@ -2005,17 +2219,8 @@ func main() {
 	}
 	authority := listener.Addr().String()
 
-	command, ignoredEnv := resolveNRFUtil(*dev)
-	if ignoredEnv {
-		fmt.Fprintln(stdout, ignoredNRFUtilPath)
-	}
-	status := preflight(command)
-	application := newApp(command, execCommand, status.ready, status.message)
-	application.setToolStatus(status)
+	application := startupApp(resolveStationNRFUtil(*dev), preflight, stdout)
 	application.devMode = *dev
-	if ignoredEnv {
-		application.toolWarnings = []string{ignoredNRFUtilPath}
-	}
 	application.attachRunLog(logs)
 	projects, projectWarnings := loadProjects(resolveProjectsDir(*projectsFlag))
 	application.setProjects(projects, projectWarnings)

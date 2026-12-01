@@ -24,6 +24,7 @@ test.describe("tool setup", () => {
             toolReady: true,
             toolMessage: "nrfutil 7.13.0 · device 2.7.6 · SEGGER J-Link V9.60 OK",
             command: "/tmp/nrf-factory-tool-1234567890/nrfutil-0987654321",
+            toolSource: "upload",
           }),
         ),
       }),
@@ -38,7 +39,7 @@ test.describe("tool setup", () => {
     await expect(page.locator("#toolMessage")).toContainText("SEGGER J-Link V9.60 OK");
     // renderState overwrites the picked filename with the resolved command's basename.
     await expect(page.locator("#toolFileName")).toHaveText("nrfutil-0987654321");
-    await expect(page.locator("#toolFileHint")).toHaveText("/tmp/nrf-factory-tool-1234567890/nrfutil-0987654321");
+    await expect(page.locator("#toolFileHint")).toHaveText("使用上傳的 nrfutil");
     await expect(page.locator('label[for="toolFile"]')).toBeVisible();
   });
 
@@ -194,11 +195,11 @@ test.describe("tool setup", () => {
   });
 
   test("loading with a bundled 3rd/ command shows the bundled hint", async ({ page }) => {
-    await gotoApp(page, { devMode: true, command: "/opt/app/3rd/nrfutil" });
+    await gotoApp(page, { devMode: true, command: "/opt/app/3rd/nrfutil", toolSource: "bundled" });
 
     await expect(page.locator('label[for="toolFile"]')).toBeVisible();
     await expect(page.locator("#toolFileName")).toHaveText("nrfutil");
-    await expect(page.locator("#toolFileHint")).toContainText("使用內附 nrfutil（3rd/）");
+    await expect(page.locator("#toolFileHint")).toContainText("使用內附的 nrfutil");
   });
 });
 
@@ -246,13 +247,64 @@ test.describe("developer mode", () => {
   });
 
   test("production mode shows which nrfutil is in use without the file picker", async ({ page }) => {
-    await gotoApp(page, { command: "/opt/app/3rd/nrfutil" });
+    await gotoApp(page, { command: "/opt/app/3rd/nrfutil", toolSource: "bundled" });
 
     await expect(page.locator("#toolSource")).toBeVisible();
     await expect(page.locator("#toolFileName")).toHaveText("nrfutil");
-    await expect(page.locator("#toolFileHint")).toHaveText("使用內附 nrfutil（3rd/）");
+    await expect(page.locator("#toolFileHint")).toHaveText("使用內附的 nrfutil");
     await expect(page.locator('label[for="toolFile"]')).toBeHidden();
     await expect(page.locator("#installButton")).toBeVisible();
+  });
+
+  test("production mode names a pinned nrfutil as the configured one", async ({ page }) => {
+    await gotoApp(page, { command: "/opt/tools/nrfutil", toolSource: "pinned" });
+
+    await expect(page.locator("#toolSource")).toBeVisible();
+    await expect(page.locator("#toolFileName")).toHaveText("nrfutil");
+    await expect(page.locator("#toolFileHint")).toHaveText("使用設定的 nrfutil");
+    await expect(page.locator("#toolContact")).toBeHidden();
+  });
+
+  for (const [name, message] of [
+    ["a changed pinned nrfutil", "nrfutil 已被更換（雜湊不符），請工程師重新設定"],
+    ["an unreadable config", "nrfutil 設定檔無法讀取，請工程師重新設定"],
+  ]) {
+    test(`${name} shows the engineer notice and no tool source in both modes`, async ({ page }) => {
+      const state = await gotoApp(page, {
+        toolReady: false,
+        deviceReady: false,
+        toolBlocked: true,
+        toolMessage: message,
+        command: "",
+      });
+
+      await expect(page.locator("#toolMessage")).toHaveText(message);
+      await expect(page.locator("#toolContact")).toBeVisible();
+      await expect(page.locator("#toolContact")).toHaveText(message);
+      await expect(page.locator("#toolSource")).toBeHidden();
+      await expect(page.getByText("找不到 nrfutil，請聯絡工程人員")).toBeHidden();
+
+      state.devMode = true;
+      await expect(page.locator("#devBanner")).toBeVisible({ timeout: 10_000 });
+      await expect(page.locator("#toolContact")).toHaveText(message);
+      await expect(page.locator("#toolSource")).toBeHidden();
+    });
+  }
+
+  test("production mode with no nrfutil to adopt shows the engineer notice and no picker", async ({ page }) => {
+    await gotoApp(page, {
+      toolReady: false,
+      deviceReady: false,
+      toolBlocked: true,
+      toolMessage: "找不到 nrfutil，請聯絡工程人員",
+      command: "",
+    });
+
+    await expect(page.locator("#toolMessage")).toHaveText("找不到 nrfutil，請聯絡工程人員");
+    await expect(page.locator("#toolContact")).toBeVisible();
+    await expect(page.locator("#toolContact")).toHaveText("找不到 nrfutil，請聯絡工程人員");
+    await expect(page.locator("#toolSource")).toBeHidden();
+    await expect(page.locator('label[for="toolFile"]')).toBeHidden();
   });
 
   test("production mode with a ready tool shows neither the picker nor the engineer notice", async ({ page }) => {
