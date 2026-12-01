@@ -32,6 +32,8 @@ func isolateCommand(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
+func hideConsole(*exec.Cmd) {}
+
 // killCommandTree kills the child's whole process group, i.e. nrfutil and every
 // process it started.
 func killCommandTree(cmd *exec.Cmd) error {

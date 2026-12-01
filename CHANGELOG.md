@@ -2,6 +2,11 @@
 
 本專案採 SemVer；git tag 慣例 `vMAJOR.MINOR.PATCH`。版號與 bump 規則見 `tickets/release-01-versioning-policy.md`。
 
+## [1.3.0]
+
+### Added
+- 記錄檔：每次執行程式（含 `-version` 與 `-check`）都另寫一個記錄檔，Windows 在使用者的 LocalAppData 下的 `nrf-factory\logs`，macOS 在使用者 Library 的 Caches 下的 `nrf-factory/logs`。內容是程式輸出的訊息，以及每次燒錄的開始（專案、側別、韌體檔名）與結果，每行前面加上時間；主控台上的文字不變，不記錄韌體內容。程式異常終止時由執行環境直接印出的當機訊息不會進記錄檔。啟動時刪除超過 30 天的記錄檔；另有 500 個的上限防止資料夾無限長大，超過時從最舊的刪起。記錄檔建立不成時主控台印一行警告，程式照常執行。記錄檔含 J-Link 序號、韌體檔名與本機路徑（可能含使用者名稱），提供給公司以外的人之前請先檢查。說明見 docs/INSTALL-AND-RUN.md 的 B.2 節「記錄檔」。
+
 ## [1.2.0]
 
 安全強化與站台檢查：本機服務只接受 loopback 位址與同源的請求，nrfutil 只從執行檔旁的 `3rd` 或明確指定的位置採用，上傳的 nrfutil 改存私有目錄；新增 `-check` 檢查模式；燒錄等待中的結束要求、重複啟動與燒錄串流中斷的處理更清楚；`erase` 為 `all` 的專案改為單一燒錄步驟、以 recover 等級的抹除整片抹除。標明「行為改變」的項目，原本的用法需要調整，條目內寫了該怎麼做。
