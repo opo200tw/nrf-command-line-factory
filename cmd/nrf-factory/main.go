@@ -51,14 +51,13 @@ const (
 	// Windows 11, 2026-12-01) and cannot be extended.
 	consoleCloseDeadline = 5 * time.Second
 	closeShutdownLimit   = time.Second
+	// closeGrace plus closeShutdownLimit must stay under consoleCloseDeadline.
+	closeGrace = 3 * time.Second
 )
-
-// closeGrace plus closeShutdownLimit must stay under consoleCloseDeadline.
-var closeGrace = 3 * time.Second
 
 const (
 	stopRequestNotice     = "收到結束要求，仍在等待進行中的作業完成；要強制停止請按 Ctrl+C"
-	closeUnconfirmedEvent = "程式即將被系統結束，這一筆燒錄的結果未確認：nrfutil 會繼續把燒錄寫完，請重新啟動程式後重新燒錄這一片確認"
+	closeUnconfirmedEvent = "程式即將被系統結束，這一筆燒錄的結果未確認：nrfutil 可能仍在寫入，請重新啟動程式後重新燒錄這一片確認"
 	closeExitNotice       = "燒錄尚未完成，程式先行結束；下次啟動時會提示重新燒錄確認"
 	closeOperationNotice  = "作業尚未完成，程式先行結束"
 )
@@ -491,7 +490,10 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 
 	stream := newEventWriter(w)
 	a.setActiveStream(stream)
-	defer a.setActiveStream(nil)
+	defer func() {
+		stream.finish()
+		a.setActiveStream(nil)
+	}()
 	startMessage := fmt.Sprintf("%s 側：準備燒錄 %s", side, displayName)
 	if target.name != "" {
 		startMessage = target.name + " · " + startMessage
@@ -1383,7 +1385,8 @@ type eventWriter struct {
 	encoder *json.Encoder
 	flusher http.Flusher
 	pending string
-	// runStop's unconfirmed event races the handler's result; the page shows both.
+	// The first done event wins; later output is drained but not written so
+	// nrfutil's pipe never blocks, and finish keeps writes off a returned handler.
 	finished bool
 }
 
@@ -1436,9 +1439,14 @@ func (w *eventWriter) event(level, message string, done, success bool, state *sn
 	return w.emitLocked(apiEvent{Level: level, Message: message, Done: done, Success: success, State: state})
 }
 
+func (w *eventWriter) finish() {
+	w.mu.Lock()
+	w.finished = true
+	w.mu.Unlock()
+}
+
 func (w *eventWriter) emitLocked(event apiEvent) error {
 	if w.finished {
-		// nrfutil output must still be drained, so only a second result fails.
 		if event.Done {
 			return errStreamFinished
 		}
@@ -2184,7 +2192,7 @@ func runStop(a *app, session stopSession, server stopServer, sig <-chan os.Signa
 // The unconfirmed event goes out only once the grace is spent, so a flash that
 // finishes in time keeps its real result.
 func finishWithinGrace(a *app, grace time.Duration, out io.Writer) bool {
-	if reason, _ := waitUntilIdle(a, nil, grace, io.Discard, nil); reason == "" {
+	if reason, _ := waitUntilIdle(a, nil, grace, io.Discard, nil); reason == "" || !a.isBusy() {
 		return true
 	}
 	stream := a.activeStream()
@@ -2192,7 +2200,9 @@ func finishWithinGrace(a *app, grace time.Duration, out io.Writer) bool {
 		fmt.Fprintln(out, closeOperationNotice)
 		return false
 	}
-	// Known window: a flash finishing between this event and exit deletes its marker, so the page says unconfirmed but the next start gives no reminder.
+	// Known window, only narrowed by the re-check above: finishProjectFlash clears
+	// busy before it logs, releases the marker and sends the result, so a flash
+	// ending just after the re-check shows unconfirmed yet leaves no reminder.
 	if errors.Is(stream.event("error", closeUnconfirmedEvent, true, false, nil), errStreamFinished) {
 		return true
 	}
