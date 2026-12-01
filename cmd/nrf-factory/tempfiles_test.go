@@ -29,6 +29,7 @@ func TestRemoveStaleFirmware(t *testing.T) {
 		// still exist and the paths that must be gone afterwards.
 		setup       func(t *testing.T, dir string) (kept, removed []string)
 		missingDir  bool
+		subdir      string
 		wantRemoved int
 	}{
 		{
@@ -96,11 +97,29 @@ func TestRemoveStaleFirmware(t *testing.T) {
 			missingDir:  true,
 			wantRemoved: 0,
 		},
+		{
+			// A temp path can contain glob metacharacters, e.g. a Windows
+			// user name with brackets.
+			name:   "directory name with glob metacharacters",
+			subdir: "user[1]",
+			setup: func(t *testing.T, dir string) ([]string, []string) {
+				p := filepath.Join(dir, "nrf-factory-123.hex")
+				writeFile(t, p, old)
+				return nil, []string{p}
+			},
+			wantRemoved: 1,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
+			if tt.subdir != "" {
+				dir = filepath.Join(dir, tt.subdir)
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var kept, removed []string
 			if tt.missingDir {
 				dir = filepath.Join(dir, "does-not-exist")

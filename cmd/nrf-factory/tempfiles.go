@@ -17,13 +17,20 @@ import (
 // than that cannot still be in use by any running instance. Symlinks and
 // directories are skipped, and removal errors are ignored.
 func removeStaleFirmware(dir string, olderThan time.Duration, now time.Time) int {
-	matches, err := filepath.Glob(filepath.Join(dir, "nrf-factory-*.hex"))
+	// Match on the entry name only: globbing the joined path would treat
+	// metacharacters in the temp directory itself (a Windows user name with
+	// brackets, say) as part of the pattern.
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0
 	}
 	cutoff := now.Add(-olderThan)
 	removed := 0
-	for _, path := range matches {
+	for _, entry := range entries {
+		if ok, _ := filepath.Match("nrf-factory-*.hex", entry.Name()); !ok {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
 		info, err := os.Lstat(path)
 		if err != nil || !info.Mode().IsRegular() {
 			continue
