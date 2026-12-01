@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"mime/multipart"
 	"net"
@@ -560,11 +561,18 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "nrfutil 執行檔驗證失敗")
 		return
 	}
+	adopted := false
+	defer func() {
+		if !adopted {
+			_ = os.Remove(path)
+		}
+	}()
 
 	status := a.probe(path)
 	a.mu.Lock()
 	previous := a.uploadedTool
 	a.uploadedTool = path
+	adopted = true
 	a.command = path
 	a.toolReady = status.ready
 	a.deviceReady = status.deviceReady
@@ -760,15 +768,12 @@ func detectStopMessage(ctx context.Context) string {
 
 var errNotTool = errors.New("not an nrfutil executable")
 
-var hostToolMagics = toolMagics(runtime.GOOS)
-
 func toolMagics(goos string) [][]byte {
 	switch goos {
 	case "windows":
 		return [][]byte{[]byte("MZ")}
 	case "darwin":
 		return [][]byte{
-			{0xFE, 0xED, 0xFA, 0xCF},
 			{0xCF, 0xFA, 0xED, 0xFE},
 			{0xCA, 0xFE, 0xBA, 0xBE},
 		}
@@ -818,7 +823,7 @@ func (a *app) storeUploadedTool(file io.Reader) (string, [sha256.Size]byte, erro
 		return "", sum, err
 	}
 	head = head[:n]
-	if !hasToolMagic(head, hostToolMagics) {
+	if !hasToolMagic(head, toolMagics(runtime.GOOS)) {
 		return "", sum, errNotTool
 	}
 
@@ -827,6 +832,18 @@ func (a *app) storeUploadedTool(file io.Reader) (string, [sha256.Size]byte, erro
 		return "", sum, err
 	}
 	out, err := os.CreateTemp(dir, "nrfutil-*"+toolExt(runtime.GOOS))
+	if errors.Is(err, fs.ErrNotExist) {
+		// The OS temp cleaner can delete the cached directory while the app runs.
+		a.mu.Lock()
+		if a.toolDir == dir {
+			a.toolDir = ""
+		}
+		a.mu.Unlock()
+		if dir, err = a.ensureToolDir(); err != nil {
+			return "", sum, err
+		}
+		out, err = os.CreateTemp(dir, "nrfutil-*"+toolExt(runtime.GOOS))
+	}
 	if err != nil {
 		return "", sum, err
 	}

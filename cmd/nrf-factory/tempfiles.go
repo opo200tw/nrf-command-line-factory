@@ -45,9 +45,10 @@ func removeStaleFirmware(dir string, olderThan time.Duration, now time.Time) int
 	return removed
 }
 
-// Uploaded tool directories (nrf-factory-tool-*) are not swept here: a tool
-// stays in use for the whole life of its instance, so no age proves that a
-// leftover directory is not another running instance's current tool.
+// The legacy fixed names are the unsafe location being retired, so they are
+// removed on every start. Uploaded tool directories (nrf-factory-tool-*) are
+// not swept: one may be another running instance's current tool, and no age
+// proves otherwise because a tool stays in use for the life of its instance.
 func removeLegacyToolCopies(dir string) int {
 	removed := 0
 	for _, name := range []string{"nrf-factory-nrfutil", "nrf-factory-nrfutil.exe"} {

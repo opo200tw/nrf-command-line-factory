@@ -665,6 +665,13 @@ func TestToolUploadSetsCommand(t *testing.T) {
 	if probed != state.Command {
 		t.Fatalf("probed %q != command %q", probed, state.Command)
 	}
+	stored, err := os.ReadFile(state.Command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stored, []byte(fakeToolBinary())) {
+		t.Errorf("stored tool = %q, want %q", stored, fakeToolBinary())
+	}
 }
 
 // isolateTemp points os.TempDir at a per-test directory so temp-file leaks are

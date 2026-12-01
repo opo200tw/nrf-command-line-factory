@@ -11,7 +11,7 @@ nRF Factory 執行檔本身**不內嵌** Nordic / SEGGER 工具（授權限制�
 
 ## A. 安裝 toolchain
 
-> nrfutil 已內附於 release（`3rd/nrfutil` / `3rd/nrfutil.exe`），程式啟動會自動採用，通常**不需**手動安裝 nrfutil core。但仍需依 A.2 安裝 `device` 子命令（可用畫面上的「安裝 device 命令」按鈕），並依 A.3 安裝 SEGGER J-Link。若要改用自己的 nrfutil，設環境變數 `NRFUTIL_PATH` 或用畫面上的選取項目指定。畫面上傳的檔案必須是本平台的執行檔，程式把它存放在程式專用的暫存目錄，程式結束時刪除。
+> nrfutil 已內附於 release（`3rd/nrfutil` / `3rd/nrfutil.exe`），程式啟動會自動採用，通常**不需**手動安裝 nrfutil core。但仍需依 A.2 安裝 `device` 子命令（可用畫面上的「安裝 device 命令」按鈕），並依 A.3 安裝 SEGGER J-Link。若要改用自己的 nrfutil，設環境變數 `NRFUTIL_PATH` 或用畫面上的選取項目指定。畫面上傳的檔案必須是本平台的執行檔，程式把它存放在程式專用的暫存目錄，程式結束時刪除；強制結束時可能留下，可以手動刪除暫存目錄下 nrf-factory-tool 開頭的目錄。
 
 ### A.1 已驗證版本
 

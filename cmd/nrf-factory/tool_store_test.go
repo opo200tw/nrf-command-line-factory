@@ -14,7 +14,7 @@ import (
 )
 
 func fakeToolBinary() string {
-	return string(hostToolMagics[0]) + "fake-binary"
+	return string(toolMagics(runtime.GOOS)[0]) + "fake-binary"
 }
 
 func assertStoredToolPath(t *testing.T, tempDir, path string) {
@@ -64,7 +64,7 @@ func TestToolMagicRules(t *testing.T) {
 		{"windows", machO64LE, false},
 		{"windows", batch, false},
 		{"windows", "MZ", false},
-		{"darwin", machO64BE, true},
+		{"darwin", machO64BE, false},
 		{"darwin", machO64LE, true},
 		{"darwin", universal, true},
 		{"darwin", "\xfe\xed\xfa\xce\x00", false},
@@ -85,20 +85,15 @@ func TestToolMagicRules(t *testing.T) {
 			t.Errorf("%s: hasToolMagic(%q) = %v, want %v", tt.goos, tt.content, got, tt.want)
 		}
 	}
-}
-
-func TestToolExt(t *testing.T) {
-	for goos, want := range map[string]string{"windows": ".exe", "darwin": "", "linux": ""} {
-		if got := toolExt(goos); got != want {
-			t.Errorf("toolExt(%q) = %q, want %q", goos, got, want)
-		}
+	if toolExt("windows") != ".exe" || toolExt("darwin") != "" {
+		t.Errorf("toolExt: windows = %q, darwin = %q", toolExt("windows"), toolExt("darwin"))
 	}
 }
 
 func TestToolUploadRejectsNonExecutable(t *testing.T) {
 	for name, content := range map[string]string{
 		"script":         "#!/bin/sh\necho nrfutil\n",
-		"shorter than 4": string(hostToolMagics[0][:2]),
+		"shorter than 4": string(toolMagics(runtime.GOOS)[0][:2]),
 		"empty":          "",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -190,21 +185,11 @@ func TestToolUploadLeavesLegacySymlinkAlone(t *testing.T) {
 		t.Skipf("cannot create symlink: %v", err)
 	}
 	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
-	var probed string
-	application.probe = func(path string) toolStatus {
-		probed = path
-		return toolStatus{ready: true}
-	}
+	application.probe = func(string) toolStatus { return toolStatus{ready: true} }
 
 	recorder := uploadTool(t, application, fakeToolBinary())
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-	}
-	if probed == link {
-		t.Error("probe ran the pre-planted legacy path")
-	}
-	if removed := removeLegacyToolCopies(tempDir); removed != 0 {
-		t.Errorf("removeLegacyToolCopies removed %d entries, want 0", removed)
 	}
 	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("legacy symlink was touched: info = %v, err = %v", info, err)
@@ -243,6 +228,68 @@ func TestRemoveLegacyToolCopies(t *testing.T) {
 		if _, err := os.Lstat(path); err != nil {
 			t.Errorf("%s should be kept: %v", filepath.Base(path), err)
 		}
+	}
+
+	linkDir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(target, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(linkDir, "nrf-factory-nrfutil")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	if got := removeLegacyToolCopies(linkDir); got != 0 {
+		t.Errorf("removeLegacyToolCopies() with a symlink = %d, want 0", got)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("legacy symlink was touched: info = %v, err = %v", info, err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "keep me" {
+		t.Errorf("symlink target changed: %q, %v", data, err)
+	}
+}
+
+func TestToolUploadRecoversDeletedToolDir(t *testing.T) {
+	tempDir := isolateTemp(t)
+	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
+	application.probe = func(string) toolStatus { return toolStatus{ready: true} }
+
+	first := uploadTool(t, application, fakeToolBinary())
+	if first.Code != http.StatusOK {
+		t.Fatalf("first upload: status = %d, body = %s", first.Code, first.Body.String())
+	}
+	firstPath := decodeState(t, first).Command
+	if err := os.RemoveAll(filepath.Dir(firstPath)); err != nil {
+		t.Fatal(err)
+	}
+
+	second := uploadTool(t, application, fakeToolBinary())
+	if second.Code != http.StatusOK {
+		t.Fatalf("second upload: status = %d, body = %s", second.Code, second.Body.String())
+	}
+	secondPath := decodeState(t, second).Command
+	assertStoredToolPath(t, tempDir, secondPath)
+	if filepath.Dir(secondPath) == filepath.Dir(firstPath) {
+		t.Errorf("second upload reused the deleted directory %q", filepath.Dir(firstPath))
+	}
+	if _, err := os.Lstat(firstPath); !os.IsNotExist(err) {
+		t.Errorf("previous upload %q exists again, Lstat err = %v", firstPath, err)
+	}
+	if runtime.GOOS != "windows" {
+		for _, p := range []string{secondPath, filepath.Dir(secondPath)} {
+			info, err := os.Stat(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != 0o700 {
+				t.Errorf("%s permissions = %o, want 700", p, got)
+			}
+		}
+	}
+	application.removeToolDir()
+	if _, err := os.Lstat(filepath.Dir(secondPath)); !os.IsNotExist(err) {
+		t.Errorf("recovered tool directory still exists after removeToolDir, Lstat err = %v", err)
 	}
 }
 

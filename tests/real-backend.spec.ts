@@ -5,7 +5,7 @@ import { AppState, firmwareFile, toolFile } from "./helpers";
 // work without nrfutil or a J-Link are exercised, so toolReady may be either value.
 test.describe("real backend", () => {
   // These tests share one backend and its single busy lock, so parallel runs turn each other away with 409.
-  test.describe.configure({ mode: "serial" });
+  test.describe.configure({ mode: "default" });
 
   test("initial /api/state comes from the backend and is rendered", async ({ page }) => {
     const stateResponse = page.waitForResponse(
