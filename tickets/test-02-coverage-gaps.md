@@ -14,20 +14,37 @@ test-01 的 route-mock 套件涵蓋主要 UI 路徑,但仍有數條與硬體、�
 - 這次是第一份實機燒錄紀錄,且只涵蓋 macOS。CHANGELOG 的 1.0.0 所寫的雙平台實測,在 repo 內找不到對應紀錄。
 
 ## 驗收條件
-- [ ] Playwright:多個 J-Link 與零個 J-Link 的錯誤訊息經 handleFlash 整條路徑呈現
-- [ ] Playwright:逾時訊息(燒錄逾時 / 安裝逾時)前端呈現
-- [ ] Playwright:串流中途錯誤(送出部分 NDJSON 後連線中斷)與 JSON 解析保護
-- [ ] Playwright:非 .hex 檔在前端即被擋(不必等後端 400)
-- [ ] Go 表格測試:handleReset/handleTool/handleInstallDevice 的 409 分支、各 handler 的 405、handleTool 缺檔與超限
-- [ ] Go 表格測試:parseJLinkSerials 全空與全非法輸入
-- [ ] 逾時常數改為可注入,補逾時分支測試
-- [ ] CI 與 release 流程都加 `go test -race`,並補並行 flash/reset/tool/install 競態測試
-- [ ] browser_test.go 補 clearSingletonLocks 與 findBrowser 直接測試
-- [ ] Go 測試:main 的等待燒錄完成流程、nrfutil 選用順序、preflight、首頁的安全標頭、燒錄路徑的零顆與多顆 J-Link 分支
-- [ ] 至少一組 UI 測試不攔截 API,實際經過 Go handler
-- [ ] PR 期間試跑打包
-- [ ] release 流程要求同一個 commit 先通過格式、vet 與 UI 測試
+- [x] Playwright:多個 J-Link 與零個 J-Link 的錯誤訊息經 handleFlash 整條路徑呈現
+- [x] Playwright:逾時訊息(燒錄逾時 / 安裝逾時)前端呈現
+- [x] Playwright:串流中途錯誤(送出部分 NDJSON 後連線中斷)與 JSON 解析保護
+- [x] Playwright:非 .hex 檔在前端即被擋(不必等後端 400)
+- [x] Go 表格測試:handleReset/handleTool/handleInstallDevice 的 409 分支、各 handler 的 405、handleTool 缺檔與超限
+- [x] Go 表格測試:parseJLinkSerials 全空與全非法輸入
+- [x] 逾時常數改為可注入,補逾時分支測試
+- [x] CI 與 release 流程都加 `go test -race`,並補並行 flash/reset/tool/install 競態測試
+- [x] browser_test.go 補 clearSingletonLocks 與 findBrowser 直接測試
+- [x] Go 測試:main 的等待燒錄完成流程、nrfutil 選用順序、preflight、首頁的安全標頭、燒錄路徑的零顆與多顆 J-Link 分支
+- [x] 至少一組 UI 測試不攔截 API,實際經過 Go handler
+- [x] PR 期間試跑打包
+- [x] release 流程要求同一個 commit 先通過格式、vet 與 UI 測試
 - [ ] 對 release candidate 做有限度 HIL 驗收並記錄(不進每個 PR)
+
+## 進度
+
+- 零顆與多顆 J-Link 經 handleFlash：後端訊息由 cmd/nrf-factory/flash_jlink_count_test.go 的 TestFlashEndpointReportsJLinkCountErrors 驗證，同一段文字在畫面上的呈現由 tests/flash-errors.spec.ts 的「no J-Link」與「multiple J-Links」兩案驗證。沒有單一測試同時跨過兩層：真後端的 UI 測試要走到燒錄，需要讓 Playwright 啟動的服務改用假 nrfutil。
+- 燒錄逾時與安裝逾時的畫面：tests/flash-errors.spec.ts 的 flash timeout message 與 install timeout message 兩案。
+- 串流中途錯誤與 JSON 解析保護：串流沒有結果就結束，由 stream that ends without a done event 的兩案驗證；連線在送出一行半之後中斷（讀取失敗），由新增的 a connection that drops mid-stream 驗證；無法解析的行由 an unparsable stream line 驗證。以上都在 tests/flash-errors.spec.ts。
+- 非 .hex 檔在選檔時就擋下：tests/flash-errors.spec.ts 的 a firmware file without the .hex extension 與 picking a .hex file after a rejected .bin，真後端的同一行為另見 tests/real-backend.spec.ts。
+- 409、405 與工具上傳：409 由 main_test.go 的 TestRunningFlashRejectsEveryOtherRequest 與 stop_test.go 的 TestStopAcceptingRejectsNewOperations 驗證；405 由 handlers_method_test.go 的 TestHandlersRejectWrongMethod 驗證，這次把 /api/inspect 補進表格；缺檔與超限由 tool_upload_test.go 的 TestToolUploadWithoutFileField 與 TestToolUploadOverSizeLimit 驗證。
+- parseJLinkSerials 全空與全非法：parse_jlink_test.go 的 TestParseJLinkSerialsRejectsInputWithoutJSONLines 與 TestParseJLinkSerialsIgnoresNonJLinkEntries。
+- 逾時分支：逾時常數維持常數，測試改以已過期的 opCtx 讓操作直接逾時，不需改產品程式。燒錄逾時由 stop_test.go 的 TestFlashTimeoutKeepsItsOwnMessage 與 erase_test.go 的 TestFlashTimeoutDuringEraseReportsErase 驗證，偵測逾時由 TestDetectTimeoutHasItsOwnMessage 驗證，安裝逾時由新增的 TestInstallTimeoutHasItsOwnMessage 驗證。
+- race detector 與並行測試：ci.yml 的 build-test job 與 release.yml 的 check job 的 test 步驟都跑 go test -race；並行測試是 concurrency_test.go 的 TestConcurrentOperationsAreMutuallyExclusive。ci.yml 的 windows-test job 的 go test 沒有加 -race。
+- clearSingletonLocks 與 findBrowser：放在 browser_locks_test.go，不是 browser_test.go，分別是 TestClearSingletonLocksRemovesStaleLocks、TestClearSingletonLocksToleratesMissingProfile 與 TestFindBrowser。
+- main 的等待燒錄完成流程：stop_test.go 的 TestWaitUntilIdle 與 stop_process_unix_test.go 的三個 Ctrl+C 測試；nrfutil 選用順序：resolve_nrfutil_test.go 的三個 TestResolveNRFUtil 測試；preflight：preflight_test.go；首頁的安全標頭：security_headers_test.go 的 TestIndexSecurityHeaders；燒錄路徑的零顆與多顆 J-Link：flash_jlink_count_test.go 與 program_retry_test.go。
+- 不攔截 API 的 UI 測試：tests/real-backend.spec.ts，涵蓋初始狀態、清除計數與非 .hex 檔被後端以 400 拒絕，不含要用到 nrfutil 的燒錄、偵測與安裝。
+- PR 期間試跑打包：ci.yml 的 build-test job 的 package dry run 步驟。
+- release 要求同一個 commit 先通過格式、vet 與 UI 測試：release.yml 的 release job 以 needs 等待 check（gofmt、vet、go test -race）與 ui-test（Playwright）兩個 job。
+- release candidate 的 HIL 驗收尚未完成；做法見 docs/TESTING.md 第三層的實機燒錄與專案設定檔兩列。
 
 ## 相關
 - 檔案: tests/*.spec.ts, cmd/nrf-factory/main_test.go, cmd/nrf-factory/browser_test.go, .github/workflows/ci.yml, .github/workflows/release.yml

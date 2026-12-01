@@ -179,6 +179,47 @@ test.describe("flash stream errors", () => {
     await expect(page.locator("body")).not.toHaveClass(/busy/, { timeout: 8000 });
   });
 
+  test("a connection that drops mid-stream reports an error and leaves the counters alone", async ({ page }) => {
+    const pageErrors: Error[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error));
+    // route.fulfill can only end a body cleanly, so the drop is staged in the
+    // page: one full line and half of the next, then the read rejects.
+    await page.addInitScript(() => {
+      const realFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (!url.endsWith("/api/flash")) return realFetch(input, init);
+        const chunk = new TextEncoder().encode(
+          JSON.stringify({ level: "info", message: "L 側：準備燒錄 firmware.hex" }) + '\n{"level":"info","mes',
+        );
+        let pulls = 0;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulls += 1;
+            if (pulls === 1) controller.enqueue(chunk);
+            else controller.error(new TypeError("network error"));
+          },
+        });
+        return Promise.resolve(
+          new Response(body, { status: 200, headers: { "Content-Type": "application/x-ndjson; charset=utf-8" } }),
+        );
+      };
+    });
+    await gotoApp(page, { leftCount: 2, rightCount: 5 });
+    await page.setInputFiles("#firmware", firmwareFile());
+
+    await page.locator("#flashButton").click();
+
+    await expect(page.locator("#terminal")).toContainText("L 側：準備燒錄 firmware.hex");
+    await expect(page.locator("#terminal .log-line.error")).toHaveCount(1);
+    await expect(page.locator("#terminal")).not.toContainText('"mes');
+    await expect(page.locator("#leftCount")).toHaveText("2");
+    await expect(page.locator("#rightCount")).toHaveText("5");
+    await expect(page.locator("#toolStatus")).toHaveClass(/ready/);
+    await expectIdle(page);
+    expect(pageErrors).toEqual([]);
+  });
+
   test("an unparsable stream line is reported without breaking the page", async ({ page }) => {
     const pageErrors: Error[] = [];
     page.on("pageerror", (error) => pageErrors.push(error));
