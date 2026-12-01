@@ -107,17 +107,24 @@ type runningApp struct {
 // position it has when started from an interactive shell.
 func startApp(t *testing.T, writeSeconds string) *runningApp {
 	t.Helper()
-	return launchApp(t, writeSeconds, false)
+	return launchApp(t, writeSeconds, false, t.TempDir())
+}
+
+// startAppWithState is startApp with a state directory shared across
+// restarts, so markers left by one run are seen by the next.
+func startAppWithState(t *testing.T, writeSeconds, stateDir string) *runningApp {
+	t.Helper()
+	return launchApp(t, writeSeconds, false, stateDir)
 }
 
 // startAppOnPipe is startApp with stdout and stderr both on one pipe, as in
 // `nrf-factory 2>&1 | tee log`; closeOutput then plays the reader dying.
 func startAppOnPipe(t *testing.T, writeSeconds string) *runningApp {
 	t.Helper()
-	return launchApp(t, writeSeconds, true)
+	return launchApp(t, writeSeconds, true, t.TempDir())
 }
 
-func launchApp(t *testing.T, writeSeconds string, sharedPipe bool) *runningApp {
+func launchApp(t *testing.T, writeSeconds string, sharedPipe bool, stateDir string) *runningApp {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds and runs the real binary; skipped with -short")
@@ -125,7 +132,6 @@ func launchApp(t *testing.T, writeSeconds string, sharedPipe bool) *runningApp {
 	binary := buildApp(t)
 	fakeDir := t.TempDir()
 	tempDir := t.TempDir()
-	stateDir := t.TempDir()
 	script := filepath.Join(fakeDir, "nrfutil")
 	if err := os.WriteFile(script, []byte(fakeNRFUtilScript), 0o755); err != nil {
 		t.Fatal(err)

@@ -1,0 +1,169 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	inflightDirName   = "inflight"
+	maxInflightBytes  = 4096
+	inflightTimeFmt   = "2006-01-02 15:04:05"
+	inflightNoticeEnd = "：程式在燒錄中被結束，目標可能已經寫完也可能沒有，請重新燒錄那一片確認"
+	inflightBareNote  = "上次有一筆燒錄沒有得到結果：程式在燒錄中被結束，請重新燒錄那一片確認"
+)
+
+// A temporary or claim file lives for milliseconds; one this old was left by a
+// process that died mid-step and holds nothing anyone still needs.
+const inflightLeftoverAge = time.Hour
+
+var (
+	inflightNameRe  = regexp.MustCompile(`^flash-\d+-\d+\.json$`)
+	inflightTempRe  = regexp.MustCompile(`^\.flash-\d+-\d+\.json\.tmp$`)
+	inflightClaimRe = regexp.MustCompile(`^\.flash-\d+-\d+\.json\.claim-\d+-(\d+)$`)
+)
+
+type inflightRecord struct {
+	Project  string    `json:"project"`
+	Side     string    `json:"side"`
+	Firmware string    `json:"firmware"`
+	Started  time.Time `json:"started"`
+	Done     bool      `json:"done,omitempty"`
+}
+
+var inflightDoneContent = []byte(`{"done":true}`)
+
+func inflightDone(data []byte) bool {
+	var record inflightRecord
+	return json.Unmarshal(data, &record) == nil && record.Done
+}
+
+type inflightMarker struct {
+	file *os.File
+	path string
+	once sync.Once
+}
+
+func inflightName(pid int, started time.Time) string {
+	return fmt.Sprintf("flash-%d-%d.json", pid, started.UnixNano())
+}
+
+func inflightTempPath(path string) string {
+	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".tmp")
+}
+
+// The claim time is in the name because a rename keeps the marker's own
+// modification time, which is as old as the flash.
+func inflightClaimPath(path string, pid int, now time.Time) string {
+	return filepath.Join(filepath.Dir(path), fmt.Sprintf(".%s.claim-%d-%d", filepath.Base(path), pid, now.UnixNano()))
+}
+
+func removeInflightLeftovers(dir string, entries []os.DirEntry, now time.Time) {
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		var made time.Time
+		if m := inflightClaimRe.FindStringSubmatch(e.Name()); m != nil {
+			ns, err := strconv.ParseInt(m[1], 10, 64)
+			if err != nil {
+				continue
+			}
+			made = time.Unix(0, ns)
+		} else if inflightTempRe.MatchString(e.Name()) {
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			made = info.ModTime()
+		} else {
+			continue
+		}
+		if now.Sub(made) > inflightLeftoverAge {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+func writeInflightMarker(dir string, record inflightRecord, pid int) (*inflightMarker, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, inflightName(pid, record.Started))
+	file, err := createInflight(path, data)
+	if err != nil {
+		return nil, err
+	}
+	return &inflightMarker{file: file, path: path}, nil
+}
+
+func (m *inflightMarker) release() {
+	if m == nil {
+		return
+	}
+	m.once.Do(func() { releaseInflight(m.file, m.path) })
+}
+
+func readInflight(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxInflightBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxInflightBytes {
+		return nil, errors.New("inflight marker too large")
+	}
+	return data, nil
+}
+
+func scanInflight(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	removeInflightLeftovers(dir, entries, time.Now())
+	var notices []string
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !inflightNameRe.MatchString(e.Name()) {
+			continue
+		}
+		data, ok := claimInflight(filepath.Join(dir, e.Name()))
+		if !ok || inflightDone(data) {
+			continue
+		}
+		notices = append(notices, inflightNotice(data))
+	}
+	return notices
+}
+
+func inflightNotice(data []byte) string {
+	var record inflightRecord
+	if json.Unmarshal(data, &record) != nil || !validInflight(record) {
+		return inflightBareNote
+	}
+	var parts []string
+	if record.Project != "" {
+		parts = append(parts, record.Project)
+	}
+	parts = append(parts, record.Side+" 側", record.Firmware, record.Started.Local().Format(inflightTimeFmt))
+	return logSafe("上次有一筆燒錄沒有得到結果（" + strings.Join(parts, "、") + "）" + inflightNoticeEnd)
+}
+
+func validInflight(record inflightRecord) bool {
+	return (record.Side == "L" || record.Side == "R") &&
+		record.Firmware != "" &&
+		!strings.ContainsAny(record.Firmware, `/\`) &&
+		!record.Started.IsZero()
+}
