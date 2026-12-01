@@ -581,14 +581,19 @@ func TestInstallDeviceStreamsAndRefreshes(t *testing.T) {
 	}
 	application := newApp("nrfutil", runner, false, "缺 device command")
 	application.probe = func(string) toolStatus {
-		return toolStatus{ready: true, deviceReady: true, message: "nrfutil ok · device ok"}
+		return toolStatus{ready: true, deviceReady: true, message: "nrfutil ok · device ok", coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", path: "nrfutil", jLinkReady: true, jLinkDetail: "V9.24a"}
 	}
+	var runLog bytes.Buffer
+	application.runLog = &runLog
 
 	recorder := httptest.NewRecorder()
 	application.handleInstallDevice(recorder, httptest.NewRequest(http.MethodPost, "/api/install-device", nil))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if want := "工具檢查（更新）：nrfutil：nrfutil · nrfutil 8.0.0；nrfutil device：nrfutil-device 2.8.0；J-Link 軟體：V9.24a；狀態：nrfutil ok · device ok\n"; runLog.String() != want {
+		t.Errorf("run log = %q, want %q", runLog.String(), want)
 	}
 	if !reflect.DeepEqual(gotArgs, []string{"install", "device"}) {
 		t.Fatalf("args = %v", gotArgs)
@@ -631,8 +636,10 @@ func TestToolUploadSetsCommand(t *testing.T) {
 	var probed string
 	application.probe = func(path string) toolStatus {
 		probed = path
-		return toolStatus{ready: true, deviceReady: true, message: "工具就緒"}
+		return toolStatus{ready: true, deviceReady: true, message: "工具就緒", path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkReady: true, jLinkDetail: "V9.24a"}
 	}
+	var runLog bytes.Buffer
+	application.runLog = &runLog
 
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
@@ -672,6 +679,9 @@ func TestToolUploadSetsCommand(t *testing.T) {
 	}
 	if !bytes.Equal(stored, []byte(fakeToolBinary())) {
 		t.Errorf("stored tool = %q, want %q", stored, fakeToolBinary())
+	}
+	if want := "工具檢查（更新）：nrfutil 來源：上傳；nrfutil：" + state.Command + " · nrfutil 8.0.0；nrfutil device：nrfutil-device 2.8.0；J-Link 軟體：V9.24a；狀態：工具就緒\n"; runLog.String() != want {
+		t.Errorf("run log = %q, want %q", runLog.String(), want)
 	}
 }
 
