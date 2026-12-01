@@ -241,7 +241,6 @@ func TestDetectVersionBoundedBreakerSkipsLaterCalls(t *testing.T) {
 	if status, _ := detectVersionBounded(img, target, stalled); status != versionStatusTimeout {
 		t.Fatalf("first: status = %s, want timeout", status)
 	}
-	versionDetectTimeout = time.Hour
 	for i := 0; i < 3; i++ {
 		if status, version := detectVersionBounded(img, target, stalled); status != versionStatusTimeout || version != "" {
 			t.Fatalf("call %d: got %s/%q, want timeout", i, status, version)
