@@ -656,7 +656,11 @@
     let polledState = null;
     let activeOp = null;
     let opTimer = null;
-    const SESSION_TOKEN = new URLSearchParams(location.hash.replace(/^#/, "")).get("token") || "";
+    const SESSION_TOKEN = (() => {
+      const token = new URLSearchParams(location.hash.slice(1)).get("token") || "";
+      // A hand-edited fragment with non-ASCII would make headers.set throw.
+      return /^[A-Za-z0-9_-]+$/.test(token) ? token : "";
+    })();
 
     class AuthError extends Error {}
 

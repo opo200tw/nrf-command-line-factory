@@ -63,4 +63,21 @@ test.describe("session token", () => {
     await expect(page.locator("#toolMessage")).toHaveText(TOKEN_MISMATCH);
     await expect(page.locator("#toolMessage")).not.toContainText("本機服務已停止");
   });
+
+  test("a malformed token in the fragment is sent as empty and shows the token message", async ({ page }) => {
+    const sentTokens: (string | null)[] = [];
+    await page.route(STATE_ROUTE, (route) => {
+      sentTokens.push(route.request().headers()["x-nrf-factory-token"] ?? null);
+      return route.fulfill({
+        status: 403,
+        contentType: "application/json; charset=utf-8",
+        body: JSON.stringify({ error: TOKEN_MISMATCH }),
+      });
+    });
+    await page.goto("/#token=%E4%B8%AD");
+
+    await expect(page.locator("#toolMessage")).toHaveText(TOKEN_MISMATCH);
+    expect(sentTokens.length).toBeGreaterThan(0);
+    for (const token of sentTokens) expect(token).toBe("");
+  });
 });

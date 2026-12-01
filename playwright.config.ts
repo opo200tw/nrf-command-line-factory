@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 // The Go app serves the embedded web/index.html. tests/global-setup.ts runs it
-// with -no-browser on a fixed loopback port and tests/global-teardown.ts stops
+// with -no-browser on a fixed loopback port and the function it returns stops
 // it; most tests intercept /api/* so no nrfutil / J-Link hardware is required.
 const HOST = "127.0.0.1";
 const PORT = 17832;
@@ -34,5 +34,4 @@ export default defineConfig({
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   globalSetup: "./tests/global-setup.ts",
-  globalTeardown: "./tests/global-teardown.ts",
 });
