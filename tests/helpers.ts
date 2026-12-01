@@ -25,6 +25,9 @@ export type AppState = {
   // top-level leftCount/rightCount, which are the sum across projects).
   projects?: ProjectState[];
   projectWarnings?: string[];
+  // Only GET /api/state carries the operation limits.
+  flashTimeoutSeconds?: number;
+  installTimeoutSeconds?: number;
 };
 
 export type ProjectState = {
