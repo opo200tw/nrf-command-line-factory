@@ -108,6 +108,13 @@ func detectVersionBounded(img *hexImage, target project, stalled *atomic.Bool) (
 	case result := <-done:
 		return result.status, result.version
 	case <-timer.C:
+		// Both cases can be ready at once; a finished match must not trip the
+		// breaker.
+		select {
+		case result := <-done:
+			return result.status, result.version
+		default:
+		}
 		abort.Store(true)
 		if stalled.CompareAndSwap(false, true) {
 			fmt.Printf("專案 %s 的版本樣式過慢，已停止判定版本；重新啟動程式後恢復\n", target.name)
