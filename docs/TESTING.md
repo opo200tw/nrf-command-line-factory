@@ -13,13 +13,17 @@
 | 主控台 Ctrl+C 的行程層測試（Unix 版） | 包含在 `go test ./...` 內，不加 `-short` 才會跑 | 1 Mac | 以假的 nrfutil 腳本重現「對整個前景行程群組送 SIGINT」，只在非 Windows 編譯 |
 | 以假 nrfutil 做的行程層整合 | 建置真的執行檔，把 nrfutil 換成假腳本，再對程式送訊號或打 API：一次與兩次 Ctrl+C、啟動時清除殘留暫存韌體、列舉不到 J-Link 時的等待與逾時、專案計數的 API 與畫面整合 | 1 Mac | 驗的是程式自己的流程，不需要 probe；真 nrfutil 的行程層數與訊號行為屬第三層 |
 | 交叉編譯與打包 | `make dist`；`make package` 另產生 zip 與 SHA256SUMS | 1 Mac | 純 Go、不用 cgo，可在 Mac 產出 windows/amd64 執行檔 |
+| Windows 執行檔的 PE subsystem | `make dist` 或 `make package` 之後跑 `make check-subsystem`（不自己建置，以 debug/pe 檢查 dist 裡的 GUI 版為 2 Windows GUI、主控台版為 3 Windows CUI）；CI 的 build-test 與 Release workflow 也跑 | 1 Mac | 只讀建置產物的檔頭，不需要執行；旗標只寫在 Makefile 一處 |
 | 網頁 UI 功能測試（Playwright） | 首次 `npm ci` 與 `npx playwright install chromium`（CI 另加 `--with-deps` 安裝 Linux 系統相依），之後 `npx playwright test` 或 `npm test` | 1 Mac | 測試攔截所有 API 請求，不需要 nrfutil、J-Link 或 Windows |
 | 要送進 VM 的 PowerShell 指令預檢 | 在 Mac 的 pwsh 剖析或執行同一段文字；用 pwsh 解開 `-EncodedCommand` 的字串確認內容 | 1 Mac | 只檢查語法、引用與編碼，不能取代 Windows 上的執行結果 |
 | Windows 上的 go vet 與整套 go 測試 | CI 的 `windows-test` job，在 GitHub 代管的 Windows runner 跑 `go vet ./...` 與 `go test ./...` | 2 CI | 需要真的 Windows 核心，但不需要桌面 session 或裝置 |
 | Windows 行程樹處理 | 同上，包含在 `windows-test` 內 | 2 CI | 只在 Windows 編譯的測試：取消與逾時時結束整棵行程樹、以隱藏 console 啟動時輸出管線仍正常 |
+| GUI 版的無畫面煙霧測試 | 同上，包含在 `windows-test` 內，加 `-short` 跳過：測試內以 `-H windowsgui` 與變體標記建置 GUI 版，以 `-no-browser`、隨機埠與隔離的狀態目錄啟動，從記錄檔讀出網址，`/api/state` 回 200，最後結束行程；同時檢查 PE subsystem 為 GUI、行程不在測試的主控台上 | 2 CI | 驗 GUI 版在沒有主控台時能啟動與服務；看不到的視窗與對話框屬第三層，CI 不觸發真的對話框 |
+| 致命錯誤出口與 GUI 版的瀏覽器處理 | 包含在 `go test ./...` 內：以注入的對話框函式檢查兩種變體（GUI 版顯示對話框、主控台版不顯示，訊息都進記錄檔；GUI 版的對話框附上啟動時掃描到的未確認燒錄提示）、GUI 版找不到瀏覽器與無法開啟 app 視窗時的訊息、命令列參數錯誤的結束碼與對話框、啟動時停止方式的提示行與 `-no-browser` 的警告、app 視窗在載入頁面前結束的判斷；另以建置的主控台版執行檔比對 `-h` 與未知參數的結束碼與 stderr 開頭（只在 Unix 執行） | 1 Mac | 對話框與結束都可注入，不需要 Windows |
 | 燒錄中關閉主控台視窗後的自行收尾 | 接 J-Link 在 VM 的互動 session 燒錄中關閉主控台視窗（也做一次先按一次 Ctrl+C 再關）：程式約 3 到 4 秒自行結束，不是被系統在約 5 秒時結束；在剩餘時間短於約 3 秒時關閉，得到真正的結果、記錄檔有結果、下次啟動不提示；在燒錄剛開始時關閉，畫面顯示「程式即將被系統結束，這一筆燒錄的結果未確認」、app 視窗保留、主控台與記錄檔有對應兩行、結束碼 1，nrfutil 仍寫完並以 nrfutil 獨立驗證映像相符；關掉留下的 app 視窗後重新啟動，出現未確認燒錄的提示。Windows 10 或以 conhost 為主控台主機的環境各做一次 | 3 VM 或實機 | 主控台關閉事件無法在 CI 合成，系統時限、主控台主機與真 nrfutil 在管道斷掉後的行為都只有真的 Windows 與 J-Link 看得到；單元測試只以注入的時限判斷涵蓋程式流程 |
 | 主控台 Ctrl+C、關閉主控台視窗與其他停止方式 | 在 VM 的互動 session 啟動程式，於主控台按 Ctrl+C、或關閉主控台視窗，閒置與燒錄中各做一次；燒錄中另以其他方式停止，事後以 nrfutil 驗證目標。燒錄中已實測的有關 app 視窗、一次與兩次 Ctrl+C、Ctrl+Break、關閉主控台視窗、taskkill /F、taskkill /F /T、Stop-Process；不帶 /F 的 taskkill 只實測過無效；未驗證的有工作管理員「處理程序」頁的「結束工作」、登出或關機，以及下次啟動時「上次有一筆燒錄沒有得到結果」的提示。結果見 docs/INSTALL-AND-RUN.md 的「Windows 上各種停止方式」 | 3 VM 或實機 | 需要真的主控台視窗；自動測試中 Ctrl+C 的行程層測試只在 Unix 編譯 |
 | app 視窗開啟與關閉的生命週期 | 在 VM 的互動 session 雙擊執行檔，確認瀏覽器以 app 模式開啟，關閉 app 視窗後程式結束；畫面以 `prlctl capture` 取得 | 3 VM 或實機 | 需要互動桌面 session 與真的瀏覽器；`prlctl exec` 起的 GUI 落在看不到的 session 0 |
+| Windows GUI 版（`nrf-factory-windows-amd64.exe`） | 在 VM 的互動 session 以一般操作員帳號（非系統管理員）執行：雙擊後沒有終端機視窗；啟動時高頻列舉可見視窗，沒有黑窗閃出；關 app 視窗後行程結束；燒錄中關 app 視窗會等燒完才結束，記錄檔有這一筆的結果；先以其他程式佔住固定埠再以 `-addr` 指定該埠啟動，跳出埠被佔用的對話框；留著舊的 app 視窗時再啟動，跳出「nRF Factory 已經在執行」或「請先關閉舊的 nRF Factory 視窗後再啟動」的對話框，並觀察已知限制：舊的瀏覽器行程若在新程式關閉監聽前就載入了新網址，不會跳對話框，舊瀏覽器留下一個連不上的視窗，記下實際出現的是哪一種；捷徑帶錯參數時跳出含「命令列用途請改用主控台版」的對話框；沒有主控台時不 panic，記錄檔內容完整 | 3 VM 或實機 | 需要互動桌面、真的瀏覽器與對話框；CI 的煙霧測試只涵蓋 `-no-browser` 的服務路徑 |
 | 雙擊啟動的視窗表現與 SmartScreen | 從檔案總管雙擊；分別測試經共享資料夾複製、檔案總管解壓、`Expand-Archive` 解壓的檔案 | 3 VM 或實機 | 牽涉 Mark-of-the-Web、SmartScreen 與主控台主機，只有真的桌面看得到 |
 | Windows 上的工具偵測 | 在 VM 安裝 nrfutil（含 `nrfutil install device`）與 J-Link 後啟動程式，看狀態是否就緒 | 3 VM 或實機 | 需要真的安裝流程與 Windows 版工具 |
 | Windows 上的實機燒錄 | 把 J-Link 切進 VM 後偵測、燒 L、燒 R、清除計數，並以 nrfutil 獨立驗證映像；強制停止與恢復也在這裡做 | 3 VM 或實機 | 需要 USB 裝置與 J-Link 驅動 |
@@ -28,7 +32,7 @@
 
 ## 第一層：Mac 上就能做
 
-- 一般開發指令與 make 目標的對應見 README.md 的「開發指令」一節，交叉編譯與版本戳記見 AGENTS.md。CI 的 build-test job 依序跑格式檢查、vet、`go test -race ./...`、`make dist` 與 `make package`，ui-test job 跑 Playwright，兩者都在 Linux runner 上，都不需要 Windows。
+- 一般開發指令與 make 目標的對應見 README.md 的「開發指令」一節，交叉編譯與版本戳記見 AGENTS.md。CI 的 build-test job 依序跑格式檢查、vet、`go test -race ./...`、`make dist`、`make check-subsystem` 與 `make package`，ui-test job 跑 Playwright，兩者都在 Linux runner 上，都不需要 Windows。
 - 暫存目錄要隔離。程式把上傳的工具存在系統暫存目錄下、以 nrf-factory-tool 開頭的專用目錄（檔名隨機），啟動時會清理暫存目錄裡過期的韌體檔，以及舊版留下的固定檔名 nrf-factory-nrfutil 副本；設定工具的 handler 測試會在暫存目錄建立這種專用目錄。會建立這種專用目錄的測試都已用 main_test.go 的 isolateTemp 把暫存目錄改到測試專屬目錄；啟動清理與行程層測試仍可能碰到系統暫存目錄，所以同一台機器上若有正在執行的 nRF Factory，跑 go 測試前把 TMPDIR 指向一個臨時目錄。
 - 記錄檔目錄要隔離。程式每次執行都在狀態目錄（預設為使用者快取目錄下的 nrf-factory）的 logs 子目錄寫一個記錄檔，並在啟動時刪掉過舊的記錄檔；環境變數 NRF_FACTORY_STATE_DIR 非空時改用它當狀態目錄。會啟動程式的 go 行程層測試、Playwright 的 webServer 與 real-backend-jlink-count.spec.ts 都已把它指到測試自己的暫存目錄，新增會啟動程式的測試也要照做，否則測試會把記錄檔寫進開發者真實的快取目錄，還會在啟動時讀走並刪除開發者真實目錄裡 inflight 子目錄的未確認燒錄標記。在 handler 內的 go 測試不會寫記錄檔。
 - `-short` 會跳過 stop_process_unix_test.go 裡建置並執行真執行檔的 Ctrl+C 測試，這幾項要確認主控台中斷行為時不要加 `-short`。

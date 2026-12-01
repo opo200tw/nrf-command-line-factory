@@ -8,12 +8,16 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 PKG     := ./cmd/nrf-factory
 DIST    := dist
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
-GOBUILD := CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)"
+# The GUI build has no console window; main.subsystem tells the program so.
+LDFLAGS_GUI := $(LDFLAGS) -H windowsgui -X main.subsystem=gui
+GOBUILD     := CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)"
+GOBUILD_GUI := CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS_GUI)"
 
-BIN_WIN     := nrf-factory-windows-amd64.exe
-BIN_MAC_ARM := nrf-factory-darwin-arm64
+BIN_WIN         := nrf-factory-windows-amd64.exe
+BIN_WIN_CONSOLE := nrf-factory-windows-amd64-console.exe
+BIN_MAC_ARM     := nrf-factory-darwin-arm64
 
-.PHONY: all fmt vet test build dist package clean
+.PHONY: all fmt vet test build dist check-subsystem package clean
 
 all: test build
 
@@ -34,15 +38,21 @@ build:
 # Cross-compile every release target into dist/.
 dist:
 	mkdir -p $(DIST)
-	GOOS=windows GOARCH=amd64 $(GOBUILD) -o $(DIST)/$(BIN_WIN) $(PKG)
+	GOOS=windows GOARCH=amd64 $(GOBUILD_GUI) -o $(DIST)/$(BIN_WIN) $(PKG)
+	GOOS=windows GOARCH=amd64 $(GOBUILD) -o $(DIST)/$(BIN_WIN_CONSOLE) $(PKG)
 	GOOS=darwin  GOARCH=arm64 $(GOBUILD) -o $(DIST)/$(BIN_MAC_ARM) $(PKG)
+
+# Checks what is already in dist/, without rebuilding: run it after make dist or
+# make package, so CI and the release check the binaries they actually ship.
+check-subsystem:
+	go run ./tools/pesubsystem $(DIST)/$(BIN_WIN)=gui $(DIST)/$(BIN_WIN_CONSOLE)=console
 
 # Zip each platform, then write SHA256SUMS. Paths are kept repo-relative so the
 # extracted zip mirrors the dev tree exactly (binary under dist/, launcher and
 # docs at the root) — debug and release layouts are identical on both OSes.
 package: dist
 	rm -f $(DIST)/*.zip $(DIST)/SHA256SUMS
-	zip -q $(DIST)/nrf-factory-$(VERSION)-windows-amd64.zip $(DIST)/$(BIN_WIN) 3rd/nrfutil.exe CHANGELOG.md docs/INSTALL-AND-RUN.md docs/PROJECT-PROFILES.md examples/project.example.json
+	zip -q $(DIST)/nrf-factory-$(VERSION)-windows-amd64.zip $(DIST)/$(BIN_WIN) $(DIST)/$(BIN_WIN_CONSOLE) 3rd/nrfutil.exe CHANGELOG.md docs/INSTALL-AND-RUN.md docs/PROJECT-PROFILES.md examples/project.example.json
 	zip -q $(DIST)/nrf-factory-$(VERSION)-darwin-arm64.zip  $(DIST)/$(BIN_MAC_ARM) 3rd/nrfutil CHANGELOG.md docs/INSTALL-AND-RUN.md docs/PROJECT-PROFILES.md examples/project.example.json
 	cd $(DIST) && ( command -v sha256sum >/dev/null 2>&1 && sha256sum *.zip || shasum -a 256 *.zip ) > SHA256SUMS
 	@echo "packaged $(VERSION) into $(DIST)/"

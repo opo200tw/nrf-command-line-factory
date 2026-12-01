@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 )
 
 // browserFinder locates the browser to launch. It is a package variable so
@@ -107,24 +109,27 @@ type browserSession struct {
 	cmd      *exec.Cmd
 	done     chan struct{}
 	killOnce sync.Once
+	killed   atomic.Bool
 }
 
-// startAppWindow returns (nil, false) when no browser is found or the launch
-// fails, so the caller can fall back to a plain system-browser tab.
-func startAppWindow(url string) (*browserSession, bool) {
+var errNoBrowser = errors.New("no Chromium-family browser found")
+
+// startAppWindow returns errNoBrowser when no browser is found, or the launch
+// error, so the caller can fall back to a plain system-browser tab.
+func startAppWindow(url string) (*browserSession, error) {
 	bin, ok := browserFinder()
 	if !ok {
-		return nil, false
+		return nil, errNoBrowser
 	}
 	profileDir, err := appProfileDir()
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	clearSingletonLocks(profileDir)
 
 	cmd := exec.Command(bin, appWindowArgs(url, profileDir)...)
 	if err := cmd.Start(); err != nil {
-		return nil, false
+		return nil, err
 	}
 
 	session := &browserSession{cmd: cmd, done: make(chan struct{})}
@@ -132,7 +137,7 @@ func startAppWindow(url string) (*browserSession, bool) {
 		_ = cmd.Wait()
 		close(session.done)
 	}()
-	return session, true
+	return session, nil
 }
 
 // ponytail: kills only the process we started, not the whole Chromium process
@@ -143,6 +148,26 @@ func (s *browserSession) kill() {
 		return
 	}
 	s.killOnce.Do(func() {
+		select {
+		case <-s.done:
+			return
+		default:
+		}
+		s.killed.Store(true)
 		_ = s.cmd.Process.Kill()
 	})
+}
+
+// closedByUser reports that the browser process ended on its own rather than
+// through kill.
+func (s *browserSession) closedByUser() bool {
+	if s == nil {
+		return false
+	}
+	select {
+	case <-s.done:
+		return !s.killed.Load()
+	default:
+		return false
+	}
 }
