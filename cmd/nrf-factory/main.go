@@ -269,7 +269,17 @@ func (a *app) handleState(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	writeJSON(w, http.StatusOK, a.currentSnapshot())
+	writeJSON(w, http.StatusOK, stateResponse{
+		snapshot:              a.currentSnapshot(),
+		FlashTimeoutSeconds:   int(flashTimeout / time.Second),
+		InstallTimeoutSeconds: int(installTimeout / time.Second),
+	})
+}
+
+type stateResponse struct {
+	snapshot
+	FlashTimeoutSeconds   int `json:"flashTimeoutSeconds"`
+	InstallTimeoutSeconds int `json:"installTimeoutSeconds"`
 }
 
 func (a *app) handleReset(w http.ResponseWriter, r *http.Request) {
