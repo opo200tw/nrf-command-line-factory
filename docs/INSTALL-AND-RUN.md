@@ -162,6 +162,7 @@ dist/
 | `-addr` | loopback 監聽位址，預設 `127.0.0.1:0`（隨機 port）；工廠可固定，如 `127.0.0.1:17832` |
 | `-no-browser` | 只啟動服務、不開瀏覽器；用主控台印出的網址自行開啟，Ctrl+C 停止 |
 | `-version` | 印出版本後結束程式，不開瀏覽器 |
+| `-projects` | 專案根目錄（見下方「專案設定檔」） |
 | `NRFUTIL_PATH` | `nrfutil` 不在 PATH 時，指向其完整路徑 |
 | `NRF_FACTORY_PROFILE` | 覆寫 app 視窗使用的 Chrome profile 目錄（預設在系統暫存區） |
 
@@ -172,6 +173,12 @@ dist/
 ```
 
 需已安裝 Chrome、Edge、Chromium 或 Brave 其一才會走 app 視窗；否則自動退回一般瀏覽器分頁。
+
+#### 專案設定檔
+
+工站要燒多個韌體專案時，可以為每個專案準備一份專案設定檔 `project.json`，放在專案根目錄下各專案自己的資料夾。專案根目錄用 `-projects` 指定；未指定時程式依序找執行檔旁的 `sample` 資料夾、上一層的 `sample` 資料夾（release zip 解壓後執行檔在 `dist\`，因此就是解壓目錄根層的 `sample`）。都找不到時沒有專案設定檔，畫面與操作和 1.0 相同。
+
+啟動時主控台會列出載入的專案；被略過的專案會在主控台與畫面 log 顯示警告與原因。設定檔的寫法與警告訊息的處理方式見 [PROJECT-PROFILES.md](PROJECT-PROFILES.md)。
 
 #### macOS Gatekeeper
 

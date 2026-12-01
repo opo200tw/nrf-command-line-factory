@@ -145,6 +145,7 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 | `-addr` | loopback 監聽位址，預設 `127.0.0.1:0`（隨機 port）；工廠可固定如 `127.0.0.1:17832` |
 | `-no-browser` | 只起服務、不開瀏覽器；用主控台印的網址自行開啟，Ctrl+C 停止 |
 | `-version` | 印出版本（`nRF Factory <version> (<commit>, built <date>)`）後結束程式，不開瀏覽器 |
+| `-projects` | 專案根目錄；未指定時依序找執行檔旁與上一層的 `sample` 資料夾，見下方「多專案」 |
 | `NRFUTIL_PATH` | `nrfutil` 不在 `PATH` 時指向完整路徑 |
 | `NRF_FACTORY_PROFILE` | 覆寫 app 視窗使用的 Chrome profile 目錄（預設在系統暫存區） |
 
@@ -175,6 +176,12 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 ```
 
 檔案總管內建的解壓會把 zip 的標記傳給裡面每個檔案（包含內附的 nrfutil.exe），所以要先處理 zip 再解壓；已經先解壓的話，刪掉解壓出來的資料夾，對 zip 解除封鎖後重新解壓。仍出現 SmartScreen 提示時選「其他資訊」→「仍要執行」；這個提示在一般操作員帳號上是否出現、長什麼樣子，尚未用真正下載的檔案驗證，以現場為準。經內部共享資料夾複製的檔案不帶標記，不需此步驟。完整說明見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 B.2 節。
+
+### 多專案（專案設定檔）
+
+同一個程式可以服務多個韌體專案：專案根目錄下每個專案一個資料夾與一份 `project.json`，畫面在專案超過一個時顯示專案切換列，L/R 成功計數依專案分開。專案設定檔也可以為專案加上從 `.hex` 內容判定 L/R 的規則、版本號顯示與整片抹除。專案根目錄用 `-projects` 指定，未指定時依序找執行檔旁與上一層的 `sample` 資料夾；都沒有時行為與 1.0 相同。
+
+資料夾結構、欄位、警告訊息與驗證步驟見 [docs/PROJECT-PROFILES.md](docs/PROJECT-PROFILES.md)。
 
 ### 畫面操作（正常燒錄）
 
