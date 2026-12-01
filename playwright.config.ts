@@ -41,7 +41,7 @@ export default defineConfig({
     env: {
       ...process.env,
       NRF_FACTORY_STATE_DIR: STATE_DIR,
-      NRF_FACTORY_CONFIG_DIR: "tests/.bin/config",
+      NRF_FACTORY_CONFIG_DIR: path.resolve("tests/.bin/config"),
     } as Record<string, string>,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
