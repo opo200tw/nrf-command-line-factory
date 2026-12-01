@@ -26,7 +26,7 @@ func runAppToExit(t *testing.T, env []string, limit time.Duration, args ...strin
 	t.Helper()
 	cmd := exec.Command(buildApp(t), args...)
 	cmd.Dir = t.TempDir()
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(append(os.Environ(), "NRF_FACTORY_STATE_DIR="+t.TempDir()), env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout := &syncBuffer{}
 	stderr := &syncBuffer{}
@@ -109,6 +109,31 @@ esac
 	}
 	if calls, err := os.ReadFile(marker); err == nil {
 		t.Errorf("nrfutil ran before the port-in-use error (preflight was not skipped); calls:\n%s", calls)
+	}
+}
+
+func TestStartupWritesTheURLToTheRunLog(t *testing.T) {
+	app := startApp(t, "1")
+	logs := filepath.Join(app.stateDir, "logs")
+	want := "nRF Factory: " + app.url
+
+	var content []byte
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		entries, _ := os.ReadDir(logs)
+		if len(entries) == 1 {
+			content, _ = os.ReadFile(filepath.Join(logs, entries[0].Name()))
+			if strings.Contains(string(content), want) {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no single run log in %s carries %q; entries %v, content:\n%s", logs, want, entries, content)
+		}
+	}
+
+	app.ctrlC()
+	if code := app.waitExit(10 * time.Second); code != 0 {
+		t.Errorf("exit code = %d, want 0; console:\n%s", code, app.console.String())
 	}
 }
 
@@ -306,7 +331,7 @@ func TestServerWithoutDevIgnoresNRFUtilPathAndRefusesToolUpload(t *testing.T) {
 
 	cmd := exec.Command(buildApp(t), "-no-browser", "-addr", "127.0.0.1:0")
 	cmd.Dir = t.TempDir()
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(append(os.Environ(), "NRF_FACTORY_STATE_DIR="+t.TempDir()), env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout := &syncBuffer{}
 	stderr := &syncBuffer{}

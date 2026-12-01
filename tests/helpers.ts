@@ -30,6 +30,8 @@ export type AppState = {
   toolWarnings?: string[];
   // True only when no nrfutil executable was found at all.
   toolMissing?: boolean;
+  // Unconfirmed flashes found at startup; absent when there are none.
+  notices?: string[];
   // Only GET /api/state carries the operation limits.
   flashTimeoutSeconds?: number;
   installTimeoutSeconds?: number;

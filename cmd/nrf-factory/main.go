@@ -123,6 +123,11 @@ type app struct {
 	// NRFUTIL_PATH or the bundled tool, which must never be deleted.
 	toolDir      string
 	uploadedTool string
+	runLog       io.Writer
+	console      io.Writer
+	// inflightDir is empty when unconfirmed-flash markers are off, as in tests.
+	inflightDir string
+	notices     []string
 }
 
 // toolStatus is what a preflight probe reports. deviceReady tracks the nrfutil
@@ -173,6 +178,7 @@ type snapshot struct {
 	ProjectWarnings []string       `json:"projectWarnings,omitempty"`
 	ToolWarnings    []string       `json:"toolWarnings,omitempty"`
 	DevMode         bool           `json:"devMode"`
+	Notices         []string       `json:"notices,omitempty"`
 	Busy            bool           `json:"busy"`
 	ToolReady       bool           `json:"toolReady"`
 	DeviceReady     bool           `json:"deviceReady"`
@@ -201,6 +207,8 @@ func newApp(command string, run commandRunner, ready bool, message string) *app 
 		toolMessage: message,
 		opCtx:       opCtx,
 		abortOps:    abortOps,
+		runLog:      io.Discard,
+		console:     os.Stdout,
 	}
 }
 
@@ -410,7 +418,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 
 	versionMessage := ""
 	if len(target.side) > 0 || len(target.version) > 0 {
-		result := inspectFirmware(firmware, target.project, target.versionStalled)
+		result := inspectFirmware(firmware, target.project, target.versionStalled, a.console)
 		if len(target.side) > 0 {
 			if result.Status != sideStatusDetected {
 				writeError(w, http.StatusBadRequest, result.Message)
@@ -462,12 +470,15 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	// finishProjectFlash clears busy on the normal path; this idempotent safety net
 	// keeps a panic between here and there from wedging busy at true forever.
 	defer a.clearBusy(gen)
+	marker := a.markInflight(target.name, side, displayName)
+	defer marker.release()
 
 	stream := newEventWriter(w)
 	startMessage := fmt.Sprintf("%s 側：準備燒錄 %s", side, displayName)
 	if target.name != "" {
 		startMessage = target.name + " · " + startMessage
 	}
+	fmt.Fprintln(a.runLog, "燒錄開始："+logSafe(startMessage))
 	_ = stream.event("info", startMessage, false, false, nil)
 	if len(target.side) > 0 {
 		_ = stream.event("info", fmt.Sprintf("韌體內容判定為 %s 側", side), false, false, nil)
@@ -486,7 +497,10 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	success := err == nil
 	state := a.finishProjectFlash(gen, target.id, side, success)
 	if success {
-		_ = stream.event("success", fmt.Sprintf("%s 側燒錄成功", side), true, true, &state)
+		message := fmt.Sprintf("%s 側燒錄成功", side)
+		fmt.Fprintln(a.runLog, "燒錄結果："+logSafe(message))
+		marker.release()
+		_ = stream.event("success", message, true, true, &state)
 		return
 	}
 
@@ -507,7 +521,24 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 			message = "燒錄已被強制中止" + erasedNotice
 		}
 	}
+	fmt.Fprintln(a.runLog, "燒錄結果："+logSafe(message))
+	marker.release()
 	_ = stream.event("error", message, true, false, &state)
+}
+
+// markInflight never blocks a flash: without a marker the only loss is the
+// reminder after a hard stop.
+func (a *app) markInflight(projectName, side, firmware string) *inflightMarker {
+	if a.inflightDir == "" {
+		return nil
+	}
+	record := inflightRecord{Project: projectName, Side: side, Firmware: firmware, Started: time.Now()}
+	marker, err := writeInflightMarker(a.inflightDir, record, os.Getpid())
+	if err != nil {
+		fmt.Fprintf(a.console, "無法寫入未確認燒錄標記，本次燒錄照常進行：%v\n", err)
+		return nil
+	}
+	return marker
 }
 
 // handleInspect never touches busy or the stopping flag: it only reads the
@@ -541,7 +572,7 @@ func (a *app) handleInspect(w http.ResponseWriter, r *http.Request) {
 	}
 	defer firmware.Close()
 
-	writeJSON(w, http.StatusOK, inspectFirmware(firmware, target.project, target.versionStalled))
+	writeJSON(w, http.StatusOK, inspectFirmware(firmware, target.project, target.versionStalled, a.console))
 }
 
 // handleTool accepts an uploaded nrfutil executable, stores it, points the app
@@ -977,112 +1008,84 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		return serials[0], nil
 	}
 
-	// The erase runs once and the program step follows on the same probe. Once
-	// an erase attempt ends other than by failing to open the probe or being
-	// refused for readback protection, every failure is reported as erasedError
-	// so the operator is told the target no longer holds complete firmware.
+	// Once an eraseAll attempt ends other than by failing to open the probe or
+	// being refused for readback protection, every failure is reported as
+	// erasedError so the operator is told the target no longer holds complete
+	// firmware.
 	//
-	// The target is reset before the erase: when the previous write had been
-	// aborted, erase --all on its own timed out waiting for RRAMC.READY in 8 of
-	// 52 runs and left the target unreachable until a manual recover (measured
-	// 2026-12-01 on macOS with an nRF54L target).
-	var openFailedSince time.Time
-	var shownSerial, serial string
-	var resetSerial string
-	touched, erased := false, false
-	fail := func(err error) error {
-		if touched {
-			return &erasedError{err: err}
-		}
-		return err
+	// eraseAll erases through CTRL-AP with no reset first: after an aborted
+	// write, a standalone erase --all timed out waiting for RRAMC.READY in 9 of
+	// 38 runs, while this mode succeeded in 20 of 20 (measured 2026-12-01 on
+	// macOS with an nRF54L target). That it also lifts readback protection is a
+	// product decision.
+	options := "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM"
+	if eraseAll {
+		options = "chip_erase_mode=ERASE_CTRL_AP,verify=VERIFY_READ,reset=RESET_SYSTEM"
 	}
+	var openFailedSince time.Time
+	var shownSerial string
+	announced := false
 	for {
-		if !erased {
-			found, err := waitForOneJLink()
-			if err != nil {
-				return err
-			}
-			serial = found
+		serial, err := waitForOneJLink()
+		if err != nil {
+			return err
 		}
 		if serial != shownSerial {
 			_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
 			shownSerial = serial
 		}
-		step := "program"
+		if eraseAll && !announced {
+			_, _ = io.WriteString(output, "整片抹除…\n")
+			announced = true
+		}
 		args := []string{
 			"device", "program",
 			"--serial-number", serial,
 			"--firmware", firmwarePath,
-			"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM",
+			"--options", options,
 		}
 		retrying := !openFailedSince.IsZero()
-		if eraseAll && !erased {
-			if resetSerial != serial {
-				step = "reset"
-				args = []string{"device", "reset", "--serial-number", serial}
-			} else {
-				step = "erase"
-				args = []string{"device", "erase", "--all", "--serial-number", serial}
-				if !retrying {
-					_, _ = io.WriteString(output, "整片抹除…\n")
-				}
-			}
-		}
-		held := retrying || step == "reset"
 		var tail tailBuffer
 		stepOutput := io.MultiWriter(&tail, output)
-		if held {
+		if retrying {
 			stepOutput = &tail
 		}
-		err := a.run(ctx, command, args, stepOutput)
-		if step == "reset" && err == nil {
-			resetSerial = serial
-			openFailedSince = time.Time{}
-			continue
-		}
+		err = a.run(ctx, command, args, stepOutput)
 		showHeld := func() {
-			if held {
+			if retrying {
 				_, _ = output.Write(tail.buf)
 			}
 		}
-		if step == "erase" && (err == nil || ctx.Err() != nil || !probeOpenFailed(tail.buf) && !readbackProtected(tail.buf)) {
-			touched = true
-		}
 		if err == nil {
 			showHeld()
-			if step == "erase" {
-				erased = true
-				openFailedSince = time.Time{}
-				continue
-			}
 			return nil
 		}
 		if ctx.Err() != nil || !probeOpenFailed(tail.buf) {
 			showHeld()
-			err = fmt.Errorf("nrfutil %s: %w", step, err)
+			err = fmt.Errorf("nrfutil program: %w", err)
 			if ctx.Err() == nil && readbackProtected(tail.buf) {
-				return fail(&readbackProtectedError{err: err})
+				return &readbackProtectedError{err: err}
 			}
-			if ctx.Err() == nil && step == "reset" {
-				return &resetFailedError{err: err}
+			if eraseAll {
+				return &erasedError{err: err}
 			}
-			if !eraseAll && ctx.Err() == nil && strings.Contains(strings.ToLower(string(tail.buf)), "is in a protected") {
+			if ctx.Err() == nil && strings.Contains(strings.ToLower(string(tail.buf)), "is in a protected") {
 				return &protectedRegionError{err: err}
 			}
-			return fail(err)
+			return err
 		}
 		if !retrying {
 			openFailedSince = time.Now()
 			_, _ = io.WriteString(output, "J-Link 尚未就緒，等待後重試…\n")
 		} else if time.Since(openFailedSince) >= jlinkOpenRetryWait {
 			showHeld()
-			return fail(&probeOpenError{err: err})
+			return &probeOpenError{err: err}
 		}
 		timer := time.NewTimer(jlinkSettlePoll)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return fail(fmt.Errorf("nrfutil %s: %w", step, ctx.Err()))
+			return fmt.Errorf("nrfutil program: %w", ctx.Err())
 		case <-timer.C:
 		}
 	}
@@ -1114,19 +1117,13 @@ func (e *erasedError) Error() string { return e.err.Error() + erasedNotice }
 
 func (e *erasedError) Unwrap() error { return e.err }
 
-const resetFailedNotice = "；目標重置失敗，尚未抹除；接線與供電正常仍失敗時，可能需要由工程人員執行 nrfutil device recover"
-
-type resetFailedError struct{ err error }
-
-func (e *resetFailedError) Error() string { return e.err.Error() + resetFailedNotice }
-
-func (e *resetFailedError) Unwrap() error { return e.err }
-
 // A retry runs the same program step an operator would rerun by hand, so it
 // stays safe even if nrfutil prints one of these after a write has started.
-// This also decides that an erase ending with these phrases never touched the
-// target: on hardware (2026-12-01) a probe lost mid-write made nrfutil report a
-// DebugPort register write failure and a J-Link DLL error, not these phrases.
+// Treating an eraseAll attempt that ends with these phrases as not having
+// begun the erase is a deliberate trade-off. On hardware (2026-12-01) a probe
+// that lost power mid-write, or 1.2 to 2.5 s into a CTRL-AP erase, made
+// nrfutil report a DebugPort register write failure and a J-Link DLL error,
+// not these phrases. The first few hundred milliseconds were not measured.
 func probeOpenFailed(output []byte) bool {
 	text := strings.ToLower(string(output))
 	for _, phrase := range probeOpenFailures {
@@ -1183,9 +1180,9 @@ func (a *app) beginFlash() (uint64, bool) {
 	return a.busyGen, true
 }
 
-// stopAccepting refuses every operation that has not started yet. main calls it
-// when shutdown begins, so a request still uploading at that moment cannot
-// start nrfutil after main has already decided nothing is running.
+// stopAccepting refuses every operation that has not started yet. runStop calls
+// it when shutdown begins, so a request still uploading at that moment cannot
+// start nrfutil after runStop has already decided nothing is running.
 func (a *app) stopAccepting() {
 	a.mu.Lock()
 	a.stopping = true
@@ -1273,6 +1270,9 @@ func (a *app) snapshotLocked() snapshot {
 	}
 	if len(a.projectWarnings) > 0 {
 		state.ProjectWarnings = append([]string(nil), a.projectWarnings...)
+	}
+	if len(a.notices) > 0 {
+		state.Notices = append([]string(nil), a.notices...)
 	}
 	return state
 }
@@ -1534,7 +1534,9 @@ var (
 func testedJLinkVersion(command string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, command, "device", "--version", "--json").CombinedOutput()
+	cmd := exec.CommandContext(ctx, command, "device", "--version", "--json")
+	hideConsole(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return ""
 	}
@@ -1655,6 +1657,7 @@ func versionFromJLinkExe(exe string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe)
+	hideConsole(cmd)
 	cmd.Stdin = strings.NewReader("exit\n")
 	out, _ := cmd.CombinedOutput()
 	if m := jLinkCommanderRe.FindSubmatch(out); m != nil {
@@ -1669,12 +1672,16 @@ func installedJLinkVersion(nrfutilCmd, jlinkExe string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if nrfutilCmd != "" {
-		if out, err := exec.CommandContext(ctx, nrfutilCmd, "device", "--version", "--json").CombinedOutput(); err == nil {
+		jsonCmd := exec.CommandContext(ctx, nrfutilCmd, "device", "--version", "--json")
+		hideConsole(jsonCmd)
+		if out, err := jsonCmd.CombinedOutput(); err == nil {
 			if m := jLinkInstalledRe.FindSubmatch(out); m != nil {
 				return normalizeJLinkVersion(string(m[1]))
 			}
 		}
-		if out, err := exec.CommandContext(ctx, nrfutilCmd, "device", "--version").CombinedOutput(); err == nil {
+		textCmd := exec.CommandContext(ctx, nrfutilCmd, "device", "--version")
+		hideConsole(textCmd)
+		if out, err := textCmd.CombinedOutput(); err == nil {
 			if m := jLinkDetectedRe.FindSubmatch(out); m != nil {
 				return normalizeJLinkVersion(string(m[1]))
 			}
@@ -1760,7 +1767,9 @@ func preflight(command string) toolStatus {
 }
 
 func firstOutputLine(ctx context.Context, name string, args ...string) (string, error) {
-	output, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, name, args...)
+	hideConsole(cmd)
+	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", err
 	}
@@ -1876,27 +1885,30 @@ func main() {
 	dev := flag.Bool("dev", false, "developer mode (not for production): allows NRFUTIL_PATH and uploading nrfutil from the page")
 	flag.Parse()
 
+	logs := startRunLog(os.Stdout, os.Stderr, time.Now(), os.Getpid())
+	stdout, stderr := logs.stdout, logs.stderr
+
 	if *showVersion {
-		fmt.Printf("nRF Factory %s (%s, built %s)\n", version, commit, date)
+		fmt.Fprintf(stdout, "nRF Factory %s (%s, built %s)\n", version, commit, date)
 		return
 	}
 
 	if *check {
 		if *dev {
-			fmt.Println("[INFO] " + devModeNotice)
+			fmt.Fprintln(stdout, "[INFO] "+devModeNotice)
 		}
 		command, ignoredEnv := resolveNRFUtil(*dev)
 		if ignoredEnv {
-			fmt.Println("[INFO] " + ignoredNRFUtilPath)
+			fmt.Fprintln(stdout, "[INFO] "+ignoredNRFUtilPath)
 		}
-		if !runCheck(command, preflight, suggestedJLinkVersion, execCommand, os.Stdout) {
+		if !runCheck(command, preflight, suggestedJLinkVersion, execCommand, stdout) {
 			os.Exit(1)
 		}
 		return
 	}
 
 	if *dev {
-		fmt.Println(devModeNotice)
+		fmt.Fprintln(stdout, devModeNotice)
 	}
 
 	listenAddr := strings.TrimSpace(*addr)
@@ -1904,20 +1916,20 @@ func main() {
 		listenAddr = "127.0.0.1:0"
 	}
 	if err := validateListenAddr(listenAddr); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(stderr, err)
 		os.Exit(2)
 	}
 
 	if n := removeStaleFirmware(os.TempDir(), staleFirmwareAge, time.Now()); n > 0 {
-		fmt.Printf("已清除 %d 個先前殘留的暫存韌體檔\n", n)
+		fmt.Fprintf(stdout, "已清除 %d 個先前殘留的暫存韌體檔\n", n)
 	}
 	if n := removeLegacyToolCopies(os.TempDir()); n > 0 {
-		fmt.Printf("已清除 %d 個舊版殘留的 nrfutil 副本\n", n)
+		fmt.Fprintf(stdout, "已清除 %d 個舊版殘留的 nrfutil 副本\n", n)
 	}
 
 	if !*noBrowser {
 		if dir, err := appProfileDir(); err == nil && profileInUse(dir) {
-			fmt.Fprintln(os.Stderr, profileInUseMessage)
+			fmt.Fprintln(stderr, profileInUseMessage)
 			os.Exit(1)
 		}
 	}
@@ -1925,21 +1937,21 @@ func main() {
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		if msg, ok := listenErrorMessage(listenAddr, err); ok {
-			fmt.Fprintln(os.Stderr, msg)
+			fmt.Fprintln(stderr, msg)
 			os.Exit(1)
 		}
 		log.Fatal(err)
 	}
 	if err := checkBoundAddr(listener.Addr()); err != nil {
 		listener.Close()
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(stderr, err)
 		os.Exit(2)
 	}
 	authority := listener.Addr().String()
 
 	command, ignoredEnv := resolveNRFUtil(*dev)
 	if ignoredEnv {
-		fmt.Println(ignoredNRFUtilPath)
+		fmt.Fprintln(stdout, ignoredNRFUtilPath)
 	}
 	status := preflight(command)
 	application := newApp(command, execCommand, status.ready, status.message)
@@ -1948,18 +1960,28 @@ func main() {
 	if ignoredEnv {
 		application.toolWarnings = []string{ignoredNRFUtilPath}
 	}
+	application.attachRunLog(logs)
 	projects, projectWarnings := loadProjects(resolveProjectsDir(*projectsFlag))
 	application.setProjects(projects, projectWarnings)
 	for _, p := range projects {
-		fmt.Printf("專案：%s（%s）\n", p.name, p.id)
+		fmt.Fprintf(stdout, "專案：%s（%s）\n", p.name, p.id)
 	}
 	for _, warning := range projectWarnings {
-		fmt.Println(warning)
+		fmt.Fprintln(stdout, warning)
+	}
+	if dir, err := stateDir(); err == nil {
+		application.inflightDir = filepath.Join(dir, inflightDirName)
+		application.notices = scanInflight(application.inflightDir)
+		for _, notice := range application.notices {
+			fmt.Fprintln(stdout, notice)
+		}
+	} else {
+		fmt.Fprintf(stderr, "無法取得狀態目錄，本次執行不寫未確認燒錄標記：%v\n", err)
 	}
 
 	url := "http://" + authority
-	fmt.Printf("nRF Factory %s\n", version)
-	fmt.Println("nRF Factory:", url)
+	fmt.Fprintf(stdout, "nRF Factory %s\n", version)
+	fmt.Fprintln(stdout, "nRF Factory:", url)
 
 	server := &http.Server{
 		Handler:           serverHandler(application, authority),
@@ -1977,16 +1999,16 @@ func main() {
 	var session *browserSession
 	switch {
 	case *noBrowser:
-		fmt.Println("未開啟瀏覽器；用上面的網址自行開啟，按 Ctrl+C 停止")
+		fmt.Fprintln(stdout, "未開啟瀏覽器；用上面的網址自行開啟，按 Ctrl+C 停止")
 	default:
 		if s, ok := startAppWindow(url); ok {
 			session = s
-			fmt.Println("關閉 app 視窗或按 Ctrl+C 即停止 nRF Factory")
+			fmt.Fprintln(stdout, "關閉 app 視窗或按 Ctrl+C 即停止 nRF Factory")
 		} else {
 			if err := openBrowser(url); err != nil {
 				log.Printf("open browser: %v", err)
 			}
-			fmt.Println("找不到 Chrome/Edge app 視窗模式，已開一般分頁；按 Ctrl+C 停止")
+			fmt.Fprintln(stdout, "找不到 Chrome/Edge app 視窗模式，已開一般分頁；按 Ctrl+C 停止")
 		}
 	}
 
@@ -1997,30 +2019,44 @@ func main() {
 		browserClosed = session.done
 	}
 
+	if code := runStop(application, session, server, sigCh, browserClosed, serveErr, shutdownWaitLimit, stdout); code != 0 {
+		os.Exit(code)
+	}
+}
+
+type stopSession interface {
+	kill()
+}
+
+type stopServer interface {
+	Shutdown(ctx context.Context) error
+}
+
+func runStop(a *app, session stopSession, server stopServer, sig <-chan os.Signal, browserClosed <-chan struct{}, serveErr <-chan error, waitLimit time.Duration, out io.Writer) int {
 	select {
 	case <-browserClosed:
-		fmt.Println("app 視窗已關閉，停止服務")
-	case s := <-sigCh:
-		fmt.Printf("收到 %s，停止服務\n", s)
+		fmt.Fprintln(out, "app 視窗已關閉，停止服務")
+	case s := <-sig:
+		fmt.Fprintf(out, "收到 %s，停止服務\n", s)
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Print(err)
 		}
 	}
 
-	application.stopAccepting()
+	a.stopAccepting()
 	forced := false
-	if application.isBusy() {
-		fmt.Println("作業仍在進行，等待完成後才停止（再按一次 Ctrl+C 可強制停止）")
-		if reason := waitUntilIdle(application, sigCh, shutdownWaitLimit, os.Stdout); reason != "" {
+	if a.isBusy() {
+		fmt.Fprintln(out, "作業仍在進行，等待完成後才停止（再按一次 Ctrl+C 可強制停止）")
+		if reason := waitUntilIdle(a, sig, waitLimit, out); reason != "" {
 			forced = true
-			fmt.Println(reason + "，強制停止：中止 nrfutil；若正在燒錄，目標可能只寫入一部分，請重新燒錄")
-			application.abortOperations()
+			fmt.Fprintln(out, reason+"，強制停止：中止 nrfutil；若正在燒錄，目標可能只寫入一部分，請重新燒錄")
+			a.abortOperations()
 			// Wait for the aborted handler to reap nrfutil and release busy (a
 			// nil signal channel means only the grace period ends the wait).
 			// server.Shutdown below then lets that handler send its final
 			// event and run its cleanup, which deletes the temporary firmware.
-			if waitUntilIdle(application, nil, abortGrace, io.Discard) != "" {
+			if waitUntilIdle(a, nil, abortGrace, io.Discard) != "" {
 				log.Print("nrfutil 未在期限內結束")
 			}
 		}
@@ -2032,11 +2068,12 @@ func main() {
 		log.Printf("shutdown: %v", err)
 	}
 	cancel()
-	application.removeToolDir()
+	a.removeToolDir()
 	if forced {
 		// A forced stop is not a clean exit; scripts must be able to tell.
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 // waitUntilIdle blocks until no operation is running and returns "". It gives
