@@ -1068,11 +1068,10 @@ func (e *erasedError) Unwrap() error { return e.err }
 // A retry runs the same program step an operator would rerun by hand, so it
 // stays safe even if nrfutil prints one of these after a write has started.
 // Treating an eraseAll attempt that ends with these phrases as not having
-// begun the erase is a deliberate trade-off. It rests on one measurement: on
-// hardware (2026-12-01) a probe lost mid-write made nrfutil report a
-// DebugPort register write failure and a J-Link DLL error, not these phrases.
-// What nrfutil prints when the probe is lost during a CTRL-AP erase has not
-// been measured.
+// begun the erase is a deliberate trade-off. On hardware (2026-12-01) a probe
+// that lost power mid-write, or 1.2 to 2.5 s into a CTRL-AP erase, made
+// nrfutil report a DebugPort register write failure and a J-Link DLL error,
+// not these phrases. The first few hundred milliseconds were not measured.
 func probeOpenFailed(output []byte) bool {
 	text := strings.ToLower(string(output))
 	for _, phrase := range probeOpenFailures {
