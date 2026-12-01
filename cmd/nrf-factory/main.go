@@ -70,9 +70,13 @@ var webFiles embed.FS
 type commandRunner func(context.Context, string, []string, io.Writer) error
 
 type app struct {
-	mu          sync.Mutex
-	leftCount   int
-	rightCount  int
+	mu sync.Mutex
+	// projects always holds at least one entry; the implicit default project
+	// (empty id and name) stands in when no project profile is loaded.
+	projects        []projectCounts
+	projectWarnings []string
+	// busy is the single, app-wide mutual exclusion flag: there is one J-Link,
+	// so it is shared by every project.
 	busy        bool
 	command     string
 	run         commandRunner
@@ -102,15 +106,32 @@ type toolStatus struct {
 	jLinkDetail   string
 }
 
+// projectCounts is one project with its own L / R success counters.
+type projectCounts struct {
+	project
+	leftCount  int
+	rightCount int
+}
+
+type projectState struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	LeftCount  int    `json:"leftCount"`
+	RightCount int    `json:"rightCount"`
+}
+
 type snapshot struct {
-	LeftCount   int    `json:"leftCount"`
-	RightCount  int    `json:"rightCount"`
-	Busy        bool   `json:"busy"`
-	ToolReady   bool   `json:"toolReady"`
-	DeviceReady bool   `json:"deviceReady"`
-	ToolMessage string `json:"toolMessage"`
-	Command     string `json:"command"`
-	Version     string `json:"version"`
+	// LeftCount and RightCount are the totals across every project.
+	LeftCount       int            `json:"leftCount"`
+	RightCount      int            `json:"rightCount"`
+	Projects        []projectState `json:"projects"`
+	ProjectWarnings []string       `json:"projectWarnings,omitempty"`
+	Busy            bool           `json:"busy"`
+	ToolReady       bool           `json:"toolReady"`
+	DeviceReady     bool           `json:"deviceReady"`
+	ToolMessage     string         `json:"toolMessage"`
+	Command         string         `json:"command"`
+	Version         string         `json:"version"`
 }
 
 type apiEvent struct {
@@ -124,6 +145,7 @@ type apiEvent struct {
 func newApp(command string, run commandRunner, ready bool, message string) *app {
 	opCtx, abortOps := context.WithCancel(context.Background())
 	return &app{
+		projects:    []projectCounts{{}},
 		command:     command,
 		run:         run,
 		probe:       preflight,
@@ -132,6 +154,46 @@ func newApp(command string, run commandRunner, ready bool, message string) *app 
 		opCtx:       opCtx,
 		abortOps:    abortOps,
 	}
+}
+
+// setProjects installs the loaded projects with their counters at zero. An
+// empty list keeps the implicit default project as it is.
+func (a *app) setProjects(projects []project, warnings []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.projectWarnings = append([]string(nil), warnings...)
+	if len(projects) == 0 {
+		return
+	}
+	a.projects = make([]projectCounts, len(projects))
+	for i, p := range projects {
+		a.projects[i] = projectCounts{project: p}
+	}
+}
+
+// findProjectLocked returns the index of the project with the given id, or of
+// the first project when id is empty. The caller holds a.mu.
+func (a *app) findProjectLocked(id string) (int, bool) {
+	if id == "" {
+		return 0, true
+	}
+	for i := range a.projects {
+		if a.projects[i].id == id {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// lookupProject resolves a requested project id; see findProjectLocked.
+func (a *app) lookupProject(id string) (project, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	i, ok := a.findProjectLocked(id)
+	if !ok {
+		return project{}, false
+	}
+	return a.projects[i].project, true
 }
 
 // opContext bounds one nrfutil operation. It is detached from the HTTP request
@@ -199,14 +261,41 @@ func (a *app) handleReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A form that fails to parse must not fall back to resetting every project.
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	err := r.ParseMultipartForm(4096)
+	if errors.Is(err, http.ErrNotMultipart) {
+		err = r.ParseForm()
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "請求格式錯誤")
+		return
+	}
+
+	// An absent or empty project resets every project.
+	projectID := r.FormValue("project")
+
 	a.mu.Lock()
 	if a.busy {
 		a.mu.Unlock()
 		writeError(w, http.StatusConflict, "燒錄進行中，無法清除計數")
 		return
 	}
-	a.leftCount = 0
-	a.rightCount = 0
+	if projectID == "" {
+		for i := range a.projects {
+			a.projects[i].leftCount = 0
+			a.projects[i].rightCount = 0
+		}
+	} else {
+		i, ok := a.findProjectLocked(projectID)
+		if !ok {
+			a.mu.Unlock()
+			writeError(w, http.StatusBadRequest, "未知的專案")
+			return
+		}
+		a.projects[i].leftCount = 0
+		a.projects[i].rightCount = 0
+	}
 	a.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, a.currentSnapshot())
@@ -235,6 +324,13 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	side := strings.ToUpper(strings.TrimSpace(r.FormValue("side")))
 	if side != "L" && side != "R" {
 		writeError(w, http.StatusBadRequest, "請選擇 L 或 R")
+		return
+	}
+
+	// An absent or empty project means the first project in the list.
+	target, ok := a.lookupProject(r.FormValue("project"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "未知的專案")
 		return
 	}
 
@@ -274,12 +370,16 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "已有燒錄工作進行中")
 		return
 	}
-	// finishFlash clears busy on the normal path; this idempotent safety net
+	// finishProjectFlash clears busy on the normal path; this idempotent safety net
 	// keeps a panic between here and there from wedging busy at true forever.
 	defer a.clearBusy()
 
 	stream := newEventWriter(w)
-	_ = stream.event("info", fmt.Sprintf("%s 側：準備燒錄 %s", side, displayName), false, false, nil)
+	startMessage := fmt.Sprintf("%s 側：準備燒錄 %s", side, displayName)
+	if target.name != "" {
+		startMessage = target.name + " · " + startMessage
+	}
+	_ = stream.event("info", startMessage, false, false, nil)
 
 	// Hardware writes must finish once started. a.busy prevents re-entry,
 	// while the timeout still places an upper bound on the operation.
@@ -289,7 +389,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	_ = stream.flushPending()
 
 	success := err == nil
-	state := a.finishFlash(side, success)
+	state := a.finishProjectFlash(target.id, side, success)
 	if success {
 		_ = stream.event("success", fmt.Sprintf("%s 側燒錄成功", side), true, true, &state)
 		return
@@ -627,13 +727,17 @@ func (a *app) stopAccepting() {
 	a.mu.Unlock()
 }
 
-func (a *app) finishFlash(side string, success bool) snapshot {
+// finishProjectFlash credits a success to the given project's side (an empty
+// id means the first project) and releases busy.
+func (a *app) finishProjectFlash(projectID, side string, success bool) snapshot {
 	a.mu.Lock()
 	if success {
-		if side == "L" {
-			a.leftCount++
-		} else {
-			a.rightCount++
+		if i, ok := a.findProjectLocked(projectID); ok {
+			if side == "L" {
+				a.projects[i].leftCount++
+			} else {
+				a.projects[i].rightCount++
+			}
 		}
 	}
 	a.busy = false
@@ -662,9 +766,8 @@ func (a *app) currentCommand() string {
 func (a *app) currentSnapshot() snapshot {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return snapshot{
-		LeftCount:   a.leftCount,
-		RightCount:  a.rightCount,
+	state := snapshot{
+		Projects:    make([]projectState, len(a.projects)),
 		Busy:        a.busy,
 		ToolReady:   a.toolReady,
 		DeviceReady: a.deviceReady,
@@ -672,6 +775,15 @@ func (a *app) currentSnapshot() snapshot {
 		Command:     a.command,
 		Version:     version,
 	}
+	for i, p := range a.projects {
+		state.Projects[i] = projectState{ID: p.id, Name: p.name, LeftCount: p.leftCount, RightCount: p.rightCount}
+		state.LeftCount += p.leftCount
+		state.RightCount += p.rightCount
+	}
+	if len(a.projectWarnings) > 0 {
+		state.ProjectWarnings = append([]string(nil), a.projectWarnings...)
+	}
+	return state
 }
 
 type nrfDevice struct {
@@ -1260,6 +1372,7 @@ func main() {
 	// :0 = OS picks a free port. Set e.g. 127.0.0.1:17832 for a fixed factory port.
 	addr := flag.String("addr", "127.0.0.1:0", "loopback listen address (host:port)")
 	check := flag.Bool("check", false, "check the tool environment and the J-Link, print the result, and exit")
+	projectsFlag := flag.String("projects", "", "directory holding one folder per project, each with a project.json")
 	flag.Parse()
 
 	if *showVersion {
@@ -1282,6 +1395,14 @@ func main() {
 	status := preflight(command)
 	application := newApp(command, execCommand, status.ready, status.message)
 	application.deviceReady = status.deviceReady
+	projects, projectWarnings := loadProjects(resolveProjectsDir(*projectsFlag))
+	application.setProjects(projects, projectWarnings)
+	for _, p := range projects {
+		fmt.Printf("專案：%s（%s）\n", p.name, p.id)
+	}
+	for _, warning := range projectWarnings {
+		fmt.Println(warning)
+	}
 
 	listenAddr := strings.TrimSpace(*addr)
 	if listenAddr == "" {
