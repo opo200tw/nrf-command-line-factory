@@ -183,6 +183,25 @@ xattr -d com.apple.quarantine nrf-factory-darwin-arm64
 
 或在 Finder 中右鍵點擊執行檔後選「開啟」。
 
+#### Windows 下載後解除封鎖
+
+執行檔未簽章。從網路下載的 zip 帶有網路來源標記（Mark-of-the-Web），Windows 可能在啟動時攔下這類執行檔。請在解壓之前先對 zip 解除封鎖，再解壓。兩種做法擇一：
+
+- 檔案總管：對下載的 zip 按右鍵選「內容」，勾選「解除封鎖」後按「套用」。
+- PowerShell：用 `Unblock-File` 指定該 zip。
+
+```powershell
+Unblock-File .\nrf-factory-<version>-windows-amd64.zip
+```
+
+要在解壓之前做，是因為用檔案總管內建的解壓時，zip 的標記會傳給 zip 內的每個檔案，包含內附的 nrfutil.exe；先對 zip 解除封鎖，就沒有標記可以傳下去。
+
+如果已經先解壓了：把解壓出來的資料夾刪掉，對 zip 解除封鎖後重新解壓。這比逐一處理解壓出來的檔案可靠。
+
+仍然被 Windows 攔下時：若出現 SmartScreen 的提示，選「其他資訊」再選「仍要執行」。這個提示在產線的一般操作員帳號上是否會出現、長什麼樣子，目前還沒有用真正從網路下載的檔案驗證過，以現場實際看到的為準。
+
+經內部共享資料夾複製的檔案實測不帶標記，不需要這個步驟；經隨身碟複製（不是從瀏覽器下載）的檔案通常也不帶，但尚未實測。
+
 ### B.3 狀態燈與畫面操作
 
 啟動後確認右上角狀態點：
@@ -215,6 +234,7 @@ xattr -d com.apple.quarantine nrf-factory-darwin-arm64
 | 開始燒錄按鈕是灰的 | 尚未選 `.hex`，或正在燒錄中 | 先選檔；等目前燒錄結束 |
 | 非 `.hex` 檔被拒 | 目前版本僅收 `.hex` | 換成 `.hex` 檔 |
 | macOS 執行檔打不開 | Gatekeeper quarantine | 見 B.2 節 `xattr` 或右鍵開啟 |
+| Windows 執行檔被攔下或雙擊沒有反應 | 下載的 zip 帶網路來源標記（Mark-of-the-Web） | 見 B.2 節「Windows 下載後解除封鎖」 |
 | 關掉 app 視窗後服務就停了 | 這是預設行為（關窗即停服務） | 想保留服務可改用 `-no-browser`，再自行開啟印出的網址 |
 
 ---

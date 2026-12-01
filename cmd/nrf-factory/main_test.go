@@ -225,7 +225,7 @@ func TestResetCounts(t *testing.T) {
 	if !application.beginFlash() {
 		t.Fatal("could not start flash")
 	}
-	application.finishFlash("L", true)
+	application.finishProjectFlash("", "L", true)
 
 	request := httptest.NewRequest(http.MethodPost, "/api/reset", nil)
 	recorder := httptest.NewRecorder()
