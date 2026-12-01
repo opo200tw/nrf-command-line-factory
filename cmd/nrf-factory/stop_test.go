@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -544,9 +543,10 @@ func (o *stopOutput) String() string {
 }
 
 type stopFakes struct {
-	calls          []string
-	toolDir        string
-	toolDirPresent bool
+	calls               []string
+	toolDir             string
+	toolDirPresent      bool
+	shutdownHadDeadline bool
 }
 
 type fakeStopSession struct{ f *stopFakes }
@@ -560,14 +560,11 @@ func (s fakeStopServer) Shutdown(ctx context.Context) error {
 	if _, err := os.Stat(s.f.toolDir); err == nil {
 		s.f.toolDirPresent = true
 	}
-	if _, ok := ctx.Deadline(); !ok {
-		return errors.New("shutdown context has no deadline")
-	}
+	_, s.f.shutdownHadDeadline = ctx.Deadline()
 	return nil
 }
 
 type stopRun struct {
-	app   *app
 	sig   chan os.Signal
 	out   *stopOutput
 	fakes *stopFakes
@@ -576,7 +573,7 @@ type stopRun struct {
 
 // The signal channel is unbuffered so a completed send proves runStop has
 // received that signal.
-func startRunStop(t *testing.T, application *app, browserClosed <-chan struct{}, waitLimit time.Duration) *stopRun {
+func startRunStop(t *testing.T, application *app, browserClosed <-chan struct{}, serveErr <-chan error, waitLimit time.Duration) *stopRun {
 	t.Helper()
 	isolateTemp(t)
 	toolDir, err := application.ensureToolDir()
@@ -584,14 +581,13 @@ func startRunStop(t *testing.T, application *app, browserClosed <-chan struct{},
 		t.Fatal(err)
 	}
 	r := &stopRun{
-		app:   application,
 		sig:   make(chan os.Signal),
 		out:   &stopOutput{},
 		fakes: &stopFakes{toolDir: toolDir},
 		code:  make(chan int, 1),
 	}
 	go func() {
-		r.code <- runStop(application, fakeStopSession{r.fakes}, fakeStopServer{r.fakes}, r.sig, browserClosed, nil, waitLimit, r.out)
+		r.code <- runStop(application, fakeStopSession{r.fakes}, fakeStopServer{r.fakes}, r.sig, browserClosed, serveErr, waitLimit, r.out)
 	}()
 	return r
 }
@@ -631,6 +627,9 @@ func (r *stopRun) finish(t *testing.T, wantCode int, wantOutput string) {
 	if !r.fakes.toolDirPresent {
 		t.Error("tool directory was already gone when Shutdown ran")
 	}
+	if !r.fakes.shutdownHadDeadline {
+		t.Error("Shutdown got a context without a deadline")
+	}
 	if _, err := os.Stat(r.fakes.toolDir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("tool directory still present after runStop (stat err = %v)", err)
 	}
@@ -652,7 +651,7 @@ func aborted(application *app) bool {
 
 func TestRunStopIdleSignal(t *testing.T) {
 	application := newApp("nrfutil", nil, true, "ready")
-	r := startRunStop(t, application, nil, time.Minute)
+	r := startRunStop(t, application, nil, nil, time.Minute)
 	r.send(t, syscall.SIGTERM)
 	r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
 	if aborted(application) {
@@ -660,10 +659,39 @@ func TestRunStopIdleSignal(t *testing.T) {
 	}
 }
 
+func TestRunStopRefusesNewOperations(t *testing.T) {
+	var runnerCalls atomic.Int32
+	runner := func(context.Context, string, []string, io.Writer) error {
+		runnerCalls.Add(1)
+		return nil
+	}
+	application := newApp("nrfutil", runner, true, "ready")
+	r := startRunStop(t, application, nil, nil, time.Minute)
+	r.send(t, syscall.SIGTERM)
+	r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
+
+	recorder := httptest.NewRecorder()
+	application.handleFlash(recorder, flashRequest(t, "L", "app.hex", ":00000001FF\n"))
+	if recorder.Code != http.StatusConflict {
+		t.Errorf("flash after runStop: status = %d, want %d, body = %s", recorder.Code, http.StatusConflict, recorder.Body.String())
+	}
+	if got := runnerCalls.Load(); got != 0 {
+		t.Errorf("nrfutil ran %d time(s) after runStop", got)
+	}
+}
+
+func TestRunStopServeError(t *testing.T) {
+	application := newApp("nrfutil", nil, true, "ready")
+	serveErr := make(chan error, 1)
+	serveErr <- errors.New("serve failed")
+	r := startRunStop(t, application, nil, serveErr, time.Minute)
+	r.finish(t, 0, "")
+}
+
 func TestRunStopBrowserClosed(t *testing.T) {
 	application := newApp("nrfutil", nil, true, "ready")
 	closed := make(chan struct{})
-	r := startRunStop(t, application, closed, time.Minute)
+	r := startRunStop(t, application, closed, nil, time.Minute)
 	close(closed)
 	r.finish(t, 0, "app 視窗已關閉，停止服務\n")
 }
@@ -671,7 +699,7 @@ func TestRunStopBrowserClosed(t *testing.T) {
 func TestRunStopWaitsForRunningOperation(t *testing.T) {
 	application := newApp("nrfutil", nil, true, "ready")
 	gen, _ := application.beginFlash()
-	r := startRunStop(t, application, nil, time.Minute)
+	r := startRunStop(t, application, nil, nil, time.Minute)
 	r.send(t, os.Interrupt)
 	r.waitForOutput(t, stopWaitingLine)
 	application.clearBusy(gen)
@@ -684,7 +712,7 @@ func TestRunStopWaitsForRunningOperation(t *testing.T) {
 func TestRunStopSecondInterruptForces(t *testing.T) {
 	application := newApp("nrfutil", nil, true, "ready")
 	busyUntilAbort(application)
-	r := startRunStop(t, application, nil, time.Minute)
+	r := startRunStop(t, application, nil, nil, time.Minute)
 	r.send(t, os.Interrupt)
 	r.send(t, os.Interrupt)
 	r.finish(t, 1, "收到 "+os.Interrupt.String()+"，停止服務\n"+stopWaitingLine+"收到 "+os.Interrupt.String()+stopForcedTail)
@@ -694,28 +722,23 @@ func TestRunStopSecondInterruptForces(t *testing.T) {
 }
 
 func TestRunStopTermWhileWaitingDoesNotForce(t *testing.T) {
-	for _, terms := range []int{1, 2} {
-		t.Run(fmt.Sprintf("%d SIGTERM", terms), func(t *testing.T) {
-			application := newApp("nrfutil", nil, true, "ready")
-			gen, _ := application.beginFlash()
-			r := startRunStop(t, application, nil, time.Minute)
-			r.send(t, os.Interrupt)
-			for range terms {
-				r.send(t, syscall.SIGTERM)
-			}
-			application.clearBusy(gen)
-			r.finish(t, 0, "收到 "+os.Interrupt.String()+"，停止服務\n"+stopWaitingLine+stopRequestNotice+"\n")
-			if aborted(application) {
-				t.Error("abortOperations called on SIGTERM")
-			}
-		})
+	application := newApp("nrfutil", nil, true, "ready")
+	gen, _ := application.beginFlash()
+	r := startRunStop(t, application, nil, nil, time.Minute)
+	r.send(t, os.Interrupt)
+	r.send(t, syscall.SIGTERM)
+	r.send(t, syscall.SIGTERM)
+	application.clearBusy(gen)
+	r.finish(t, 0, "收到 "+os.Interrupt.String()+"，停止服務\n"+stopWaitingLine+stopRequestNotice+"\n")
+	if aborted(application) {
+		t.Error("abortOperations called on SIGTERM")
 	}
 }
 
 func TestRunStopTermThenInterruptForces(t *testing.T) {
 	application := newApp("nrfutil", nil, true, "ready")
 	busyUntilAbort(application)
-	r := startRunStop(t, application, nil, time.Minute)
+	r := startRunStop(t, application, nil, nil, time.Minute)
 	r.send(t, syscall.SIGTERM)
 	r.send(t, os.Interrupt)
 	r.finish(t, 1, "收到 "+syscall.SIGTERM.String()+"，停止服務\n"+stopWaitingLine+"收到 "+os.Interrupt.String()+stopForcedTail)
@@ -727,7 +750,7 @@ func TestRunStopTermThenInterruptForces(t *testing.T) {
 func TestRunStopWaitLimitForces(t *testing.T) {
 	application := newApp("nrfutil", nil, true, "ready")
 	busyUntilAbort(application)
-	r := startRunStop(t, application, nil, 150*time.Millisecond)
+	r := startRunStop(t, application, nil, nil, 150*time.Millisecond)
 	r.send(t, syscall.SIGTERM)
 	r.finish(t, 1, "收到 "+syscall.SIGTERM.String()+"，停止服務\n"+stopWaitingLine+"等待逾時"+stopForcedTail)
 	if !aborted(application) {
