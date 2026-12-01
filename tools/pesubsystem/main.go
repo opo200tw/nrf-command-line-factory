@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"nrf-factory/internal/pesubsystem"
 )
 
 var subsystems = map[string]uint16{
@@ -29,7 +31,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "bad argument %q, want <path>=gui|console\n", arg)
 			os.Exit(2)
 		}
-		got, err := subsystem(path)
+		got, err := pesubsystem.Read(path)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "FAIL %s: %v\n", path, err)
 			failed = true
@@ -44,21 +46,5 @@ func main() {
 	}
 	if failed {
 		os.Exit(1)
-	}
-}
-
-func subsystem(path string) (uint16, error) {
-	f, err := pe.Open(path)
-	if err != nil {
-		return 0, err
-	}
-	defer f.Close()
-	switch header := f.OptionalHeader.(type) {
-	case *pe.OptionalHeader64:
-		return header.Subsystem, nil
-	case *pe.OptionalHeader32:
-		return header.Subsystem, nil
-	default:
-		return 0, fmt.Errorf("no optional header")
 	}
 }

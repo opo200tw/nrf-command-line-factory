@@ -121,7 +121,7 @@ make package    # 承上，另外把各平台打包成 zip 並寫出 dist/SHA256
 
 `make package` 會為每個平台產出 `dist/nrf-factory-<version>-<os>-<arch>.zip`（內含 `dist/` 執行檔、`3rd/` 的內附 nrfutil、`CHANGELOG.md`、`docs/INSTALL-AND-RUN.md`、`docs/PROJECT-PROFILES.md`、`examples/project.example.json`；Windows zip 內有 GUI 版與主控台版兩個執行檔），以及對應的 `dist/SHA256SUMS`。`make check-subsystem` 檢查 `dist/` 裡現有兩個 Windows 執行檔的 PE subsystem（GUI 版為 Windows GUI、主控台版為 Windows CUI），本身不建置，要在 `make dist` 或 `make package` 之後執行；CI 的 build-test 與 Release workflow 都會跑這一步。
 
-建置會用 `-ldflags -X` 把版本注入執行檔（`main.version` / `main.commit` / `main.date`），版本字串取自 `git describe --tags --always --dirty`；執行 `<binary> -version` 會印出目前版本。Windows GUI 版另外以 `-H windowsgui` 連結，並以 `-X main.subsystem=gui` 標記變體；主控台版與 macOS 版不帶這兩項。
+建置會用 `-ldflags -X` 把版本注入執行檔（`main.version` / `main.commit` / `main.date`），版本字串取自 `git describe --tags --always --dirty`；執行 `<binary> -version` 會印出目前版本。Windows GUI 版另外以 `-H windowsgui` 連結，主控台版與 macOS 版不帶這一項。程式在 Windows 上啟動時讀自己執行檔 PE 檔頭的 subsystem 判斷是不是 GUI 版，與 `make check-subsystem` 檢查的是同一個欄位，不另外以連結參數標記。
 
 若不透過 Makefile、手動 `go build` 且未帶上述 `-ldflags`，版本會 fallback 顯示為 `dev`，產出的是主控台版：
 
@@ -141,8 +141,8 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 
 Windows 有兩個執行檔：
 
-- GUI 版 `nrf-factory-windows-amd64.exe`：產線雙擊這個。沒有主控台視窗，雙擊後只看到 app 視窗；關閉 app 視窗即正常停止，燒錄中關視窗會等燒完才結束。不提供強制停止，緊急時用工作管理員結束，下次啟動依提示重燒那一片。啟動失敗（命令列參數錯誤、監聽位址不合法、埠被佔用、已經在執行、找不到 Chrome 或 Edge、無法開啟 app 視窗、舊的 app 視窗還開著）時跳出對話框說明原因；監聽位址不合法與參數錯誤的結束碼是 2，其他啟動失敗是 1。其他訊息與燒錄結果看記錄檔。GUI 版找不到 Chrome 或 Edge 時不退回一般分頁，直接以對話框報錯結束，因為沒有 app 視窗就沒有方式停止它。
-- 主控台版 `nrf-factory-windows-amd64-console.exe`：除錯與命令列用途（`-check`、`-version`）請用這個。行為與先前的 Windows 執行檔相同：有主控台視窗，可按 Ctrl+C。GUI 版也接受這些參數並照樣寫到 stdout（用 `>` 導向到檔案時拿得到）與記錄檔，但在命令提示字元裡看不到輸出。
+- GUI 版 `nrf-factory-windows-amd64.exe`：產線雙擊這個。沒有主控台視窗，雙擊後只看到 app 視窗；關閉 app 視窗即正常停止，燒錄中關視窗會等燒完才結束。不提供強制停止，緊急時用工作管理員結束，下次啟動依提示重燒那一片。啟動失敗（命令列參數錯誤、參數的用法衝突、`-set-nrfutil` 或 `-unset-nrfutil` 失敗、監聽位址不合法、埠被佔用、已經在執行、找不到 Chrome 或 Edge、無法開啟 app 視窗、舊的 app 視窗還開著）時跳出對話框說明原因；監聽位址不合法、參數錯誤與用法衝突的結束碼是 2，其他啟動失敗是 1。`-check` 失敗不跳對話框；輸出導向到檔案或管線時、以及在 session 0 裡執行時，都不跳對話框。其他訊息與燒錄結果看記錄檔。GUI 版找不到 Chrome 或 Edge 時不退回一般分頁，直接以對話框報錯結束，因為沒有 app 視窗就沒有方式停止它。已知限制：GUI 版因伺服器錯誤而結束時，或兩次快速啟動讓舊的 app 視窗接手新網址時，未確認燒錄的提示只留在記錄檔。
+- 主控台版 `nrf-factory-windows-amd64-console.exe`：除錯與命令列用途（`-check`、`-version`、`-set-nrfutil`、`-unset-nrfutil`）請用這個。行為與先前的 Windows 執行檔相同：有主控台視窗，可按 Ctrl+C。GUI 版也接受這些參數並照樣寫到 stdout（用 `>` 導向到檔案時拿得到）與記錄檔，但在命令提示字元裡看不到輸出；GUI 版的結束碼在互動式命令列裡通常拿不到，因為命令列不會等 GUI 程式結束，需要結束碼或輸出時請用主控台版。GUI 版加 `-h` 時不跳對話框，也看不到用法說明。
 
 下面提到主控台、Ctrl+C、關閉主控台視窗的內容，在 Windows 上只適用主控台版。
 

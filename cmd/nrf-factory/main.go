@@ -2141,12 +2141,16 @@ func main() {
 
 	logs := startRunLog(os.Stdout, os.Stderr, time.Now(), os.Getpid())
 	stdout, stderr := logs.stdout, logs.stderr
+	if guiBuild() {
+		redirectCrashOutput(logs)
+	}
 
 	given := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	given["unset-nrfutil"] = *unsetNRFUtil
 	if err := earlyExitConflict(given); err != nil {
 		fmt.Fprintln(stderr, err)
+		commandLineDialog(err.Error())
 		os.Exit(2)
 	}
 
@@ -2156,7 +2160,12 @@ func main() {
 	}
 
 	if given["set-nrfutil"] || *unsetNRFUtil {
-		os.Exit(runPinCommand(given["set-nrfutil"], *setNRFUtil, stdout, stderr))
+		var pinErrors bytes.Buffer
+		code := runPinCommand(given["set-nrfutil"], *setNRFUtil, stdout, teeWriter{stderr, &pinErrors})
+		if code != 0 {
+			commandLineDialog(lastOutputLine(pinErrors.String()))
+		}
+		os.Exit(code)
 	}
 
 	if *check {
@@ -2255,26 +2264,19 @@ func main() {
 	signal.Notify(sigCh, shutdownSignals()...)
 	survivePipeClosedOutput()
 
-	session, problem := launchWindow(url, *noBrowser, guiBuild(), stdout)
-	if problem != "" {
-		fatal(stderr, 1, problem, application.notices...)
-		return
+	launch := func() (*browserSession, string) { return launchWindow(url, *noBrowser, guiBuild(), stdout) }
+	stop := func(session *browserSession) int {
+		// A nil channel blocks forever, so without an app window only a signal or a
+		// server failure ends the wait.
+		var browserClosed <-chan struct{}
+		if session != nil {
+			browserClosed = session.done
+		}
+		limits := stopLimits{wait: shutdownWaitLimit, grace: closeGrace, termDeadline: termDeadline}
+		return runStop(application, session, server, sigCh, browserClosed, serveErr, limits, stdout)
 	}
-
-	// A nil channel blocks forever, so without an app window only a signal or a
-	// server failure ends the wait.
-	var browserClosed <-chan struct{}
-	if session != nil {
-		browserClosed = session.done
-	}
-
-	limits := stopLimits{wait: shutdownWaitLimit, grace: closeGrace, termDeadline: termDeadline}
-	code := runStop(application, session, server, sigCh, browserClosed, serveErr, limits, stdout)
-	if code == 0 && closedBeforePageLoad(guiBuild(), session, application) {
-		fatal(stderr, 1, guiStaleWindowNotice, application.notices...)
-		return
-	}
-	if code != 0 {
+	fail := func(code int, message string, notices ...string) { fatal(stderr, code, message, notices...) }
+	if code := serveWindow(application, guiBuild(), launch, stop, fail); code != 0 {
 		os.Exit(code)
 	}
 }

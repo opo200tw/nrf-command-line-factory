@@ -19,7 +19,7 @@ func buildGUIApp(t *testing.T, dir string) string {
 	exe := filepath.Join(dir, "nrf-factory-gui.exe")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "go", "build", "-ldflags", "-H windowsgui -X main.subsystem=gui", "-o", exe, ".").CombinedOutput()
+	out, err := exec.CommandContext(ctx, "go", "build", "-ldflags", "-H windowsgui", "-o", exe, ".").CombinedOutput()
 	if err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
@@ -64,8 +64,9 @@ func waitForLoggedURL(t *testing.T, logs string, exited <-chan struct{}, waitErr
 	}
 }
 
-// The GUI build has no console to send Ctrl+C to, so the test ends it the way
-// Task Manager would; its state and temp directories are private to this test.
+// A binary linked with only -H windowsgui must carry the GUI subsystem and act
+// as the GUI build, which the -no-browser warning in its run log shows. It has
+// no console to send Ctrl+C to, so the test ends it the way Task Manager would.
 func TestGUIBuildServesWithoutAConsole(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs the GUI binary; skipped with -short")
@@ -121,9 +122,12 @@ func TestGUIBuildServesWithoutAConsole(t *testing.T) {
 		t.Errorf("GET /api/state = %d, want 200", response.StatusCode)
 	}
 
-	// A proxy for "no console window": the PE check above decides it, and the
-	// child must not share ours. The visible-window check stays in tier 3.
-	for _, attached := range consoleProcessList() {
+	// The visible-window check stays in tier 3.
+	attachedList := consoleProcessList()
+	if len(attachedList) == 0 {
+		t.Log("no console process list available; console attachment not compared")
+	}
+	for _, attached := range attachedList {
 		if int(attached) == cmd.Process.Pid {
 			t.Errorf("GUI build (pid %d) is attached to the test's console", cmd.Process.Pid)
 		}

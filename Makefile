@@ -8,8 +8,7 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 PKG     := ./cmd/nrf-factory
 DIST    := dist
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
-# The GUI build has no console window; main.subsystem tells the program so.
-LDFLAGS_GUI := $(LDFLAGS) -H windowsgui -X main.subsystem=gui
+LDFLAGS_GUI := $(LDFLAGS) -H windowsgui
 GOBUILD     := CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)"
 GOBUILD_GUI := CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS_GUI)"
 

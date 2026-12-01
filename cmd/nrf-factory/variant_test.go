@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"flag"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,17 +19,156 @@ type fatalCalls struct {
 	exits   []int
 }
 
+const guiSubsystem = "gui"
+
 // stubVariant must wrap every test that reaches fatal: on Windows the default
 // dialog is a real MessageBoxW, which would hang a CI runner.
 func stubVariant(t *testing.T, variant string) *fatalCalls {
 	t.Helper()
 	calls := &fatalCalls{}
-	prevSubsystem, prevDialog, prevExit := subsystem, fatalDialog, exitProcess
-	subsystem = variant
+	prevGUI, prevAllowed, prevDialog, prevExit := guiBuild, dialogAllowed, fatalDialog, exitProcess
+	guiBuild = func() bool { return variant == guiSubsystem }
+	dialogAllowed = func() bool { return true }
 	fatalDialog = func(message string) { calls.dialogs = append(calls.dialogs, message) }
 	exitProcess = func(code int) { calls.exits = append(calls.exits, code) }
-	t.Cleanup(func() { subsystem, fatalDialog, exitProcess = prevSubsystem, prevDialog, prevExit })
+	t.Cleanup(func() { guiBuild, dialogAllowed, fatalDialog, exitProcess = prevGUI, prevAllowed, prevDialog, prevExit })
 	return calls
+}
+
+func TestDetectGUIBuildIsFalseForTheTestBinary(t *testing.T) {
+	if detectGUIBuild() {
+		t.Error("the test binary is a console program, but detectGUIBuild reports a GUI build")
+	}
+}
+
+func TestShouldShowDialog(t *testing.T) {
+	for _, tc := range []struct {
+		stderrValid, session0, want bool
+	}{
+		{false, false, true},
+		{true, false, false},
+		{false, true, false},
+		{true, true, false},
+	} {
+		if got := shouldShowDialog(tc.stderrValid, tc.session0); got != tc.want {
+			t.Errorf("shouldShowDialog(stderrValid=%v, session0=%v) = %v, want %v", tc.stderrValid, tc.session0, got, tc.want)
+		}
+	}
+}
+
+func TestDialogSuppressedWhenNotAllowed(t *testing.T) {
+	calls := stubVariant(t, guiSubsystem)
+	dialogAllowed = func() bool { return false }
+	var stderr bytes.Buffer
+	fatal(&stderr, 1, "boom")
+	commandLineDialog("bad flag")
+	if len(calls.dialogs) != 0 {
+		t.Errorf("dialogs %q shown although not allowed", calls.dialogs)
+	}
+	if stderr.String() != "boom\n" || len(calls.exits) != 1 || calls.exits[0] != 1 {
+		t.Errorf("stderr %q exits %v, want the message and exit 1", stderr.String(), calls.exits)
+	}
+}
+
+func TestDialogNoticesAreCapped(t *testing.T) {
+	var notices []string
+	for i := 1; i <= 7; i++ {
+		notices = append(notices, "notice "+string(rune('0'+i)))
+	}
+	if got := dialogNotices(notices[:5]); strings.Join(got, "|") != strings.Join(notices[:5], "|") {
+		t.Errorf("five notices: got %q", got)
+	}
+	got := dialogNotices(notices)
+	want := append(append([]string(nil), notices[:5]...), "另有 2 則，詳見記錄檔")
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("seven notices: got %q, want %q", got, want)
+	}
+	calls := stubVariant(t, guiSubsystem)
+	fatal(io.Discard, 1, "msg", notices...)
+	if len(calls.dialogs) != 1 || calls.dialogs[0] != "msg\n"+strings.Join(want, "\n") {
+		t.Errorf("dialog %q", calls.dialogs)
+	}
+}
+
+func TestLastOutputLine(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                        "",
+		"未設定 nrfutil：x\n":         "未設定 nrfutil：x",
+		"warn\n未設定 nrfutil：y\r\n": "未設定 nrfutil：y",
+	} {
+		if got := lastOutputLine(in); got != want {
+			t.Errorf("lastOutputLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestCommandLineDialogOnlyInTheGUIBuild(t *testing.T) {
+	for _, variant := range []string{guiSubsystem, "console"} {
+		calls := stubVariant(t, variant)
+		commandLineDialog("用法錯誤：-check、-set-nrfutil 不能同時使用")
+		want := ""
+		if variant == guiSubsystem {
+			want = "用法錯誤：-check、-set-nrfutil 不能同時使用\n" + guiUseConsoleBuild
+		}
+		if got := strings.Join(calls.dialogs, "|"); got != want {
+			t.Errorf("%s: dialogs %q, want %q", variant, got, want)
+		}
+	}
+}
+
+func closedSession() *browserSession {
+	s := &browserSession{done: make(chan struct{})}
+	close(s.done)
+	return s
+}
+
+func TestServeWindow(t *testing.T) {
+	notices := []string{"上次有一筆燒錄沒有得到結果：A"}
+	type failure struct {
+		code    int
+		message string
+		notices []string
+	}
+	run := func(gui bool, served bool, problem string, stopCode int) (int, []failure) {
+		a := newApp("nrfutil", nil, true, "")
+		a.notices = notices
+		a.pageServed.Store(served)
+		var failures []failure
+		session := closedSession()
+		code := serveWindow(a, gui,
+			func() (*browserSession, string) {
+				if problem != "" {
+					return nil, problem
+				}
+				return session, ""
+			},
+			func(*browserSession) int { return stopCode },
+			func(code int, message string, n ...string) { failures = append(failures, failure{code, message, n}) })
+		return code, failures
+	}
+
+	code, failures := run(true, false, "", 0)
+	if code != 1 || len(failures) != 1 || failures[0].message != guiStaleWindowNotice || strings.Join(failures[0].notices, "|") != notices[0] {
+		t.Errorf("window ended before the page: code %d failures %+v", code, failures)
+	}
+	code, failures = run(true, false, guiNoBrowserMessage, 0)
+	if code != 1 || len(failures) != 1 || failures[0].message != guiNoBrowserMessage || strings.Join(failures[0].notices, "|") != notices[0] {
+		t.Errorf("launch problem: code %d failures %+v", code, failures)
+	}
+	for _, tc := range []struct {
+		name   string
+		gui    bool
+		served bool
+		stop   int
+	}{
+		{"page served", true, true, 0},
+		{"console build", false, false, 0},
+		{"stop failed", true, false, 1},
+	} {
+		if code, failures := run(tc.gui, tc.served, "", tc.stop); code != tc.stop || len(failures) != 0 {
+			t.Errorf("%s: code %d failures %+v, want %d and none", tc.name, code, failures, tc.stop)
+		}
+	}
 }
 
 func readSingleRunLog(t *testing.T, stateDir string) string {
