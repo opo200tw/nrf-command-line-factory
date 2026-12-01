@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"regexp"
+	"time"
 )
 
 const (
@@ -14,9 +15,18 @@ const (
 )
 
 const (
-	// Bounds the regexp work on an untrusted 16 MiB image.
-	versionMatchesPerSegment = 16
-	versionMaxLength         = 32
+	versionMatchesPerSegment  = 16
+	versionExaminedPerSegment = 256
+	versionMaxLength          = 32
+	// Go's regexp cannot be cancelled, so a timed-out match keeps running in the
+	// background until it finishes; this caps how many can pile up.
+	versionMaxConcurrent = 2
+)
+
+var (
+	versionDetectTimeout = 2 * time.Second
+	versionDetector      = detectVersion
+	versionSlots         = make(chan struct{}, versionMaxConcurrent)
 )
 
 type inspectResult struct {
@@ -27,16 +37,25 @@ type inspectResult struct {
 
 func detectVersion(img *hexImage, patterns []*regexp.Regexp) (string, string) {
 	found := ""
-	for _, data := range img.segmentData() {
+	for _, seg := range img.segments {
 		for _, pattern := range patterns {
-			for _, match := range pattern.FindAllSubmatch(data, versionMatchesPerSegment) {
-				if len(match) < 2 || !validVersion(match[1]) {
+			valid := 0
+			for _, loc := range pattern.FindAllSubmatchIndex(seg.data, versionExaminedPerSegment) {
+				if valid == versionMatchesPerSegment {
+					break
+				}
+				if len(loc) < 4 || loc[2] < 0 {
 					continue
 				}
-				if found != "" && found != string(match[1]) {
+				capture := seg.data[loc[2]:loc[3]]
+				if !validVersion(capture) {
+					continue
+				}
+				valid++
+				if found != "" && found != string(capture) {
 					return versionStatusConflict, ""
 				}
-				found = string(match[1])
+				found = string(capture)
 			}
 		}
 	}
@@ -44,6 +63,33 @@ func detectVersion(img *hexImage, patterns []*regexp.Regexp) (string, string) {
 		return versionStatusUnknown, ""
 	}
 	return versionStatusDetected, found
+}
+
+// detectVersionBounded never makes the caller wait longer than
+// versionDetectTimeout: the version is display-only and must not hold up a flash.
+func detectVersionBounded(img *hexImage, patterns []*regexp.Regexp) (string, string) {
+	detect := versionDetector
+	timeout := versionDetectTimeout
+	select {
+	case versionSlots <- struct{}{}:
+	default:
+		return versionStatusUnknown, ""
+	}
+	type outcome struct{ status, version string }
+	done := make(chan outcome, 1)
+	go func() {
+		status, version := detect(img, patterns)
+		<-versionSlots
+		done <- outcome{status, version}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case result := <-done:
+		return result.status, result.version
+	case <-timer.C:
+		return versionStatusUnknown, ""
+	}
 }
 
 func validVersion(b []byte) bool {
@@ -77,7 +123,7 @@ func inspectFirmware(firmware io.Reader, target project) inspectResult {
 		result.sideResult = sideResultFor(img, target.side)
 	}
 	if len(target.version) > 0 {
-		result.VersionStatus, result.Version = detectVersion(img, target.version)
+		result.VersionStatus, result.Version = detectVersionBounded(img, target.version)
 	}
 	return result
 }

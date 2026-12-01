@@ -10,40 +10,74 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 const eraseTestSerial = "000000000123"
 const eraseTestJLink = `{"type":"info","data":{"devices":[{"serialNumber":"` + eraseTestSerial + `","traits":{"jlink":true}}]}}` + "\n"
 const protectedMessage = "目標的開機區受保護，需要整片抹除：請在專案設定檔把 erase 設為 all 後重新燒錄"
+const protectedOutput = "Programming\nError: address 0x00000000 is in a Protected RRAMC region\n"
+const probeFailure = "Cannot connect to the probe/programmer"
 
 var errFakeProgram = errors.New("fake program failure")
 
 type eraseRunner struct {
-	calls         [][]string
-	eraseErr      error
-	programOutput string
-	programErr    error
+	mu        sync.Mutex
+	calls     [][]string
+	erases    []programStep
+	programs  []programStep
+	eraseN    int
+	programN  int
+	eraseWait chan<- struct{}
+	onProgram func()
 }
 
-func (r *eraseRunner) run(_ context.Context, _ string, args []string, output io.Writer) error {
+func nthStep(steps []programStep, n int, fallback programStep) programStep {
+	if len(steps) == 0 {
+		return fallback
+	}
+	return steps[min(n, len(steps)-1)]
+}
+
+func (r *eraseRunner) run(ctx context.Context, _ string, args []string, output io.Writer) error {
+	r.mu.Lock()
 	r.calls = append(r.calls, append([]string(nil), args...))
+	var step programStep
 	switch args[1] {
 	case "list":
+		r.mu.Unlock()
 		_, _ = io.WriteString(output, eraseTestJLink)
 		return nil
 	case "erase":
-		_, _ = io.WriteString(output, "fake erase output\n")
-		return r.eraseErr
+		if r.eraseWait != nil {
+			r.mu.Unlock()
+			r.eraseWait <- struct{}{}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		step = nthStep(r.erases, r.eraseN, programStep{output: "fake erase output\n"})
+		r.eraseN++
 	case "program":
-		_, _ = io.WriteString(output, r.programOutput)
-		return r.programErr
+		step = nthStep(r.programs, r.programN, programStep{})
+		r.programN++
 	default:
+		r.mu.Unlock()
 		return errors.New("unexpected command")
 	}
+	onProgram := r.onProgram
+	r.mu.Unlock()
+	_, _ = io.WriteString(output, step.output)
+	if args[1] == "program" && onProgram != nil {
+		onProgram()
+	}
+	return step.err
 }
 
 func (r *eraseRunner) stages() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	stages := make([]string, 0, len(r.calls))
 	for _, call := range r.calls {
 		stages = append(stages, call[1])
@@ -80,6 +114,30 @@ func indexOfMessage(events []apiEvent, message string) int {
 	return -1
 }
 
+func countMessage(events []apiEvent, message string) int {
+	n := 0
+	for _, event := range events {
+		if event.Message == message {
+			n++
+		}
+	}
+	return n
+}
+
+func assertFlashFailed(t *testing.T, application *app, events []apiEvent, message string) {
+	t.Helper()
+	last := events[len(events)-1]
+	if last.Level != "error" || !last.Done || last.Success || last.Message != message {
+		t.Fatalf("last event = %+v, want error %q", last, message)
+	}
+	if last.State == nil || last.State.LeftCount != 0 || last.State.RightCount != 0 || last.State.Busy {
+		t.Fatalf("state = %+v", last.State)
+	}
+	if application.isBusy() {
+		t.Fatal("busy left set")
+	}
+}
+
 func TestFlashEraseAllRunsEraseBeforeProgram(t *testing.T) {
 	runner := &eraseRunner{}
 	application := eraseApp(t, runner)
@@ -103,13 +161,15 @@ func TestFlashEraseAllRunsEraseBeforeProgram(t *testing.T) {
 	if events[0].Message != "整片 · L 側：準備燒錄 fw.hex" {
 		t.Fatalf("first event = %+v", events[0])
 	}
-	notice := indexOfMessage(events, "此專案燒錄前會整片抹除")
-	if notice != 1 || events[notice].Level != "info" {
-		t.Fatalf("notice index = %d, events = %q", notice, flashMessages(events))
+	if indexOfMessage(events, "此專案燒錄前會整片抹除") >= 0 {
+		t.Fatalf("removed notice still sent: %q", flashMessages(events))
+	}
+	if got := countMessage(events, "整片抹除…"); got != 1 {
+		t.Fatalf("erase line appeared %d times, want 1: %q", got, flashMessages(events))
 	}
 	erasing := indexOfMessage(events, "整片抹除…")
 	eraseOutput := indexOfMessage(events, "fake erase output")
-	if erasing < 0 || eraseOutput < 0 || !(notice < erasing && erasing < eraseOutput) || events[erasing].Level != "info" {
+	if eraseOutput < 0 || erasing > eraseOutput || events[erasing].Level != "info" {
 		t.Fatalf("events = %q", flashMessages(events))
 	}
 	if counts := projectCountsOf(*events[len(events)-1].State); counts["wipe"] != [2]int{1, 0} {
@@ -117,9 +177,51 @@ func TestFlashEraseAllRunsEraseBeforeProgram(t *testing.T) {
 	}
 }
 
+func TestProgramEraseThenProgramFailureReportsErase(t *testing.T) {
+	runner := &eraseRunner{programs: []programStep{{output: "Error: verify failed\n", err: errFakeProgram}}}
+	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
+
+	var erased *erasedError
+	if !errors.As(err, &erased) {
+		t.Fatalf("err = %v, want *erasedError", err)
+	}
+	if !strings.HasPrefix(err.Error(), "nrfutil program:") || !strings.HasSuffix(err.Error(), erasedNotice) {
+		t.Fatalf("err = %q", err.Error())
+	}
+	if !errors.Is(err, errFakeProgram) {
+		t.Fatalf("original error not wrapped: %v", err)
+	}
+}
+
+func TestFlashEraseThenProgramFailureReportsErase(t *testing.T) {
+	isolateTemp(t)
+	runner := &eraseRunner{programs: []programStep{{output: "Error: verify failed\n", err: errFakeProgram}}}
+	application := eraseApp(t, runner)
+
+	events := flashEvents(t, application, "wipe")
+
+	last := events[len(events)-1]
+	if !strings.Contains(last.Message, "目標已開始整片抹除") {
+		t.Fatalf("last event = %+v", last)
+	}
+	assertFlashFailed(t, application, events, "燒錄失敗：nrfutil program: fake program failure"+erasedNotice)
+}
+
+func TestProgramEraseFailureStopsBeforeProgram(t *testing.T) {
+	runner := &eraseRunner{erases: []programStep{{output: "Error: erase failed\n", err: errors.New("fake erase failure")}}}
+	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
+
+	if got, want := runner.stages(), []string{"list", "erase"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stages = %q, want %q", got, want)
+	}
+	if !errors.As(err, new(*erasedError)) || !strings.Contains(err.Error(), "nrfutil erase:") {
+		t.Fatalf("err = %v, want *erasedError from nrfutil erase", err)
+	}
+}
+
 func TestFlashEraseFailureStopsBeforeProgram(t *testing.T) {
 	isolateTemp(t)
-	runner := &eraseRunner{eraseErr: errors.New("fake erase failure")}
+	runner := &eraseRunner{erases: []programStep{{err: errors.New("fake erase failure")}}}
 	application := eraseApp(t, runner)
 
 	events := flashEvents(t, application, "wipe")
@@ -127,16 +229,105 @@ func TestFlashEraseFailureStopsBeforeProgram(t *testing.T) {
 	if got, want := runner.stages(), []string{"list", "erase"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("stages = %q, want %q", got, want)
 	}
-	last := events[len(events)-1]
-	if last.Level != "error" || !last.Done || last.Success || last.Message != "燒錄失敗：nrfutil erase: fake erase failure" {
-		t.Fatalf("last event = %+v", last)
+	assertFlashFailed(t, application, events, "燒錄失敗：nrfutil erase: fake erase failure"+erasedNotice)
+}
+
+func TestProgramEraseRetriesWhenProbeCannotBeOpened(t *testing.T) {
+	shortenOpenRetry(t, 2*time.Second, 2*time.Second, 10*time.Millisecond)
+	runner := &eraseRunner{erases: []programStep{openFailure(probeFailure), {}}}
+
+	var output bytes.Buffer
+	if err := eraseApp(t, runner).program(context.Background(), &output, "fw.hex", true); err != nil {
+		t.Fatalf("program: %v", err)
 	}
-	if last.State == nil || last.State.LeftCount != 0 || last.State.RightCount != 0 {
-		t.Fatalf("state = %+v", last.State)
+	if got, want := runner.stages(), []string{"list", "erase", "list", "erase", "program"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stages = %q, want %q", got, want)
 	}
-	if application.isBusy() {
-		t.Fatal("busy left set")
+	if got := strings.Count(output.String(), openRetryNotice); got != 1 {
+		t.Fatalf("retry notice appeared %d times, want 1; output = %q", got, output.String())
 	}
+	if got := strings.Count(output.String(), "整片抹除…"); got != 1 {
+		t.Fatalf("erase line appeared %d times, want 1; output = %q", got, output.String())
+	}
+}
+
+func TestProgramEraseGivesUpWhenProbeNeverOpens(t *testing.T) {
+	shortenOpenRetry(t, 100*time.Millisecond, 2*time.Second, 10*time.Millisecond)
+	runner := &eraseRunner{erases: []programStep{openFailure(probeFailure)}}
+
+	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
+
+	if errors.As(err, new(*erasedError)) || !errors.As(err, new(*probeOpenError)) {
+		t.Fatalf("err = %v, want *probeOpenError without *erasedError: the probe never opened", err)
+	}
+	if !errors.Is(err, errProgramExit) {
+		t.Fatalf("err = %v, want it to wrap %v", err, errProgramExit)
+	}
+	for _, stage := range runner.stages() {
+		if stage == "program" {
+			t.Fatalf("program ran after the erase gave up: %q", runner.stages())
+		}
+	}
+}
+
+func TestProgramAfterEraseRetriesWithoutRelisting(t *testing.T) {
+	shortenOpenRetry(t, 2*time.Second, 2*time.Second, 10*time.Millisecond)
+	runner := &eraseRunner{programs: []programStep{openFailure(probeFailure), {}}}
+
+	var output bytes.Buffer
+	if err := eraseApp(t, runner).program(context.Background(), &output, "fw.hex", true); err != nil {
+		t.Fatalf("program: %v", err)
+	}
+	if got, want := runner.stages(), []string{"list", "erase", "program", "program"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stages = %q, want %q", got, want)
+	}
+	if !containsPair(runner.calls[3], "--serial-number", eraseTestSerial) {
+		t.Fatalf("retried program args = %q", runner.calls[3])
+	}
+	if got := strings.Count(output.String(), openRetryNotice); got != 1 {
+		t.Fatalf("retry notice appeared %d times, want 1; output = %q", got, output.String())
+	}
+}
+
+func TestFlashTimeoutDuringEraseReportsErase(t *testing.T) {
+	isolateTemp(t)
+	runner := &eraseRunner{eraseWait: make(chan struct{}, 1)}
+	application := eraseApp(t, runner)
+	deadline, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	application.opCtx = deadline
+
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		application.handleFlash(recorder, projectFlashRequest(t, "wipe", "L", "fw.hex", ":00000001FF\n"))
+		close(done)
+	}()
+	waitFor(t, done, "flash handler to return after its deadline")
+
+	if got, want := runner.stages(), []string{"list", "erase"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stages = %q, want %q", got, want)
+	}
+	assertFlashFailed(t, application, decodeEvents(t, recorder.Body.Bytes()), flashTimeoutMessage+erasedNotice)
+}
+
+func TestAbortDuringEraseReportsErase(t *testing.T) {
+	isolateTemp(t)
+	started := make(chan struct{})
+	runner := &eraseRunner{eraseWait: started}
+	application := eraseApp(t, runner)
+
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		application.handleFlash(recorder, projectFlashRequest(t, "wipe", "L", "fw.hex", ":00000001FF\n"))
+		close(done)
+	}()
+	waitFor(t, started, "erase stage")
+	application.abortOperations()
+	waitFor(t, done, "flash handler to return after abort")
+
+	assertFlashFailed(t, application, decodeEvents(t, recorder.Body.Bytes()), "燒錄已被強制中止"+erasedNotice)
 }
 
 func TestFlashRangesHasNoErase(t *testing.T) {
@@ -166,65 +357,128 @@ func TestFlashDefaultProjectHasNoErase(t *testing.T) {
 	}
 }
 
-func TestProgramProtectedRegionHint(t *testing.T) {
-	output := "Programming\nError: address 0x00000000 is in a Protected RRAMC region\n"
+func TestProgramRangesFailuresAreNotErased(t *testing.T) {
+	shortenOpenRetry(t, 50*time.Millisecond, 2*time.Second, 10*time.Millisecond)
+	cases := map[string][]programStep{
+		"program failure": {{output: "Error: verify failed\n", err: errFakeProgram}},
+		"probe give up":   {openFailure(probeFailure)},
+	}
+	for name, programs := range cases {
+		t.Run(name, func(t *testing.T) {
+			runner := &eraseRunner{programs: programs}
+			err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", false)
+			if err == nil || errors.As(err, new(*erasedError)) || strings.Contains(err.Error(), erasedNotice) {
+				t.Fatalf("err = %v, want a failure without the erase notice", err)
+			}
+			for _, stage := range runner.stages() {
+				if stage == "erase" {
+					t.Fatalf("erase ran under ranges: %q", runner.stages())
+				}
+			}
+		})
+	}
+}
 
-	runner := &eraseRunner{programOutput: output, programErr: errFakeProgram}
+func TestFlashDefaultProjectFailureIsNotErased(t *testing.T) {
+	isolateTemp(t)
+	runner := &eraseRunner{programs: []programStep{{err: errFakeProgram}}}
+	application := newApp("nrfutil", runner.run, true, "ready")
+
+	events := flashEvents(t, application, "")
+
+	assertFlashFailed(t, application, events, "燒錄失敗：nrfutil program: fake program failure")
+}
+
+func TestProgramProtectedRegionHint(t *testing.T) {
+	runner := &eraseRunner{programs: []programStep{{output: protectedOutput, err: errFakeProgram}}}
 	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", false)
-	if err == nil || err.Error() != protectedMessage {
+	var protected *protectedRegionError
+	if !errors.As(err, &protected) || err.Error() != protectedMessage {
 		t.Fatalf("ranges error = %v, want %q", err, protectedMessage)
 	}
 	if !errors.Is(err, errFakeProgram) {
 		t.Fatalf("original error not wrapped: %v", err)
 	}
 
-	runner = &eraseRunner{programOutput: output, programErr: errFakeProgram}
+	runner = &eraseRunner{programs: []programStep{{output: protectedOutput, err: errFakeProgram}}}
 	err = eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
-	if err == nil || err.Error() != "nrfutil program: fake program failure" || !errors.Is(err, errFakeProgram) {
+	if err == nil || err.Error() != "nrfutil program: fake program failure"+erasedNotice || !errors.Is(err, errFakeProgram) {
 		t.Fatalf("all error = %v", err)
 	}
-	var protected protectedRegionError
-	if errors.As(err, &protected) {
+	if errors.As(err, new(*protectedRegionError)) {
 		t.Fatal("all policy must not convert the error")
 	}
 
-	runner = &eraseRunner{programOutput: "Error: something else\n", programErr: errFakeProgram}
+	runner = &eraseRunner{programs: []programStep{{output: "Error: something else\n", err: errFakeProgram}}}
 	err = eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", false)
 	if err == nil || err.Error() != "nrfutil program: fake program failure" {
 		t.Fatalf("unrelated failure = %v", err)
 	}
 
-	runner = &eraseRunner{programOutput: output}
+	runner = &eraseRunner{programs: []programStep{{output: protectedOutput}}}
 	if err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", false); err != nil {
 		t.Fatalf("successful program returned %v", err)
 	}
 }
 
+func TestProgramProtectedRegionAfterContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runner := &eraseRunner{
+		programs:  []programStep{{output: protectedOutput, err: errFakeProgram}},
+		onProgram: cancel,
+	}
+
+	err := eraseApp(t, runner).program(ctx, io.Discard, "fw.hex", false)
+
+	if err == nil || errors.As(err, new(*protectedRegionError)) {
+		t.Fatalf("err = %v, want the raw nrfutil program error", err)
+	}
+	if !strings.HasPrefix(err.Error(), "nrfutil program:") || !errors.Is(err, errFakeProgram) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestFlashProtectedRegionEvent(t *testing.T) {
 	isolateTemp(t)
-	runner := &eraseRunner{programOutput: "address 0x0 IS IN A PROTECTED region\n", programErr: errFakeProgram}
+	runner := &eraseRunner{programs: []programStep{{output: "address 0x0 IS IN A PROTECTED region\n", err: errFakeProgram}}}
 	application := eraseApp(t, runner)
 
 	events := flashEvents(t, application, "keep")
 
-	last := events[len(events)-1]
-	if last.Level != "error" || last.Message != "燒錄失敗："+protectedMessage {
-		t.Fatalf("last event = %+v", last)
-	}
 	if indexOfMessage(events, "address 0x0 IS IN A PROTECTED region") < 0 {
 		t.Fatalf("program output not streamed: %q", flashMessages(events))
 	}
-	if application.isBusy() {
-		t.Fatal("busy left set")
-	}
+	assertFlashFailed(t, application, events, "燒錄失敗："+protectedMessage)
+}
+
+func TestFlashProtectedRegionWithoutProfile(t *testing.T) {
+	isolateTemp(t)
+	runner := &eraseRunner{programs: []programStep{{output: protectedOutput, err: errFakeProgram}}}
+	application := newApp("nrfutil", runner.run, true, "ready")
+
+	events := flashEvents(t, application, "")
+
+	assertFlashFailed(t, application, events, "燒錄失敗：目標的開機區受保護，需要整片抹除：請建立專案設定檔並把 erase 設為 all 後重新燒錄")
+}
+
+func TestFlashProtectedRegionSoleProjectKeepsProfileHint(t *testing.T) {
+	isolateTemp(t)
+	runner := &eraseRunner{programs: []programStep{{output: protectedOutput, err: errFakeProgram}}}
+	application := newApp("nrfutil", runner.run, true, "ready")
+	application.setProjects([]project{{id: "only", name: "唯一"}}, nil)
+
+	events := flashEvents(t, application, "")
+
+	assertFlashFailed(t, application, events, "燒錄失敗："+protectedMessage)
 }
 
 func TestTailBufferKeepsLastBytes(t *testing.T) {
 	var tail tailBuffer
 	_, _ = io.WriteString(&tail, "is in a protected")
-	_, _ = tail.Write(bytes.Repeat([]byte("x"), tailBufferLimit))
-	if got := tail.String(); len(got) != tailBufferLimit || strings.Contains(got, "protected") {
-		t.Fatalf("tail length = %d", len(got))
+	_, _ = tail.Write(bytes.Repeat([]byte("x"), programOutputTail))
+	if len(tail.buf) != programOutputTail || bytes.Contains(tail.buf, []byte("protected")) {
+		t.Fatalf("tail length = %d", len(tail.buf))
 	}
 }
 

@@ -4,17 +4,13 @@ import {
   defaultState,
   ndjson,
   firmwareFile,
-  versionProjectState,
-  VersionInspectResult,
+  makeGate,
+  projectState,
+  InspectResult,
   AppState,
   FLASH_ROUTE,
   INSPECT_ROUTE,
 } from "./helpers";
-
-// Version display: after a .hex is picked, the UI asks /api/inspect when the
-// selected project has sideDetection or versionDetection, then shows the
-// firmware version in the file hint and the log. The version never blocks a
-// flash. Mirrors inspectSide() in cmd/nrf-factory/web/index.html.
 
 const station = (page: Page, side: "L" | "R") => page.locator(`.station[data-side="${side}"]`);
 const SIZE_HINT = "1 KB · 僅本次作業";
@@ -25,19 +21,25 @@ function uploadedName(body: string | null): string | null {
 }
 
 const VERSION_ONLY = (): Partial<AppState> => ({
-  projects: [versionProjectState("proj-v", "專案丙", { sideDetection: false, versionDetection: true })],
+  projects: [projectState("proj-v", "專案丙", 0, 0, { sideDetection: false, versionDetection: true })],
 });
 
 const SIDE_AND_VERSION = (): Partial<AppState> => ({
-  projects: [versionProjectState("proj-b", "兩者專案", { sideDetection: true, versionDetection: true })],
+  projects: [projectState("proj-b", "兩者專案", 0, 0, { sideDetection: true, versionDetection: true })],
 });
 
 const DISABLED_SIDE = { status: "disabled", side: "", message: "" } as const;
 
-async function routeInspect(page: Page, results: Record<string, VersionInspectResult>, bodies: (string | null)[] = []) {
+async function routeInspect(
+  page: Page,
+  results: Record<string, InspectResult>,
+  bodies: (string | null)[] = [],
+  hold?: Promise<void>,
+) {
   await page.route(INSPECT_ROUTE, async (route: Route) => {
     const body = route.request().postData();
     bodies.push(body);
+    if (hold) await hold;
     const name = uploadedName(body);
     const result = name ? results[name] : undefined;
     if (!result) {
@@ -149,5 +151,57 @@ test.describe("version detection", () => {
       await expect(page.locator("#flashButton")).toBeEnabled();
     }
     await expect(page.locator(".log-line", { hasText: "版本" })).toHaveCount(0);
+  });
+
+  test("a version-only project can flash before inspect answers", async ({ page }) => {
+    await gotoApp(page, VERSION_ONLY());
+    const inspectGate = makeGate();
+    await routeInspect(page, { "slow.hex": { ...DISABLED_SIDE, versionStatus: "detected", version: "1.2.3" } }, [], inspectGate.opened);
+
+    await page.setInputFiles("#firmware", firmwareFile("slow.hex"));
+    await expect(page.locator("#fileHint")).toHaveText(SIZE_HINT);
+    await expect(station(page, "L")).toBeEnabled();
+    await expect(station(page, "R")).toBeEnabled();
+    await expect(page.locator("#flashButton")).toBeEnabled();
+    inspectGate.open();
+  });
+
+  test("an inspect answer that arrives after the flash started changes nothing", async ({ page }) => {
+    await gotoApp(page, VERSION_ONLY());
+    const inspectGate = makeGate();
+    await routeInspect(page, { "late.hex": { ...DISABLED_SIDE, versionStatus: "detected", version: "1.2.3" } }, [], inspectGate.opened);
+    const flashGate = makeGate();
+    await page.route(FLASH_ROUTE, async (route) => {
+      await flashGate.opened;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/x-ndjson; charset=utf-8",
+        body: ndjson([
+          { level: "info", message: "韌體版本 1.2.3" },
+          { level: "success", message: "燒錄成功", done: true, success: true, state: defaultState(VERSION_ONLY()) },
+        ]),
+      });
+    });
+
+    await page.setInputFiles("#firmware", firmwareFile("late.hex"));
+    await expect(page.locator("#flashButton")).toBeEnabled();
+    await page.locator("#flashButton").click();
+    await expect(page.locator("body")).toHaveClass(/busy/);
+
+    const inspectDone = page.waitForResponse((response) => response.url().endsWith("/api/inspect"));
+    inspectGate.open();
+    await inspectDone;
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    await expect(page.locator("#fileHint")).toHaveText(SIZE_HINT);
+    await expect(page.locator(".log-line", { hasText: "late.hex：" })).toHaveCount(0);
+
+    flashGate.open();
+    await expect(page.locator(".log-line", { hasText: "燒錄成功" })).toHaveCount(1);
+    await expect(page.locator("body")).not.toHaveClass(/busy/);
+    await expect(page.locator("#fileHint")).toHaveText(SIZE_HINT);
+    await expect(page.locator(".log-line", { hasText: "late.hex：" })).toHaveCount(0);
+    await expect(page.locator(".log-line", { hasText: "韌體版本 1.2.3" })).toHaveCount(1);
+    await expect(station(page, "L")).toBeEnabled();
+    await expect(station(page, "R")).toBeEnabled();
   });
 });

@@ -40,7 +40,6 @@ func writeProcessTree(t *testing.T) (script, dir string) {
 	return script, dir
 }
 
-// treePids waits until every level of the chain has recorded its pid.
 func treePids(t *testing.T, dir string) map[string]int {
 	t.Helper()
 	pids := map[string]int{}

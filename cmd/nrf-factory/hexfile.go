@@ -15,7 +15,9 @@ const (
 	hexMaxDataBytes = 16 << 20
 	// The longest valid record (255 data bytes) is 521 characters.
 	hexMaxLineBytes = 1024
-	hexAddressLimit = 1 << 32
+	// Real firmware has a handful of segments; without a cap one request could
+	// inflate memory use with many tiny non-contiguous records.
+	hexMaxSegments = 4096
 )
 
 type hexSegment struct {
@@ -33,18 +35,21 @@ type hexImage struct {
 
 func parseIntelHex(r io.Reader) (*hexImage, error) {
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 4096), hexMaxLineBytes)
+	scanner.Buffer(make([]byte, 0, hexMaxLineBytes), hexMaxLineBytes)
 
-	var records []hexSegment
+	var segments []hexSegment
 	var base uint64
 	total := 0
 	ended := false
 	lineNo := 0
-	for !ended && scanner.Scan() {
+	for scanner.Scan() {
 		lineNo++
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
+		}
+		if ended {
+			return nil, fmt.Errorf("line %d: content after end-of-file record", lineNo)
 		}
 		if line[0] != ':' {
 			return nil, fmt.Errorf("line %d: missing ':'", lineNo)
@@ -67,72 +72,84 @@ func parseIntelHex(r io.Reader) (*hexImage, error) {
 		data := raw[4 : len(raw)-1]
 		switch raw[3] {
 		case 0x00:
-			addr := base + offset
-			if addr+uint64(len(data)) > hexAddressLimit {
-				return nil, fmt.Errorf("line %d: address beyond 32 bits", lineNo)
+			if offset+uint64(len(data)) > 0x10000 {
+				return nil, fmt.Errorf("line %d: record crosses a 64 KiB boundary", lineNo)
 			}
+			addr := base + offset
 			total += len(data)
 			if total > hexMaxDataBytes {
 				return nil, errors.New("data exceeds 16 MiB")
 			}
-			if len(data) > 0 {
-				records = append(records, hexSegment{addr: addr, data: data})
+			if len(data) == 0 {
+				break
 			}
+			if n := len(segments); n > 0 && segments[n-1].end() == addr {
+				segments[n-1].data = append(segments[n-1].data, data...)
+				break
+			}
+			if len(segments) >= hexMaxSegments {
+				return nil, fmt.Errorf("line %d: more than %d non-contiguous segments", lineNo, hexMaxSegments)
+			}
+			segments = append(segments, hexSegment{addr: addr, data: append([]byte(nil), data...)})
 		case 0x01:
+			if len(data) != 0 {
+				return nil, fmt.Errorf("line %d: end-of-file record carries data", lineNo)
+			}
 			ended = true
 		case 0x02:
 			if len(data) != 2 {
 				return nil, fmt.Errorf("line %d: bad extended segment address", lineNo)
+			}
+			if offset != 0 {
+				return nil, fmt.Errorf("line %d: extended address record with nonzero address field", lineNo)
 			}
 			base = (uint64(data[0])<<8 | uint64(data[1])) << 4
 		case 0x04:
 			if len(data) != 2 {
 				return nil, fmt.Errorf("line %d: bad extended linear address", lineNo)
 			}
+			if offset != 0 {
+				return nil, fmt.Errorf("line %d: extended address record with nonzero address field", lineNo)
+			}
 			base = (uint64(data[0])<<8 | uint64(data[1])) << 16
 		case 0x03, 0x05:
+			if len(data) != 4 {
+				return nil, fmt.Errorf("line %d: bad start address record", lineNo)
+			}
 		default:
 			return nil, fmt.Errorf("line %d: unknown record type %02X", lineNo, raw[3])
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return nil, fmt.Errorf("line %d: line longer than %d bytes", lineNo+1, hexMaxLineBytes)
+		}
 		return nil, err
 	}
 	if !ended {
 		return nil, errors.New("missing end-of-file record")
 	}
-	if len(records) == 0 {
+	if len(segments) == 0 {
 		return nil, errors.New("no data records")
 	}
-	return &hexImage{segments: mergeHexRecords(records)}, nil
+	return sortHexSegments(segments)
 }
 
-// Records are copied in file order so that on overlap the later one wins.
-func mergeHexRecords(records []hexSegment) []hexSegment {
-	spans := append([]hexSegment(nil), records...)
-	sort.SliceStable(spans, func(i, j int) bool { return spans[i].addr < spans[j].addr })
-
-	type span struct{ start, end uint64 }
-	var merged []span
-	for _, s := range spans {
-		if n := len(merged); n > 0 && s.addr <= merged[n-1].end {
-			if s.end() > merged[n-1].end {
-				merged[n-1].end = s.end()
-			}
-			continue
+func sortHexSegments(segments []hexSegment) (*hexImage, error) {
+	sort.Slice(segments, func(i, j int) bool { return segments[i].addr < segments[j].addr })
+	merged := segments[:1]
+	for _, s := range segments[1:] {
+		last := &merged[len(merged)-1]
+		switch {
+		case s.addr < last.end():
+			return nil, fmt.Errorf("data overlaps at address 0x%08X", s.addr)
+		case s.addr == last.end():
+			last.data = append(last.data, s.data...)
+		default:
+			merged = append(merged, s)
 		}
-		merged = append(merged, span{start: s.addr, end: s.end()})
 	}
-
-	segments := make([]hexSegment, len(merged))
-	for i, m := range merged {
-		segments[i] = hexSegment{addr: m.start, data: make([]byte, m.end-m.start)}
-	}
-	for _, rec := range records {
-		i := sort.Search(len(segments), func(i int) bool { return segments[i].end() > rec.addr })
-		copy(segments[i].data[rec.addr-segments[i].addr:], rec.data)
-	}
-	return segments
+	return &hexImage{segments: merged}, nil
 }
 
 func (img *hexImage) read(addr uint32, n int) ([]byte, bool) {
@@ -150,14 +167,6 @@ func (img *hexImage) read(addr uint32, n int) ([]byte, bool) {
 		return nil, false
 	}
 	return append([]byte(nil), seg.data[start-seg.addr:end-seg.addr]...), true
-}
-
-func (img *hexImage) segmentData() [][]byte {
-	data := make([][]byte, len(img.segments))
-	for i, seg := range img.segments {
-		data[i] = seg.data
-	}
-	return data
 }
 
 func (img *hexImage) contains(pattern []byte) bool {

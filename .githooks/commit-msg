@@ -1,0 +1,20 @@
+#!/bin/sh
+IFS= read -r subject < "$1" || [ -n "$subject" ]
+
+case "$subject" in
+"Merge "* | "Revert "* | "fixup! "* | "squash! "* | "amend! "*) exit 0 ;;
+esac
+
+pattern='^(feat|fix|docs|test|refactor|perf|build|ci|chore|revert)(\([a-z0-9][a-z0-9._/-]*\))?!?: [^ ].*$'
+if printf '%s\n' "$subject" | grep -Eq "$pattern"; then
+	exit 0
+fi
+
+cat >&2 <<'EOF'
+commit message 的第一行必須符合 Conventional Commits：
+  <type>(<scope>): <subject>
+type：feat fix docs test refactor perf build ci chore revert
+scope 可省略，小寫；破壞性變更在冒號前加 !
+例：feat(flash): detect the side from the firmware file
+EOF
+exit 1

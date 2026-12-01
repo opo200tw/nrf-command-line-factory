@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -55,15 +56,20 @@ func inspectRequest(t *testing.T, projectID string, firmware *string) *http.Requ
 	return request
 }
 
-func inspect(t *testing.T, handler http.Handler, projectID, firmware string) (int, sideResult, string) {
+func inspect(t *testing.T, handler http.Handler, projectID, firmware string) (int, inspectResult, string) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, inspectRequest(t, projectID, &firmware))
-	var result sideResult
+	var result inspectResult
 	if recorder.Code == http.StatusOK {
 		var fields map[string]any
 		if err := json.Unmarshal(recorder.Body.Bytes(), &fields); err != nil {
 			t.Fatal(err)
+		}
+		for _, key := range []string{"status", "side", "message", "versionStatus", "version"} {
+			if _, ok := fields[key]; !ok {
+				t.Fatalf("inspect field %q missing in %s", key, recorder.Body.String())
+			}
 		}
 		if len(fields) != 5 {
 			t.Fatalf("inspect fields = %v", fields)
@@ -104,7 +110,6 @@ func TestInspectStatuses(t *testing.T) {
 		want     sideResult
 	}{
 		{"disabled", "plain", "not a hex file", sideResult{Status: "disabled"}},
-		{"disabled default project", "", "not a hex file", sideResult{Status: "disabled"}},
 		{"invalid", "sided", "not a hex file", sideResult{Status: "invalid", Message: "韌體不是有效的 Intel HEX"}},
 		{"detected L", "sided", sideHex("..SIDE=L.."), sideResult{Status: "detected", Side: "L", Message: "韌體判定為 L 側"}},
 		{"detected R", "sided", sideHex("SIDE=R"), sideResult{Status: "detected", Side: "R", Message: "韌體判定為 R 側"}},
@@ -113,7 +118,7 @@ func TestInspectStatuses(t *testing.T) {
 	}
 	for _, c := range cases {
 		code, got, body := inspect(t, handler, c.project, c.firmware)
-		if code != http.StatusOK || got != c.want {
+		if code != http.StatusOK || got.sideResult != c.want {
 			t.Errorf("%s: status = %d, result = %+v, want %+v (body %s)", c.name, code, got, c.want, body)
 		}
 	}
@@ -144,17 +149,18 @@ func TestInspectRejectsBadRequests(t *testing.T) {
 func TestInspectIgnoresBusyAndStopping(t *testing.T) {
 	application := sideApp(t, nil)
 	handler := application.routes()
-	if !application.beginFlash() {
+	gen, ok := application.beginFlash()
+	if !ok {
 		t.Fatal("could not start flash")
 	}
-	defer application.clearBusy()
+	defer application.clearBusy(gen)
 
 	want := sideResult{Status: "detected", Side: "R", Message: "韌體判定為 R 側"}
-	if code, got, body := inspect(t, handler, "sided", sideHex("SIDE=R")); code != http.StatusOK || got != want {
+	if code, got, body := inspect(t, handler, "sided", sideHex("SIDE=R")); code != http.StatusOK || got.sideResult != want {
 		t.Fatalf("busy: status = %d, body = %s", code, body)
 	}
 	application.stopAccepting()
-	if code, got, body := inspect(t, handler, "sided", sideHex("SIDE=R")); code != http.StatusOK || got != want {
+	if code, got, body := inspect(t, handler, "sided", sideHex("SIDE=R")); code != http.StatusOK || got.sideResult != want {
 		t.Fatalf("stopping: status = %d, body = %s", code, body)
 	}
 	if !application.isBusy() {
@@ -173,40 +179,102 @@ func TestFlashRejectsSideMismatch(t *testing.T) {
 		{"unknown", "L", sideHex("nothing"), "韌體內容不符合此專案的側別規則"},
 		{"conflict", "L", sideHex("SIDE=L SIDE=R"), "無法判定韌體側別：規則結果互相矛盾"},
 		{"invalid", "L", "SIDE=L but not a hex file", "韌體不是有效的 Intel HEX"},
+		{"data after end", "R", sideHex("SIDE=R") + sideHex("SIDE=L"), "韌體不是有效的 Intel HEX"},
 	}
 	for _, c := range cases {
-		tempDir := isolateTemp(t)
+		forbidTempFiles(t)
 		calls := 0
 		application := sideApp(t, fakeFlashRunner(&calls))
 
 		recorder := httptest.NewRecorder()
 		application.handleFlash(recorder, projectFlashRequest(t, "sided", c.side, "fw.hex", c.firmware))
-
-		var body map[string]string
-		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
-			t.Fatalf("%s: body %q: %v", c.name, recorder.Body.String(), err)
-		}
-		if recorder.Code != http.StatusBadRequest || body["error"] != c.message {
-			t.Errorf("%s: status = %d, error = %q, want %q", c.name, recorder.Code, body["error"], c.message)
-		}
-		if calls != 0 {
-			t.Errorf("%s: runner called %d times", c.name, calls)
-		}
-		if application.isBusy() {
-			t.Errorf("%s: busy left set", c.name)
-		}
-		entries, err := os.ReadDir(tempDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, entry := range entries {
-			t.Errorf("%s: temporary file left: %s", c.name, entry.Name())
-		}
+		expectRejectedBeforeFlash(t, c.name, application, recorder, c.message, calls)
 	}
 }
 
-// firmwareCapturingRunner is fakeFlashRunner that also records the content of
-// the firmware file handed to nrfutil program.
+// forbidTempFiles points the temp directory at a path that does not exist, so
+// any attempt to create a temporary firmware file fails with a 500 instead of
+// the expected 400. That proves no temporary firmware ever existed, not just
+// that none was left behind.
+func forbidTempFiles(t *testing.T) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "absent")
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("TMP", dir)
+	if f, err := os.CreateTemp("", "probe-*"); err == nil {
+		_ = f.Close()
+		t.Fatalf("temp directory is still writable: %s", f.Name())
+	}
+}
+
+func expectRejectedBeforeFlash(t *testing.T, name string, application *app, recorder *httptest.ResponseRecorder, message string, calls int) {
+	t.Helper()
+	var body map[string]string
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("%s: body %q: %v", name, recorder.Body.String(), err)
+	}
+	if recorder.Code != http.StatusBadRequest || body["error"] != message {
+		t.Errorf("%s: status = %d, error = %q, want 400 %q", name, recorder.Code, body["error"], message)
+	}
+	if calls != 0 {
+		t.Errorf("%s: runner called %d times", name, calls)
+	}
+	if application.isBusy() {
+		t.Errorf("%s: busy left set", name)
+	}
+}
+
+func TestFlashAndInspectRequireProjectWhenSeveral(t *testing.T) {
+	forbidTempFiles(t)
+	calls := 0
+	application := sideApp(t, fakeFlashRunner(&calls))
+
+	recorder := httptest.NewRecorder()
+	application.handleFlash(recorder, projectFlashRequest(t, "", "L", "fw.hex", sideHex("SIDE=L")))
+	expectRejectedBeforeFlash(t, "flash", application, recorder, "請指定專案", calls)
+
+	code, _, body := inspect(t, application.routes(), "", sideHex("SIDE=L"))
+	if code != http.StatusBadRequest || !strings.Contains(body, "請指定專案") {
+		t.Fatalf("inspect: status = %d, body = %s", code, body)
+	}
+	if calls != 0 || application.isBusy() {
+		t.Fatalf("inspect: calls = %d, busy = %v", calls, application.isBusy())
+	}
+}
+
+func TestSingleProjectAppliesRulesWithoutProjectField(t *testing.T) {
+	forbidTempFiles(t)
+	calls := 0
+	application := newApp("nrfutil", fakeFlashRunner(&calls), true, "ready")
+	application.setProjects([]project{{id: "only", name: "唯一", side: []sideRule{textRule}}}, nil)
+
+	recorder := httptest.NewRecorder()
+	application.handleFlash(recorder, projectFlashRequest(t, "", "R", "fw.hex", sideHex("SIDE=L")))
+	expectRejectedBeforeFlash(t, "flash", application, recorder, "韌體內容判定為 L 側，與選擇的 R 側不符", calls)
+
+	want := sideResult{Status: "detected", Side: "L", Message: "韌體判定為 L 側"}
+	if code, got, body := inspect(t, application.routes(), "", sideHex("SIDE=L")); code != http.StatusOK || got.sideResult != want {
+		t.Fatalf("inspect: status = %d, body = %s", code, body)
+	}
+}
+
+func TestInspectLeavesNoTemporaryFiles(t *testing.T) {
+	tempDir := isolateTemp(t)
+	handler := sideApp(t, nil).routes()
+	for _, firmware := range []string{sideHex("SIDE=L"), "not a hex file"} {
+		if code, _, body := inspect(t, handler, "sided", firmware); code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", code, body)
+		}
+	}
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		t.Errorf("temporary file left: %s", entry.Name())
+	}
+}
+
 func firmwareCapturingRunner(calls *int, firmware *string) commandRunner {
 	inner := fakeFlashRunner(calls)
 	return func(ctx context.Context, command string, args []string, output io.Writer) error {

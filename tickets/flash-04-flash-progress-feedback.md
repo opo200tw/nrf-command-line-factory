@@ -17,4 +17,5 @@
 ## 相關
 - 檔案: cmd/nrf-factory/main.go, cmd/nrf-factory/web/index.html
 - 依賴: -
+- GitHub issue: 25
 - 實測紀錄: .docs/reviews/2026-12-01-hardware-test-and-gaps.md
