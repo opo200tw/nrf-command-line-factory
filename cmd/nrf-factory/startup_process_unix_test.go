@@ -171,7 +171,7 @@ func TestFlagErrorsKeepTheFlagPackageBehaviour(t *testing.T) {
 func TestStartupWritesTheURLToTheRunLog(t *testing.T) {
 	app := startApp(t, "1")
 	logs := filepath.Join(app.stateDir, "logs")
-	want := "nRF Factory: " + app.url
+	want := "nRF Factory: " + app.base + "/#token=" + app.token
 
 	var content []byte
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
@@ -425,20 +425,21 @@ func TestServerWithoutDevIgnoresNRFUtilPathAndRefusesToolUpload(t *testing.T) {
 		_ = cmd.Wait()
 	})
 
-	var base string
-	for deadline := time.Now().Add(20 * time.Second); base == ""; {
+	var printed string
+	for deadline := time.Now().Add(20 * time.Second); printed == ""; {
 		for _, line := range strings.Split(stdout.String(), "\n") {
 			if rest, ok := strings.CutPrefix(line, "nRF Factory: "); ok {
-				base = strings.TrimSpace(rest)
+				printed = strings.TrimSpace(rest)
 			}
 		}
-		if base == "" {
+		if printed == "" {
 			if time.Now().After(deadline) {
 				t.Fatalf("app did not print its URL; stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
+	base, token := splitPrintedURL(t, printed)
 
 	if !strings.Contains(stdout.String(), ignoredNRFUtilPath+"\n") {
 		t.Errorf("stdout does not report the ignored NRFUTIL_PATH:\n%s", stdout.String())
@@ -447,7 +448,7 @@ func TestServerWithoutDevIgnoresNRFUtilPathAndRefusesToolUpload(t *testing.T) {
 		t.Errorf("stdout announces developer mode without -dev:\n%s", stdout.String())
 	}
 
-	response, err := http.Get(base + "/api/state")
+	response, err := getWithToken(base, token, "/api/state")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,6 +470,7 @@ func TestServerWithoutDevIgnoresNRFUtilPathAndRefusesToolUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.Header.Set("Origin", base)
+	request.Header.Set(sessionTokenHeader, token)
 	request.Header.Set("Content-Type", "application/octet-stream")
 	response, err = http.DefaultClient.Do(request)
 	if err != nil {

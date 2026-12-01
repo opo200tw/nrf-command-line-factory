@@ -244,6 +244,7 @@ func fakeJLinkPath(t *testing.T) string {
 
 type servingApp struct {
 	base   string
+	token  string
 	stdout *syncBuffer
 }
 
@@ -272,7 +273,8 @@ func serveApp(t *testing.T, env []string, args ...string) servingApp {
 	for deadline := time.Now().Add(20 * time.Second); ; {
 		for _, line := range strings.Split(stdout.String(), "\n") {
 			if rest, ok := strings.CutPrefix(line, "nRF Factory: "); ok {
-				return servingApp{base: strings.TrimSpace(rest), stdout: stdout}
+				base, token := splitPrintedURL(t, strings.TrimSpace(rest))
+				return servingApp{base: base, token: token, stdout: stdout}
 			}
 		}
 		if time.Now().After(deadline) {
@@ -284,7 +286,7 @@ func serveApp(t *testing.T, env []string, args ...string) servingApp {
 
 func (s servingApp) state(t *testing.T) snapshot {
 	t.Helper()
-	response, err := http.Get(s.base + "/api/state")
+	response, err := getWithToken(s.base, s.token, "/api/state")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,6 +305,7 @@ func (s servingApp) post(t *testing.T, path string) (int, string) {
 		t.Fatal(err)
 	}
 	request.Header.Set("Origin", s.base)
+	request.Header.Set(sessionTokenHeader, s.token)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)

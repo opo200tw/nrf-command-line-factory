@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -94,7 +95,8 @@ func (b *syncBuffer) String() string {
 type runningApp struct {
 	t        *testing.T
 	cmd      *exec.Cmd
-	url      string
+	base     string
+	token    string
 	fakeDir  string
 	tempDir  string
 	stateDir string
@@ -198,13 +200,32 @@ func launchApp(t *testing.T, writeSeconds string, sharedPipe bool, stateDir stri
 		}
 		app.exited <- cmd.Wait()
 	}()
+	var printed string
 	select {
-	case app.url = <-urlCh:
+	case printed = <-urlCh:
 	case <-time.After(20 * time.Second):
 		t.Fatalf("app did not print its URL; console:\n%s", console.String())
 	}
+	parsed, err := url.Parse(printed)
+	if err != nil {
+		t.Fatalf("printed URL %q: %v", printed, err)
+	}
+	fragment, err := url.ParseQuery(parsed.Fragment)
+	if err != nil {
+		t.Fatalf("printed URL %q fragment: %v", printed, err)
+	}
+	app.base = parsed.Scheme + "://" + parsed.Host
+	app.token = fragment.Get("token")
+	if app.token == "" {
+		t.Fatalf("printed URL %q carries no #token=", printed)
+	}
 
-	state, err := http.Get(app.url + "/api/state")
+	request, err := http.NewRequest(http.MethodGet, app.base+"/api/state", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set(sessionTokenHeader, app.token)
+	state, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,12 +253,13 @@ func (a *runningApp) pid(level string) (int, bool) {
 }
 
 func (a *runningApp) post(path, contentType string, body io.Reader) (*http.Response, error) {
-	request, err := http.NewRequest(http.MethodPost, a.url+path, body)
+	request, err := http.NewRequest(http.MethodPost, a.base+path, body)
 	if err != nil {
 		return nil, err
 	}
 	request.Header.Set("Content-Type", contentType)
-	request.Header.Set("Origin", a.url)
+	request.Header.Set("Origin", a.base)
+	request.Header.Set(sessionTokenHeader, a.token)
 	return http.DefaultClient.Do(request)
 }
 

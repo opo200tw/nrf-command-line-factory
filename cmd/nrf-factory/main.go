@@ -2304,6 +2304,12 @@ func main() {
 		return
 	}
 	authority := listener.Addr().String()
+	token, err := newSessionToken()
+	if err != nil {
+		listener.Close()
+		fatal(stderr, 1, fmt.Sprint("無法產生連線金鑰：", err))
+		return
+	}
 
 	application := startupApp(resolveStationNRFUtil(*dev), preflight, stdout)
 	application.devMode = *dev
@@ -2327,12 +2333,12 @@ func main() {
 		fmt.Fprintf(stderr, "無法取得狀態目錄，本次執行不寫未確認燒錄標記：%v\n", err)
 	}
 
-	url := "http://" + authority
+	url := "http://" + authority + "/#token=" + token
 	fmt.Fprintf(stdout, "nRF Factory %s\n", version)
 	fmt.Fprintln(stdout, "nRF Factory:", url)
 
 	server := &http.Server{
-		Handler:           serverHandler(application, authority),
+		Handler:           serverHandler(application, authority, token),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	serveErr := make(chan error, 1)
@@ -2368,9 +2374,11 @@ func launchWindow(url string, noBrowser, gui bool, out io.Writer) (*browserSessi
 		if gui {
 			fmt.Fprintln(out, guiNoBrowserWarning)
 			fmt.Fprintln(out, "未開啟瀏覽器；用上面的網址自行開啟")
+			fmt.Fprintln(out, "請用上面完整的網址（含 # 之後）開啟")
 			return nil, ""
 		}
 		fmt.Fprintln(out, "未開啟瀏覽器；用上面的網址自行開啟，按 Ctrl+C 停止")
+		fmt.Fprintln(out, "請用上面完整的網址（含 # 之後）開啟")
 		return nil, ""
 	}
 	s, err := startAppWindow(url)

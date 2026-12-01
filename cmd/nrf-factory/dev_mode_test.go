@@ -47,7 +47,7 @@ func TestToolUploadForbiddenOutsideDevMode(t *testing.T) {
 func TestToolUploadOutsideDevModeKeepsGuardOrder(t *testing.T) {
 	isolateTemp(t)
 	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
-	handler := serverHandler(application, testAuthority)
+	handler := serverHandler(application, testAuthority, testToken)
 
 	cases := []struct {
 		name   string
@@ -64,6 +64,7 @@ func TestToolUploadOutsideDevModeKeepsGuardOrder(t *testing.T) {
 			request := toolRequest(t, "nrfutil", fakeToolBinary())
 			request.Host = tc.host
 			request.Header.Set("Origin", tc.origin)
+			request.Header.Set(sessionTokenHeader, testToken)
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, request)
 			if recorder.Code != http.StatusForbidden {
