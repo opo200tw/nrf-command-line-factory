@@ -11,7 +11,7 @@ nRF Factory 執行檔本身**不內嵌** Nordic / SEGGER 工具（授權限制�
 
 ## A. 安裝 toolchain
 
-> nrfutil 已內附於 release（`3rd/nrfutil` / `3rd/nrfutil.exe`），程式啟動會自動採用，通常**不需**手動安裝 nrfutil core。但仍需依 A.2 安裝 `device` 子命令（可用畫面上的「安裝 device 命令」按鈕），並依 A.3 安裝 SEGGER J-Link。若要改用自己的 nrfutil，設環境變數 `NRFUTIL_PATH` 或用畫面上的選取項目指定。畫面上傳的檔案必須是本平台的執行檔，程式把它存放在程式專用的暫存目錄，程式結束時刪除；強制結束時可能留下，可以手動刪除暫存目錄下 nrf-factory-tool 開頭的目錄。
+> nrfutil 已內附於 release（`3rd/nrfutil` / `3rd/nrfutil.exe`），程式啟動會自動採用，通常**不需**手動安裝 nrfutil core。但仍需依 A.2 安裝 `device` 子命令（可用畫面上的「安裝 device 命令」按鈕），並依 A.3 安裝 SEGGER J-Link。正式啟動（沒有 `-dev`）時，nrfutil 只從內附的 `3rd`（執行檔旁或上一層）與 PATH 採用，操作員不能在畫面上換工具；環境變數 `NRFUTIL_PATH` 會被忽略，畫面上也沒有指定 nrfutil 的選取項目，找不到 nrfutil 時改顯示「找不到 nrfutil，請聯絡工程人員」。工程人員除錯時若要改用自己的 nrfutil，以開發者模式 `-dev` 啟動（見 B.2 節），再設 `NRFUTIL_PATH` 或用畫面上的選取項目指定。畫面上傳的檔案必須是本平台的執行檔，程式把它存放在程式專用的暫存目錄，程式結束時刪除；強制結束時可能留下，可以手動刪除暫存目錄下 nrf-factory-tool 開頭的目錄。
 
 ### A.1 已驗證版本
 
@@ -119,7 +119,7 @@ nrfutil 與 J-Link **無法**由 nRF Factory 一鍵代裝（授權與重散布�
 
 #### 用 -check 檢查工站
 
-解壓 release zip（見 B.1 節）之後，可以在終端機以 `-check` 旗標執行 `dist` 下的執行檔，讓 nRF Factory 自己檢查這台工站，不必開畫面。採用哪一個 nrfutil 的順序與正常啟動相同：`NRFUTIL_PATH`、內附的 `3rd`、PATH。
+解壓 release zip（見 B.1 節）之後，可以在終端機以 `-check` 旗標執行 `dist` 下的執行檔，讓 nRF Factory 自己檢查這台工站，不必開畫面。採用哪一個 nrfutil 的順序與正常啟動相同：內附的 `3rd`、PATH；以 `-dev -check` 執行時，`NRFUTIL_PATH` 排在最前面。沒有 `-dev` 而設了 `NRFUTIL_PATH` 時，第一行印出 `[INFO] 已忽略 NRFUTIL_PATH（需 -dev）`，再照內附的 `3rd`、PATH 的順序檢查實際採用的那一份；加了 `-dev` 時，第一行是 `[INFO] 開發者模式：非生產設定`。
 
 檢查的項目依序是：
 
@@ -136,7 +136,7 @@ nrfutil 與 J-Link **無法**由 nRF Factory 一鍵代裝（授權與重散布�
 - device 命令就緒，而且 nrfutil 回報了 device 命令測試過的 J-Link 版本時，多印一行 `[INFO]`，內容是「J-Link 建議版本：」加上該版本（見 A.1 節的 tested 版）。
 - 最後一行是「檢查通過」或「檢查未通過」。
 
-全部通過時結束碼為 0，任一項失敗為 1，可以寫進工站的開機或架設腳本。
+全部通過時結束碼為 0，任一項失敗為 1，可以寫進工站的開機或架設腳本。開頭的 `[INFO]` 行只是提示，`NRFUTIL_PATH` 被忽略不會讓結束碼變成 1。
 
 `-check` 檢查完就結束：不啟動服務、不開瀏覽器、不載入專案設定檔，也不檢查 `-addr`。J-Link 只列舉，不連線目標，也不讀寫目標；列舉最多等 30 秒。已知限制：因為只列舉、不實際開啟 J-Link，J-Link 列得到但連不上時（例如被別的程式佔用，或 USB 供電異常），`-check` 仍顯示通過，要到第一次燒錄才會失敗（2026-12-01 在 macOS 實測）。同時指定 `-version` 時只印版本。
 
@@ -195,7 +195,8 @@ dist/
 | `-version` | 印出版本後結束程式，不開瀏覽器 |
 | `-check` | 檢查工具與 J-Link 後結束程式，不啟動服務、不開瀏覽器、不連線目標；見 A.4 節「用 -check 檢查工站」 |
 | `-projects` | 專案根目錄（見下方「專案設定檔」） |
-| `NRFUTIL_PATH` | `nrfutil` 不在 PATH 時，指向其完整路徑 |
+| `-dev` | 開發者模式，非生產設定，只給工程人員除錯用，產線不要加。啟動時主控台印「開發者模式：非生產設定」，畫面最上方常駐同一句的紅色橫幅；開放 `NRFUTIL_PATH` 與畫面上傳 nrfutil。燒錄照常可用。可與 `-check` 併用 |
+| `NRFUTIL_PATH` | 只在 `-dev` 有效：指向要使用的 `nrfutil` 完整路徑，優先於內附的 `3rd` 與 PATH。沒有 `-dev` 而設了這個變數時，程式忽略它、照內附的 `3rd`、PATH 的順序找，主控台與畫面的燒錄軌跡都會顯示「已忽略 NRFUTIL_PATH（需 -dev）」 |
 | `NRF_FACTORY_PROFILE` | 覆寫 app 視窗使用的 Chrome profile 目錄（預設在系統暫存區） |
 
 固定 port 範例：
@@ -268,7 +269,8 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 啟動後確認右上角狀態點：
 
 - **綠燈**：nrfutil、`device` 命令、J-Link 三者皆偵測正常，顯示類似 `nrfutil … · nrfutil-device … · SEGGER J-Link V9.60 OK`（**必須**讀到本機安裝版號；讀不到會紅燈並要求重新安裝 J-Link）。
-- **紅燈**：缺 nrfutil、缺 `device` 命令、或缺 J-Link，畫面會標明缺哪一項；依訊息安裝後**重開程式**。
+- **紅燈**：缺 nrfutil、缺 `device` 命令、或缺 J-Link，畫面會標明缺哪一項；依訊息安裝後**重開程式**。正式啟動（沒有 `-dev`）時，nRF Util 一欄仍顯示目前採用的是哪一份 nrfutil（內附的 `3rd`、PATH 或完整路徑）與「安裝 device 命令」按鈕，但沒有指定 nrfutil 的選取項目，操作員不需要也不能在畫面上換工具；找不到 nrfutil 執行檔時不顯示採用哪一份，改為顯示「找不到 nrfutil，請聯絡工程人員」，找得到但缺 `device` 命令或 J-Link 時只顯示原本的狀態說明。
+- **紅色橫幅「開發者模式：非生產設定」**：程式以 `-dev` 啟動，只用於工程人員除錯。這時 nRF Util 一欄有指定 nrfutil 的選取項目。產線上看到這條橫幅時請聯絡工程人員。
 
 正常燒錄操作順序：
 
@@ -291,9 +293,11 @@ nrfutil 燒錄時不輸出進度，所以燒錄進行中的按鈕會顯示已經
 
 | 現象 | 可能原因 | 處理 |
 |------|----------|------|
-| 狀態紅：找不到 nrfutil | 未安裝或未進 PATH | 依 A.2 節安裝；或設定 `NRFUTIL_PATH` |
+| 狀態紅：找不到 nrfutil；畫面顯示「找不到 nrfutil，請聯絡工程人員」 | 內附的 `3rd` 不在執行檔旁或上一層，PATH 上也沒有 nrfutil | 由工程人員把 nrfutil 放回內附的 `3rd`，或依 A.2 節安裝並放進 PATH；除錯時可改以 `-dev` 啟動，再設定 `NRFUTIL_PATH` 或在畫面上傳 |
+| 主控台或燒錄軌跡出現「已忽略 NRFUTIL_PATH（需 -dev）」 | 沒有 `-dev` 時不採用 `NRFUTIL_PATH` | 改用內附的 `3rd` 或 PATH 上的 nrfutil 並移除這個變數；除錯時才加 `-dev` |
 | 狀態紅：缺少 device command | 只裝了 core | `nrfutil install device` |
-| 指定 nrfutil 時出現「不是 nrfutil 執行檔」 | 上傳的不是本平台的執行檔，例如腳本、捷徑或另一個平台的 nrfutil | 改選本平台的 nrfutil（Windows 為 nrfutil.exe）；或設定 `NRFUTIL_PATH` |
+| 以腳本直接呼叫上傳 API 時回 403「上傳 nrfutil 只在開發者模式（-dev）開放」 | 沒有 `-dev` 時不接受上傳（畫面上不顯示選取項目） | 以 `-dev` 重新啟動，或改用內附的 `3rd` 或 PATH 上的 nrfutil |
+| 指定 nrfutil 時出現「不是 nrfutil 執行檔」 | 上傳的不是本平台的執行檔，例如腳本、捷徑或另一個平台的 nrfutil | 改選本平台的 nrfutil（Windows 為 nrfutil.exe）；或在 `-dev` 下設定 `NRFUTIL_PATH` |
 | 狀態紅：找不到 J-Link | 未裝 J-Link Software | 依 A.3 節安裝並確認 PATH |
 | 燒錄失敗：找不到 J-Link | USB 未接或驅動異常 | 重新插拔、以 `nrfutil device list --traits jlink` 檢查 |
 | 燒錄失敗：找到多個 J-Link | 同時接了兩顆以上 probe | 只留一顆再燒 |

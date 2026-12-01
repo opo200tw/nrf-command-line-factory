@@ -13,6 +13,7 @@ import (
 func TestToolUploadResponseIsNotBusy(t *testing.T) {
 	isolateTemp(t)
 	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
+	application.devMode = true
 	application.probe = func(string) toolStatus {
 		return toolStatus{ready: true, deviceReady: true, message: "工具就緒"}
 	}

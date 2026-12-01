@@ -137,7 +137,7 @@ func launchApp(t *testing.T, writeSeconds string, sharedPipe bool, stateDir stri
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command(binary, "-no-browser", "-addr", "127.0.0.1:0")
+	cmd := exec.Command(binary, "-dev", "-no-browser", "-addr", "127.0.0.1:0")
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(os.Environ(),
 		"NRFUTIL_PATH="+script,
@@ -507,7 +507,7 @@ func TestNonLoopbackAddrRefusesToStart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command(binary, "-no-browser", "-addr", "0.0.0.0:0")
+	cmd := exec.Command(binary, "-dev", "-no-browser", "-addr", "0.0.0.0:0")
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(os.Environ(),
 		"NRFUTIL_PATH="+script,

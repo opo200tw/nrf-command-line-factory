@@ -41,7 +41,7 @@ tel. 886-4-22312859 · fax. 886-4-22362118
 | [SEGGER J-Link Software](https://www.segger.com/downloads/jlink/) | **依 nrfutil 報的 tested 版**（device 2.19.1 對應 **V9.24a**；取法見下節，勿以某台機器現裝版為準） | probe 驅動；`JLinkExe` / `JLink` 在 `PATH` |
 | USB **剛好一顆** J-Link | — | 0 顆或多顆都會在燒錄時報錯 |
 
-可選：`NRFUTIL_PATH` 指向 `nrfutil` 完整路徑。
+可選（只在開發者模式 `-dev` 有效）：`NRFUTIL_PATH` 指向 `nrfutil` 完整路徑。
 
 ```bash
 nrfutil --version
@@ -147,7 +147,8 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 | `-version` | 印出版本（`nRF Factory <version> (<commit>, built <date>)`）後結束程式，不開瀏覽器 |
 | `-check` | 檢查 nrfutil、device 命令、J-Link 軟體與連接的 J-Link，逐項印出結果後結束；全部通過結束碼 0，否則 1。不啟動服務、不開瀏覽器、不連線目標。輸出的格式見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 A.4 節 |
 | `-projects` | 專案根目錄；未指定時依序找執行檔旁與上一層的 `sample` 資料夾，見下方「多專案」 |
-| `NRFUTIL_PATH` | `nrfutil` 不在 `PATH` 時指向完整路徑 |
+| `-dev` | 開發者模式，非生產設定，只給工程人員除錯用：啟動時主控台印「開發者模式：非生產設定」，畫面最上方常駐同一句的紅色橫幅；開放 `NRFUTIL_PATH` 與畫面上傳 nrfutil。燒錄照常可用。可與 `-check` 併用 |
+| `NRFUTIL_PATH` | 只在 `-dev` 有效：指向要使用的 `nrfutil` 完整路徑，優先於內附的 `3rd` 與 PATH。沒有 `-dev` 而設了這個變數時，程式忽略它、照內附的 `3rd`、PATH 的順序找，主控台（含 `-check` 的輸出）與畫面的燒錄軌跡都會顯示「已忽略 NRFUTIL_PATH（需 -dev）」 |
 | `NRF_FACTORY_PROFILE` | 覆寫 app 視窗使用的 Chrome profile 目錄（預設在系統暫存區） |
 
 固定 port 範例：
@@ -241,8 +242,10 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 
 | 現象 | 可能原因 | 處理 |
 |------|----------|------|
-| 狀態紅：找不到 nrfutil | 未安裝或未進 PATH | 安裝 nRF Util；或設 `NRFUTIL_PATH` |
+| 狀態紅：找不到 nrfutil；畫面顯示「找不到 nrfutil，請聯絡工程人員」 | 內附的 `3rd` 不在執行檔旁或上一層，PATH 上也沒有 nrfutil | 由工程人員把 nrfutil 放回內附的 `3rd`，或安裝 nRF Util 並放進 PATH；除錯時可改以 `-dev` 啟動，再設 `NRFUTIL_PATH` 或在畫面上傳 |
+| 主控台或燒錄軌跡出現「已忽略 NRFUTIL_PATH（需 -dev）」 | 沒有 `-dev` 時不採用 `NRFUTIL_PATH` | 改用內附的 `3rd` 或 PATH 上的 nrfutil 並移除這個變數；除錯時才加 `-dev` |
 | 狀態紅：缺少 device command | 只裝了 core | `nrfutil install device` |
+| 以腳本直接呼叫上傳 API 時回 403「上傳 nrfutil 只在開發者模式（-dev）開放」 | 沒有 `-dev` 時不接受上傳（畫面上不顯示選取項目） | 以 `-dev` 重新啟動，或改用內附的 `3rd` 或 PATH 上的 nrfutil |
 | 指定 nrfutil 時出現「不是 nrfutil 執行檔」 | 上傳的不是本平台的執行檔，例如腳本、捷徑或另一個平台的 nrfutil | 改選本平台的 nrfutil（Windows 為 nrfutil.exe）；上傳的檔案存放在程式專用的暫存目錄，程式結束時刪除；強制結束時可能留下，可以手動刪除暫存目錄下 nrf-factory-tool 開頭的目錄 |
 | 狀態紅：找不到 J-Link | 未裝 J-Link Software | 安裝 SEGGER 套件並確認 PATH |
 | 燒錄失敗：找不到 J-Link | USB 未接或驅動異常 | 重插、檢查 `device list` |

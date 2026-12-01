@@ -98,6 +98,7 @@ func TestConcurrentOperationsAreMutuallyExclusive(t *testing.T) {
 		return errors.New("unexpected command")
 	}
 	application := newApp("nrfutil", runner, true, "ready")
+	application.devMode = true
 	application.probe = func(string) toolStatus {
 		gate.enter("tool")
 		return toolStatus{ready: true, deviceReady: true, message: "fake ready"}

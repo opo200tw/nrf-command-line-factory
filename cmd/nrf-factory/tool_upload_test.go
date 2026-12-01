@@ -46,6 +46,7 @@ func TestToolUploadWithoutFileField(t *testing.T) {
 	tempDir := isolateTemp(t)
 	var probeCalls atomic.Int32
 	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
+	application.devMode = true
 	application.probe = func(string) toolStatus {
 		probeCalls.Add(1)
 		return toolStatus{ready: true}
@@ -107,6 +108,7 @@ func TestToolUploadOverSizeLimit(t *testing.T) {
 	tempDir := isolateTemp(t)
 	var probeCalls atomic.Int32
 	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
+	application.devMode = true
 	application.probe = func(string) toolStatus {
 		probeCalls.Add(1)
 		return toolStatus{ready: true}

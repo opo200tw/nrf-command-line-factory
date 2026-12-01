@@ -107,6 +107,7 @@ func TestFinishedHandlerDoesNotReleaseLaterOperation(t *testing.T) {
 				return nil
 			}
 			application := newApp("nrfutil", runner, true, "ready")
+			application.devMode = true
 			application.probe = func(string) toolStatus {
 				return toolStatus{ready: true, deviceReady: true, message: "ready"}
 			}
@@ -235,6 +236,7 @@ func TestHandlerPanicReleasesBusy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateTemp(t)
 			application := newApp("nrfutil", panicRunner, true, "ready")
+			application.devMode = true
 			func() {
 				defer func() {
 					if recovered := recover(); recovered != boom {
