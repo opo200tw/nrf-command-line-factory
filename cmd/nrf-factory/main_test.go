@@ -15,6 +15,8 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -658,4 +660,206 @@ func TestToolUploadSetsCommand(t *testing.T) {
 		t.Fatalf("probed %q != command %q", probed, state.Command)
 	}
 	_ = os.Remove(state.Command)
+}
+
+// isolateTemp points os.TempDir at a per-test directory so temp-file leaks are
+// attributable to the test that made them. TMPDIR covers Unix, TMP Windows.
+func isolateTemp(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("TMP", dir)
+	return dir
+}
+
+func toolRequest(t *testing.T, filename, content string) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("tool", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(part, content); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/tool", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	return request
+}
+
+// While a flash is in its program stage every other mutating endpoint must be
+// turned away with 409, without running nrfutil, without touching the counters
+// and without releasing the running flash's busy lock.
+func TestRunningFlashRejectsEveryOtherRequest(t *testing.T) {
+	tempDir := isolateTemp(t)
+	programStarted := make(chan struct{})
+	releaseProgram := make(chan struct{})
+	var release sync.Once
+	t.Cleanup(func() { release.Do(func() { close(releaseProgram) }) })
+
+	var runnerCalls, probeCalls atomic.Int32
+	runner := func(_ context.Context, _ string, args []string, output io.Writer) error {
+		runnerCalls.Add(1)
+		switch args[1] {
+		case "list":
+			_, _ = io.WriteString(output, oneJLink)
+			return nil
+		case "program":
+			close(programStarted)
+			<-releaseProgram
+			return nil
+		default:
+			return errors.New("unexpected command")
+		}
+	}
+	application := newApp("nrfutil", runner, true, "ready")
+	application.probe = func(string) toolStatus {
+		probeCalls.Add(1)
+		return toolStatus{ready: true, deviceReady: true, message: "probed"}
+	}
+
+	flashRecorder := httptest.NewRecorder()
+	handlerDone := make(chan struct{})
+	go func() {
+		application.handleFlash(flashRecorder, flashRequest(t, "R", "app.hex", ":00000001FF\n"))
+		close(handlerDone)
+	}()
+	select {
+	case <-programStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("program stage did not start")
+	}
+	callsWhileRunning := runnerCalls.Load()
+
+	rejected := []struct {
+		name    string
+		handler http.HandlerFunc
+		request *http.Request
+	}{
+		{"second flash", application.handleFlash, flashRequest(t, "L", "other.hex", ":00000001FF\n")},
+		{"reset", application.handleReset, httptest.NewRequest(http.MethodPost, "/api/reset", nil)},
+		{"detect", application.handleDetect, httptest.NewRequest(http.MethodPost, "/api/detect", nil)},
+		{"install-device", application.handleInstallDevice, httptest.NewRequest(http.MethodPost, "/api/install-device", nil)},
+		{"tool", application.handleTool, toolRequest(t, "nrfutil", "fake-binary")},
+	}
+	for _, tc := range rejected {
+		recorder := httptest.NewRecorder()
+		tc.handler(recorder, tc.request)
+		if recorder.Code != http.StatusConflict {
+			t.Errorf("%s: status = %d, want %d, body = %s", tc.name, recorder.Code, http.StatusConflict, recorder.Body.String())
+		}
+		if !application.isBusy() {
+			t.Fatalf("%s: rejected request released the running flash's busy lock", tc.name)
+		}
+		if got := runnerCalls.Load(); got != callsWhileRunning {
+			t.Errorf("%s: nrfutil ran %d extra time(s) while a flash was in progress", tc.name, got-callsWhileRunning)
+		}
+	}
+	if got := probeCalls.Load(); got != 0 {
+		t.Errorf("preflight probe ran %d time(s) while a flash was in progress", got)
+	}
+	if command := application.currentCommand(); command != "nrfutil" {
+		t.Errorf("command changed to %q while a flash was in progress", command)
+	}
+	if _, err := os.Stat(filepath.Join(tempDir, "nrf-factory-nrfutil")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("rejected tool upload was still written to disk (stat err = %v)", err)
+	}
+
+	stateRecorder := httptest.NewRecorder()
+	application.handleState(stateRecorder, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	var during snapshot
+	if err := json.Unmarshal(stateRecorder.Body.Bytes(), &during); err != nil {
+		t.Fatal(err)
+	}
+	if !during.Busy || during.LeftCount != 0 || during.RightCount != 0 {
+		t.Errorf("state during flash = %+v, want busy with both counts 0", during)
+	}
+
+	release.Do(func() { close(releaseProgram) })
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("flash handler did not return")
+	}
+
+	events := decodeEvents(t, flashRecorder.Body.Bytes())
+	last := events[len(events)-1]
+	if !last.Done || !last.Success || last.State == nil ||
+		last.State.RightCount != 1 || last.State.LeftCount != 0 || last.State.Busy {
+		t.Fatalf("last event = %+v, state = %+v", last, last.State)
+	}
+	if application.isBusy() {
+		t.Fatal("still busy after the flash finished")
+	}
+
+	resetRecorder := httptest.NewRecorder()
+	application.handleReset(resetRecorder, httptest.NewRequest(http.MethodPost, "/api/reset", nil))
+	if resetRecorder.Code != http.StatusOK {
+		t.Fatalf("reset after flash: status = %d, body = %s", resetRecorder.Code, resetRecorder.Body.String())
+	}
+}
+
+// The uploaded firmware is only allowed to exist on disk for the duration of
+// the nrfutil call; every exit path of handleFlash must remove it.
+func TestFlashRemovesTemporaryFirmware(t *testing.T) {
+	const content = ":00000001FF\n"
+	cases := []struct {
+		name       string
+		body       string
+		programErr error
+		wantStatus int
+		wantRun    bool
+	}{
+		{name: "success", body: content, wantStatus: http.StatusOK, wantRun: true},
+		{name: "program failure", body: content, programErr: errors.New("exit status 1"), wantStatus: http.StatusOK, wantRun: true},
+		{name: "empty upload", body: "", wantStatus: http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := isolateTemp(t)
+			var firmwarePath string
+			runner := func(_ context.Context, _ string, args []string, output io.Writer) error {
+				if args[1] == "list" {
+					_, _ = io.WriteString(output, oneJLink)
+					return nil
+				}
+				firmwarePath = args[indexOf(args, "--firmware")+1]
+				onDisk, err := os.ReadFile(firmwarePath)
+				if err != nil {
+					t.Errorf("temporary firmware unreadable during program: %v", err)
+				} else if string(onDisk) != tc.body {
+					t.Errorf("temporary firmware = %q, want %q", onDisk, tc.body)
+				}
+				return tc.programErr
+			}
+			application := newApp("nrfutil", runner, true, "ready")
+
+			recorder := httptest.NewRecorder()
+			application.handleFlash(recorder, flashRequest(t, "L", "app.hex", tc.body))
+
+			if recorder.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d, body = %s", recorder.Code, tc.wantStatus, recorder.Body.String())
+			}
+			if (firmwarePath != "") != tc.wantRun {
+				t.Fatalf("program ran = %v, want %v", firmwarePath != "", tc.wantRun)
+			}
+			if tc.wantRun && filepath.Dir(firmwarePath) != tempDir && runtime.GOOS != "windows" {
+				t.Fatalf("temporary firmware %q is outside the isolated temp dir %q", firmwarePath, tempDir)
+			}
+			leftovers, err := filepath.Glob(filepath.Join(tempDir, "nrf-factory-*.hex"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(leftovers) != 0 {
+				t.Fatalf("temporary firmware left behind: %v", leftovers)
+			}
+			if application.isBusy() {
+				t.Fatal("still busy after the handler returned")
+			}
+		})
+	}
 }

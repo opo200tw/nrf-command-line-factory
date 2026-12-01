@@ -295,6 +295,10 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 	a.toolReady = status.ready
 	a.deviceReady = status.deviceReady
 	a.toolMessage = status.message
+	// Release busy before the snapshot is written, so the response reports the
+	// idle state the server is actually in; the deferred clearBusy still covers
+	// the early returns above.
+	a.busy = false
 	a.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, a.currentSnapshot())
