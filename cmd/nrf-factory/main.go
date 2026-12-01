@@ -1162,9 +1162,9 @@ func (a *app) beginFlash() (uint64, bool) {
 	return a.busyGen, true
 }
 
-// stopAccepting refuses every operation that has not started yet. main calls it
-// when shutdown begins, so a request still uploading at that moment cannot
-// start nrfutil after main has already decided nothing is running.
+// stopAccepting refuses every operation that has not started yet. runStop calls
+// it when shutdown begins, so a request still uploading at that moment cannot
+// start nrfutil after runStop has already decided nothing is running.
 func (a *app) stopAccepting() {
 	a.mu.Lock()
 	a.stopping = true
