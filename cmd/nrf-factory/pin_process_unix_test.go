@@ -330,6 +330,8 @@ func TestProductionStartsWithPinnedNRFUtilAndRefusesItOnceChanged(t *testing.T) 
 	}
 	if calls, err := os.ReadFile(marker); err != nil || len(calls) == 0 {
 		t.Fatalf("the pinned nrfutil was not run at startup: %v", err)
+	} else if strings.Contains(string(calls), "device-info") {
+		t.Errorf("a normal start ran device-info; calls:\n%s", calls)
 	}
 
 	data, err := os.ReadFile(script)

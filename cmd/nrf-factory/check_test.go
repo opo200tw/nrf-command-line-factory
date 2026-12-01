@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 var readyStatus = toolStatus{
@@ -29,9 +30,26 @@ type fakeList struct {
 	output string
 	err    error
 	t      *testing.T
+
+	infoCalls  [][]string
+	infoOutput string
+	infoErr    error
+	infoBlock  bool
 }
 
 func (f *fakeList) run(ctx context.Context, _ string, args []string, output io.Writer) error {
+	if len(args) > 1 && args[1] == "device-info" {
+		f.infoCalls = append(f.infoCalls, args)
+		if _, ok := ctx.Deadline(); !ok {
+			f.t.Error("device-info ran without a deadline")
+		}
+		_, _ = io.WriteString(output, f.infoOutput)
+		if f.infoBlock {
+			<-ctx.Done()
+			return errors.New("signal: killed")
+		}
+		return f.infoErr
+	}
 	f.calls++
 	want := []string{"device", "list", "--traits", "jlink", "--json"}
 	if !reflect.DeepEqual(args, want) {
@@ -80,10 +98,90 @@ func TestRunCheckAllPass(t *testing.T) {
 		"[PASS] J-Link 軟體：V9.24a",
 		"[INFO] J-Link 建議版本：V9.24a",
 		"[PASS] J-Link：000000000123",
+		"[PASS] J-Link 可連線，目標有回應",
 		"檢查通過",
 	})
 	if list.calls != 1 {
 		t.Fatalf("list calls = %d, want 1", list.calls)
+	}
+	want := [][]string{{"device", "device-info", "--serial-number", "000000000123"}}
+	if !reflect.DeepEqual(list.infoCalls, want) {
+		t.Fatalf("device-info calls = %v, want %v", list.infoCalls, want)
+	}
+}
+
+func TestRunCheckJLinkConnect(t *testing.T) {
+	prev := checkConnectTimeout
+	checkConnectTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { checkConnectTimeout = prev })
+	exit1 := errors.New("exit status 1")
+	cases := []struct {
+		name   string
+		list   fakeList
+		wantOK bool
+		want   string
+	}{
+		{"connected", fakeList{infoOutput: "{}\n"}, true, checkConnectOK},
+		{"cannot connect", fakeList{infoOutput: "Error: Cannot connect to the probe/programmer\n", infoErr: exit1}, false, checkConnectFailed},
+		{"no emulator", fakeList{infoOutput: "Error: No emulator with connection info\n", infoErr: exit1}, false, checkConnectFailed},
+		{"serial gone", fakeList{infoOutput: "Error: No devices with requested serial number(s) or trait(s) found\n", infoErr: exit1}, false, checkConnectFailed},
+		{"timed out", fakeList{infoBlock: true}, false, checkConnectTimedOut},
+		{"target unpowered", fakeList{infoOutput: "Error: Failed to configure Coresight (LOW_VOLTAGE)\n", infoErr: exit1}, true, checkConnectNoTarget},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			list := tc.list
+			list.output = oneJLink
+			ok, lines := runCheckWith(t, readyStatus, "", &list)
+			if ok != tc.wantOK {
+				t.Fatalf("runCheck = %v, want %v", ok, tc.wantOK)
+			}
+			summary := "檢查通過"
+			if !tc.wantOK {
+				summary = "檢查未通過"
+			}
+			assertCheckLines(t, lines, []string{
+				"[PASS] nrfutil：/opt/nrfutil · nrfutil 8.0.0",
+				"[PASS] nrfutil device：nrfutil-device 2.8.0",
+				"[PASS] J-Link 軟體：V9.24a",
+				"[PASS] J-Link：000000000123",
+				tc.want,
+				summary,
+			})
+			if len(list.infoCalls) != 1 {
+				t.Fatalf("device-info calls = %d, want 1", len(list.infoCalls))
+			}
+		})
+	}
+}
+
+func TestCheckConnectResult(t *testing.T) {
+	exit1 := errors.New("exit status 1")
+	cases := []struct {
+		name     string
+		err      error
+		timedOut bool
+		output   string
+		wantOK   bool
+		want     string
+	}{
+		{"success", nil, false, "", true, checkConnectOK},
+		{"success with warning text", nil, false, "Cannot connect to the probe/programmer\n", true, checkConnectOK},
+		{"cannot connect", exit1, false, "[error] Cannot connect to the probe/programmer", false, checkConnectFailed},
+		{"no emulator", exit1, false, "No emulator with connection info", false, checkConnectFailed},
+		{"serial not found", exit1, false, "No devices with requested serial number(s) or trait(s) found", false, checkConnectFailed},
+		{"timeout", exit1, true, "", false, checkConnectTimedOut},
+		{"timeout after open failure text", exit1, true, "Cannot connect to the probe/programmer", false, checkConnectTimedOut},
+		{"low voltage", exit1, false, "Failed to configure Coresight: LOW_VOLTAGE", true, checkConnectNoTarget},
+		{"silent failure", exit1, false, "", true, checkConnectNoTarget},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ok, line := checkConnectResult(tc.err, tc.timedOut, []byte(tc.output))
+			if ok != tc.wantOK || line != tc.want {
+				t.Fatalf("checkConnectResult = (%v, %q), want (%v, %q)", ok, line, tc.wantOK, tc.want)
+			}
+		})
 	}
 }
 
@@ -112,8 +210,8 @@ func TestRunCheckNRFUtilMissing(t *testing.T) {
 		"[FAIL] J-Link：無法檢查（nrfutil 未就緒）",
 		"檢查未通過",
 	})
-	if list.calls != 0 {
-		t.Fatalf("list ran %d time(s) although nrfutil is not ready", list.calls)
+	if list.calls != 0 || len(list.infoCalls) != 0 {
+		t.Fatalf("list ran %d time(s), device-info %d time(s) although nrfutil is not ready", list.calls, len(list.infoCalls))
 	}
 }
 
@@ -135,8 +233,8 @@ func TestRunCheckDeviceMissing(t *testing.T) {
 		"[FAIL] J-Link：無法檢查（nrfutil 未就緒）",
 		"檢查未通過",
 	})
-	if list.calls != 0 {
-		t.Fatalf("list ran %d time(s) although the device command is missing", list.calls)
+	if list.calls != 0 || len(list.infoCalls) != 0 {
+		t.Fatalf("list ran %d time(s), device-info %d time(s) although the device command is missing", list.calls, len(list.infoCalls))
 	}
 }
 
@@ -159,6 +257,9 @@ func TestRunCheckJLinkSoftwareMissing(t *testing.T) {
 		"[PASS] J-Link：000000000123",
 		"檢查未通過",
 	})
+	if len(list.infoCalls) != 0 {
+		t.Fatalf("device-info ran %d time(s) although the J-Link software check failed", len(list.infoCalls))
+	}
 }
 
 func TestRunCheckJLinkEnumeration(t *testing.T) {
@@ -189,6 +290,9 @@ func TestRunCheckJLinkEnumeration(t *testing.T) {
 			})
 			if list.calls != 1 {
 				t.Fatalf("list calls = %d, want 1", list.calls)
+			}
+			if len(list.infoCalls) != 0 {
+				t.Fatalf("device-info ran %d time(s) without exactly one J-Link", len(list.infoCalls))
 			}
 		})
 	}
@@ -250,6 +354,7 @@ exit 1
 		"[PASS] nrfutil device：nrfutil-device 2.8.0\n" +
 		"[PASS] J-Link 軟體：V7.94\n" +
 		"[PASS] J-Link：000000000123\n" +
+		"[PASS] J-Link 可連線，目標有回應\n" +
 		"檢查通過\n"
 	if out.String() != want {
 		t.Fatalf("output:\n%s\nwant:\n%s", out.String(), want)

@@ -11,6 +11,16 @@ import (
 
 const checkListTimeout = 30 * time.Second
 
+var checkConnectTimeout = 10 * time.Second
+
+const (
+	checkConnectOK       = "[PASS] J-Link 可連線，目標有回應"
+	checkConnectFailed   = "[FAIL] J-Link 列得到但無法連線：請重新插拔 J-Link 的 USB，並確認沒有其他程式正在使用它"
+	checkConnectTimedOut = "[FAIL] J-Link 連線逾時：請重新插拔 J-Link 的 USB 後再檢查一次"
+	checkConnectNoTarget = "[INFO] J-Link 可連線，但目標沒有回應（沒接板子或板子沒上電時屬正常）"
+	checkSerialNotFound  = "no devices with requested serial number"
+)
+
 func runCheck(command string, probe func(string) toolStatus, testedJLink func(string) string, run commandRunner, out io.Writer) bool {
 	passed := true
 	report := func(ok bool, item, detail string) {
@@ -62,6 +72,13 @@ func runCheck(command string, probe func(string) toolStatus, testedJLink func(st
 			report(false, "J-Link", "找到多個 J-Link，請只保留一個："+strings.Join(serials, ", "))
 		default:
 			report(true, "J-Link", serials[0])
+			if passed {
+				ok, line := checkConnectJLink(command, serials[0], run)
+				_, _ = fmt.Fprintln(out, line)
+				if !ok {
+					passed = false
+				}
+			}
 		}
 	} else {
 		report(false, "J-Link", notReady)
@@ -91,4 +108,26 @@ func checkListJLinks(command string, run commandRunner) ([]string, error) {
 		return nil, fmt.Errorf("無法列舉 J-Link: %w", err)
 	}
 	return serials, nil
+}
+
+func checkConnectJLink(command, serial string, run commandRunner) (bool, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), checkConnectTimeout)
+	defer cancel()
+	var output bytes.Buffer
+	// device-info reads the target's identity over SWD without resetting or halting it (measured 2026-12-02, nrfutil-device 2.19.1 and 2.19.4).
+	err := run(ctx, command, []string{"device", "device-info", "--serial-number", serial}, &output)
+	return checkConnectResult(err, ctx.Err() != nil, output.Bytes())
+}
+
+func checkConnectResult(err error, timedOut bool, output []byte) (bool, string) {
+	switch {
+	case err == nil:
+		return true, checkConnectOK
+	case timedOut:
+		return false, checkConnectTimedOut
+	case probeOpenFailed(output) || strings.Contains(strings.ToLower(string(output)), checkSerialNotFound):
+		return false, checkConnectFailed
+	default:
+		return true, checkConnectNoTarget
+	}
 }
