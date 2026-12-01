@@ -1941,30 +1941,44 @@ func main() {
 		browserClosed = session.done
 	}
 
+	if code := runStop(application, session, server, sigCh, browserClosed, serveErr, shutdownWaitLimit, os.Stdout); code != 0 {
+		os.Exit(code)
+	}
+}
+
+type stopSession interface {
+	kill()
+}
+
+type stopServer interface {
+	Shutdown(ctx context.Context) error
+}
+
+func runStop(a *app, session stopSession, server stopServer, sig <-chan os.Signal, browserClosed <-chan struct{}, serveErr <-chan error, waitLimit time.Duration, out io.Writer) int {
 	select {
 	case <-browserClosed:
-		fmt.Println("app 視窗已關閉，停止服務")
-	case s := <-sigCh:
-		fmt.Printf("收到 %s，停止服務\n", s)
+		fmt.Fprintln(out, "app 視窗已關閉，停止服務")
+	case s := <-sig:
+		fmt.Fprintf(out, "收到 %s，停止服務\n", s)
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Print(err)
 		}
 	}
 
-	application.stopAccepting()
+	a.stopAccepting()
 	forced := false
-	if application.isBusy() {
-		fmt.Println("作業仍在進行，等待完成後才停止（再按一次 Ctrl+C 可強制停止）")
-		if reason := waitUntilIdle(application, sigCh, shutdownWaitLimit, os.Stdout); reason != "" {
+	if a.isBusy() {
+		fmt.Fprintln(out, "作業仍在進行，等待完成後才停止（再按一次 Ctrl+C 可強制停止）")
+		if reason := waitUntilIdle(a, sig, waitLimit, out); reason != "" {
 			forced = true
-			fmt.Println(reason + "，強制停止：中止 nrfutil；若正在燒錄，目標可能只寫入一部分，請重新燒錄")
-			application.abortOperations()
+			fmt.Fprintln(out, reason+"，強制停止：中止 nrfutil；若正在燒錄，目標可能只寫入一部分，請重新燒錄")
+			a.abortOperations()
 			// Wait for the aborted handler to reap nrfutil and release busy (a
 			// nil signal channel means only the grace period ends the wait).
 			// server.Shutdown below then lets that handler send its final
 			// event and run its cleanup, which deletes the temporary firmware.
-			if waitUntilIdle(application, nil, abortGrace, io.Discard) != "" {
+			if waitUntilIdle(a, nil, abortGrace, io.Discard) != "" {
 				log.Print("nrfutil 未在期限內結束")
 			}
 		}
@@ -1976,11 +1990,12 @@ func main() {
 		log.Printf("shutdown: %v", err)
 	}
 	cancel()
-	application.removeToolDir()
+	a.removeToolDir()
 	if forced {
 		// A forced stop is not a clean exit; scripts must be able to tell.
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 // waitUntilIdle blocks until no operation is running and returns "". It gives
