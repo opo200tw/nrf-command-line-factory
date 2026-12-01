@@ -27,12 +27,11 @@ const (
 	// projectSchema is the only project profile schema this build understands.
 	projectSchema = 1
 	// projectNameMaxRunes bounds the display name, counted in runes.
-	projectNameMaxRunes     = 40
-	sideRulesMax            = 8
-	sidePatternMaxBytes     = 64
-	versionPatternsMax      = 4
-	versionPatternMaxBytes  = 200
-	versionPatternMaxRepeat = 32
+	projectNameMaxRunes    = 40
+	sideRulesMax           = 8
+	sidePatternMaxBytes    = 64
+	versionPatternsMax     = 4
+	versionPatternMaxBytes = 200
 	// Go 1.27.1 on an Apple M3 Max, one FindSubmatchIndex over 16 MiB of 0x00 or
 	// 'a': 229 instructions ((?s) chain of .{32}) took 19.6 s, 69 took 5.9 s, and
 	// even 6 took 0.43 s. No cap that still admits a 200-byte literal pattern keeps
@@ -206,27 +205,15 @@ func parseVersionPatterns(raw json.RawMessage) ([]*regexp.Regexp, bool) {
 	return patterns, true
 }
 
-// versionPatternBounded checks the parsed tree because Simplify expands counted
-// repeats away; the instruction count uses the same pipeline as regexp.Compile.
+// versionPatternBounded counts instructions with the same pipeline as
+// regexp.Compile, which does not expose its program.
 func versionPatternBounded(source string) bool {
 	re, err := syntax.Parse(source, syntax.Perl)
-	if err != nil || !repeatsBounded(re) {
+	if err != nil {
 		return false
 	}
 	prog, err := syntax.Compile(re.Simplify())
 	return err == nil && len(prog.Inst) <= versionPatternMaxInsts
-}
-
-func repeatsBounded(re *syntax.Regexp) bool {
-	if re.Op == syntax.OpRepeat && (re.Max > versionPatternMaxRepeat || re.Max == -1 && re.Min > versionPatternMaxRepeat) {
-		return false
-	}
-	for _, sub := range re.Sub {
-		if !repeatsBounded(sub) {
-			return false
-		}
-	}
-	return true
 }
 
 // onlyKnownProjectKeys compares keys exactly; encoding/json matches field names

@@ -351,25 +351,44 @@ func TestLoadProjectsAcceptsBoundedVersionPatterns(t *testing.T) {
 	}
 }
 
+func TestLoadProjectsAcceptsCountedRepeatsWithinInstructionLimit(t *testing.T) {
+	sources := []string{"([0-9.]{1,40})", "(a{33})", "(a{1,33})", "(a{33,})", "((?:a{2}){33})"}
+	root := t.TempDir()
+	for i, source := range sources {
+		quoted, err := json.Marshal([]string{source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeProject(t, root, "counted-"+string(rune('a'+i)), `{"schema":1,"name":"Counted","version":{"patterns":`+string(quoted)+`}}`)
+	}
+
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 || len(projects) != len(sources) {
+		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
+	}
+	for i, p := range projects {
+		if len(p.version) != 1 || p.version[0].String() != sources[i] {
+			t.Errorf("%s: version = %v, want %q", p.id, p.version, sources[i])
+		}
+	}
+}
+
 func TestLoadProjectsRejectsInvalidVersion(t *testing.T) {
 	cases := map[string]string{
-		"empty-patterns":  `{"patterns":[]}`,
-		"no-patterns":     `{}`,
-		"too-many":        `{"patterns":["a(1)","a(2)","a(3)","a(4)","a(5)"]}`,
-		"bad-regexp":      `{"patterns":["FWVER=([0-9]+"]}`,
-		"no-group":        `{"patterns":["FWVER=[0-9.]+"]}`,
-		"two-groups":      `{"patterns":["FWVER=([0-9]+)\\.([0-9]+)"]}`,
-		"too-long":        `{"patterns":["` + strings.Repeat("a", versionPatternMaxBytes-2) + `(b)"]}`,
-		"too-long-bytes":  `{"patterns":["` + strings.Repeat("版", 66) + `(b)"]}`,
-		"repeat-max":      `{"patterns":["(a{33})"]}`,
-		"repeat-range":    `{"patterns":["(a{1,33})"]}`,
-		"repeat-at-least": `{"patterns":["(a{33,})"]}`,
-		"nested-repeat":   `{"patterns":["((?:a{2}){33})"]}`,
-		"too-many-insts":  `{"patterns":["` + instsChain(versionPatternMaxInsts+1) + `"]}`,
-		"empty-pattern":   `{"patterns":[""]}`,
-		"second-broken":   `{"patterns":["FWVER=([0-9.]+)","APPV"]}`,
-		"version-string":  `"FWVER=(.*)"`,
-		"pattern-number":  `{"patterns":[1]}`,
+		"empty-patterns": `{"patterns":[]}`,
+		"no-patterns":    `{}`,
+		"too-many":       `{"patterns":["a(1)","a(2)","a(3)","a(4)","a(5)"]}`,
+		"bad-regexp":     `{"patterns":["FWVER=([0-9]+"]}`,
+		"no-group":       `{"patterns":["FWVER=[0-9.]+"]}`,
+		"two-groups":     `{"patterns":["FWVER=([0-9]+)\\.([0-9]+)"]}`,
+		"too-long":       `{"patterns":["` + strings.Repeat("a", versionPatternMaxBytes-2) + `(b)"]}`,
+		"too-long-bytes": `{"patterns":["` + strings.Repeat("版", 66) + `(b)"]}`,
+		"too-many-insts": `{"patterns":["` + instsChain(versionPatternMaxInsts+1) + `"]}`,
+		"wide-repeats":   `{"patterns":["([0-9]{1,100}[a-z]{1,100})"]}`,
+		"empty-pattern":  `{"patterns":[""]}`,
+		"second-broken":  `{"patterns":["FWVER=([0-9.]+)","APPV"]}`,
+		"version-string": `"FWVER=(.*)"`,
+		"pattern-number": `{"patterns":[1]}`,
 	}
 
 	root := t.TempDir()

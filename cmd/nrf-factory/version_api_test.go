@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -134,15 +135,19 @@ func TestFlashVersionEvents(t *testing.T) {
 	}
 }
 
-func TestFlashVersionOnlyIgnoresNonHexContent(t *testing.T) {
+func TestFlashVersionOnlyNonHexReportsUnknownVersion(t *testing.T) {
 	calls := 0
 	var programmed string
 	application := versionApp(t, firmwareCapturingRunner(&calls, &programmed))
 	content := "FWVER=1.2.3, not a hex file"
 
 	events := flashOK(t, application, projectFlashRequest(t, "versioned", "L", "fw.hex", content))
+	want := []string{"版本 · L 側：準備燒錄 fw.hex", "讀不到韌體版本"}
+	if got := flashMessages(events); len(got) < len(want) || !reflect.DeepEqual(got[:len(want)], want) {
+		t.Fatalf("messages = %q, want prefix %q", got, want)
+	}
 	for _, event := range events {
-		if strings.Contains(event.Message, "韌體版本") || strings.Contains(event.Message, "判定") {
+		if strings.Contains(event.Message, "判定") || strings.Contains(event.Message, "1.2.3") {
 			t.Fatalf("unexpected detection event: %+v", event)
 		}
 	}
@@ -154,28 +159,111 @@ func TestFlashVersionOnlyIgnoresNonHexContent(t *testing.T) {
 	}
 }
 
+const versionTimeoutMessage = "韌體版本判定逾時（樣式過慢），不影響燒錄"
+
 func TestFlashContinuesWhenVersionTimesOut(t *testing.T) {
-	stallVersionDetector(t, 10*time.Millisecond)
+	detectorCalls := stallVersionDetector(t, 10*time.Millisecond)
 	for _, c := range []struct {
 		project string
 		want    []string
 	}{
-		{"versioned", []string{"版本 · L 側：準備燒錄 fw.hex", "讀不到韌體版本"}},
-		{"both", []string{"兩者 · L 側：準備燒錄 fw.hex", "韌體內容判定為 L 側", "讀不到韌體版本"}},
+		{"versioned", []string{"版本 · L 側：準備燒錄 fw.hex", versionTimeoutMessage}},
+		{"both", []string{"兩者 · L 側：準備燒錄 fw.hex", "韌體內容判定為 L 側", versionTimeoutMessage}},
 	} {
 		calls := 0
 		var programmed string
 		application := versionApp(t, firmwareCapturingRunner(&calls, &programmed))
 		firmware := sideHex("SIDE=L FWVER=1.2.3")
+		before := detectorCalls.Load()
 
-		events := flashOK(t, application, projectFlashRequest(t, c.project, "L", "fw.hex", firmware))
-		got := flashMessages(events)
-		if len(got) < len(c.want) || !reflect.DeepEqual(got[:len(c.want)], c.want) {
-			t.Errorf("%s: messages = %q, want prefix %q", c.project, got, c.want)
+		for round := 1; round <= 2; round++ {
+			programmed = ""
+			events := flashOK(t, application, projectFlashRequest(t, c.project, "L", "fw.hex", firmware))
+			got := flashMessages(events)
+			if len(got) < len(c.want) || !reflect.DeepEqual(got[:len(c.want)], c.want) {
+				t.Errorf("%s round %d: messages = %q, want prefix %q", c.project, round, got, c.want)
+			}
+			if programmed != firmware {
+				t.Errorf("%s round %d: programmed = %q", c.project, round, programmed)
+			}
+			if counts := projectCountsOf(*events[len(events)-1].State)[c.project]; counts != [2]int{round, 0} {
+				t.Errorf("%s round %d: counts = %v", c.project, round, counts)
+			}
 		}
-		if calls == 0 || programmed != firmware {
-			t.Errorf("%s: runner calls = %d, programmed = %q", c.project, calls, programmed)
+		if got := detectorCalls.Load() - before; got != 1 {
+			t.Errorf("%s: detector calls = %d, want 1 (the breaker skips the second flash)", c.project, got)
 		}
+	}
+}
+
+// stallLoosePattern stalls only matches that use loosePattern, so one project
+// can time out while another still detects its version.
+func stallLoosePattern(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	release := make(chan struct{})
+	calls := new(atomic.Int32)
+	oldDetector, oldTimeout := versionDetector, versionDetectTimeout
+	versionDetector = func(img *hexImage, patterns []*regexp.Regexp, abort *atomic.Bool) (string, string) {
+		if patterns[0] != loosePattern {
+			return detectVersion(img, patterns, abort)
+		}
+		calls.Add(1)
+		<-release
+		return versionStatusDetected, "9.9.9"
+	}
+	versionDetectTimeout = 10 * time.Millisecond
+	t.Cleanup(func() {
+		close(release)
+		waitVersionSlotsIdle()
+		versionDetector, versionDetectTimeout = oldDetector, oldTimeout
+	})
+	return calls
+}
+
+func TestInspectVersionTimeoutTripsProjectBreaker(t *testing.T) {
+	stalls := stallLoosePattern(t)
+	application := newApp("nrfutil", nil, true, "ready")
+	application.setProjects([]project{
+		{id: "slow", name: "慢專案", version: []*regexp.Regexp{loosePattern}},
+		{id: "fast", name: "快專案", version: []*regexp.Regexp{fwverPattern}},
+	}, nil)
+	handler := application.routes()
+	firmware := sideHex("FWVER=1.2.3;")
+	timeout := inspectResult{sideResult{Status: sideStatusDisabled}, versionStatusTimeout, ""}
+
+	if code, got, body := inspect(t, handler, "slow", firmware); code != http.StatusOK || got != timeout {
+		t.Fatalf("first: status = %d, result = %+v (body %s)", code, got, body)
+	}
+	versionDetectTimeout = time.Hour
+	if code, got, body := inspect(t, handler, "slow", firmware); code != http.StatusOK || got != timeout {
+		t.Fatalf("second: status = %d, result = %+v (body %s)", code, got, body)
+	}
+	if stalls.Load() != 1 {
+		t.Fatalf("slow matches = %d, want 1", stalls.Load())
+	}
+
+	detected := inspectResult{sideResult{Status: sideStatusDisabled}, versionStatusDetected, "1.2.3"}
+	if code, got, body := inspect(t, handler, "fast", firmware); code != http.StatusOK || got != detected {
+		t.Fatalf("other project: status = %d, result = %+v (body %s)", code, got, body)
+	}
+}
+
+func TestInspectVersionBusyDoesNotTripBreaker(t *testing.T) {
+	handler := versionApp(t, nil).routes()
+	firmware := sideHex("FWVER=1.2.3")
+	for i := 0; i < cap(versionSlots); i++ {
+		versionSlots <- struct{}{}
+	}
+	code, got, body := inspect(t, handler, "versioned", firmware)
+	for i := 0; i < cap(versionSlots); i++ {
+		<-versionSlots
+	}
+	if want := (inspectResult{sideResult{Status: sideStatusDisabled}, versionStatusUnknown, ""}); code != http.StatusOK || got != want {
+		t.Fatalf("busy: status = %d, result = %+v (body %s)", code, got, body)
+	}
+	code, got, body = inspect(t, handler, "versioned", firmware)
+	if want := (inspectResult{sideResult{Status: sideStatusDisabled}, versionStatusDetected, "1.2.3"}); code != http.StatusOK || got != want {
+		t.Fatalf("after busy: status = %d, result = %+v (body %s)", code, got, body)
 	}
 }
 

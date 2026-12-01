@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -119,6 +120,9 @@ type projectCounts struct {
 	project
 	leftCount  int
 	rightCount int
+	// versionStalled is shared by every copy so a timeout seen by one request
+	// stops version matching for the project until the program restarts.
+	versionStalled *atomic.Bool
 }
 
 type projectState struct {
@@ -155,7 +159,7 @@ type apiEvent struct {
 func newApp(command string, run commandRunner, ready bool, message string) *app {
 	opCtx, abortOps := context.WithCancel(context.Background())
 	return &app{
-		projects:    []projectCounts{{}},
+		projects:    []projectCounts{{versionStalled: new(atomic.Bool)}},
 		command:     command,
 		run:         run,
 		probe:       preflight,
@@ -177,7 +181,7 @@ func (a *app) setProjects(projects []project, warnings []string) {
 	}
 	a.projects = make([]projectCounts, len(projects))
 	for i, p := range projects {
-		a.projects[i] = projectCounts{project: p}
+		a.projects[i] = projectCounts{project: p, versionStalled: new(atomic.Bool)}
 	}
 }
 
@@ -192,20 +196,20 @@ func (a *app) findProjectLocked(id string) (int, bool) {
 
 // The id may be omitted only while there is a single project; otherwise the
 // request could land on the wrong project's side rules.
-func (a *app) lookupProject(id string) (project, string) {
+func (a *app) lookupProject(id string) (projectCounts, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if id == "" {
 		if len(a.projects) != 1 {
-			return project{}, "請指定專案"
+			return projectCounts{}, "請指定專案"
 		}
-		return a.projects[0].project, ""
+		return a.projects[0], ""
 	}
 	i, ok := a.findProjectLocked(id)
 	if !ok {
-		return project{}, "未知的專案"
+		return projectCounts{}, "未知的專案"
 	}
-	return a.projects[i].project, ""
+	return a.projects[i], ""
 }
 
 // opContext bounds one nrfutil operation. It is detached from the HTTP request
@@ -361,7 +365,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 
 	versionMessage := ""
 	if len(target.side) > 0 || len(target.version) > 0 {
-		result := inspectFirmware(firmware, target)
+		result := inspectFirmware(firmware, target.project, target.versionStalled)
 		if len(target.side) > 0 {
 			if result.Status != sideStatusDetected {
 				writeError(w, http.StatusBadRequest, result.Message)
@@ -375,8 +379,10 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		switch result.VersionStatus {
 		case versionStatusDetected:
 			versionMessage = "韌體版本 " + result.Version
-		case versionStatusUnknown, versionStatusConflict:
+		case versionStatusUnknown, versionStatusConflict, versionStatusInvalid:
 			versionMessage = "讀不到韌體版本"
+		case versionStatusTimeout:
+			versionMessage = "韌體版本判定逾時（樣式過慢），不影響燒錄"
 		}
 		if _, err := firmware.Seek(0, io.SeekStart); err != nil {
 			writeError(w, http.StatusInternalServerError, "無法讀取韌體檔案")
@@ -480,7 +486,7 @@ func (a *app) handleInspect(w http.ResponseWriter, r *http.Request) {
 	}
 	defer firmware.Close()
 
-	writeJSON(w, http.StatusOK, inspectFirmware(firmware, target))
+	writeJSON(w, http.StatusOK, inspectFirmware(firmware, target.project, target.versionStalled))
 }
 
 // handleTool accepts an uploaded nrfutil executable, stores it, points the app
