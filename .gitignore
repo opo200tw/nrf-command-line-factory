@@ -35,7 +35,11 @@ Thumbs.db
 
 # Firmware — external per design, never commit (proprietary images)
 *.hex
+/sample/
 /test/
+
+# Local git worktrees
+/.worktrees/
 
 # Node / Playwright (UI functional tests)
 /node_modules/

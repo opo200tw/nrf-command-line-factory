@@ -6,6 +6,8 @@
 
 Firmware images must remain external files selected at runtime; do not embed them in the application.
 
+Keep sample firmware for local testing under `sample/<project_name>/`, where `<project_name>` is the firmware project the files came from (for example `sample/odi-neurotek-ble-system-fw/LEFT.hex`). `sample/` is git-ignored and must stay out of version control. `test/` holds local scratch such as device backups and analysis notes, also git-ignored.
+
 ## Build, Test, and Development Commands
 
 - `make dist` cross-compiles the release binaries (windows/amd64, darwin/arm64) into `dist/` with version stamping; `make package` also builds the release zips and `SHA256SUMS`. A bare `GOOS=windows GOARCH=amd64 go build -o dist/nrf-factory-windows-amd64.exe ./cmd/nrf-factory` works too but reports version `dev`.
