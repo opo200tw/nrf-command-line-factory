@@ -222,10 +222,11 @@ func TestFlashRejectsNonHex(t *testing.T) {
 
 func TestResetCounts(t *testing.T) {
 	application := newApp("nrfutil", nil, true, "ready")
-	if !application.beginFlash() {
+	gen, ok := application.beginFlash()
+	if !ok {
 		t.Fatal("could not start flash")
 	}
-	application.finishProjectFlash("", "L", true)
+	application.finishProjectFlash(gen, "", "L", true)
 
 	request := httptest.NewRequest(http.MethodPost, "/api/reset", nil)
 	recorder := httptest.NewRecorder()
@@ -502,7 +503,7 @@ func TestDetectDevice(t *testing.T) {
 
 func TestDetectRejectedWhileBusy(t *testing.T) {
 	application := newApp("nrfutil", nil, true, "ready")
-	if !application.beginFlash() {
+	if _, ok := application.beginFlash(); !ok {
 		t.Fatal("could not start flash")
 	}
 

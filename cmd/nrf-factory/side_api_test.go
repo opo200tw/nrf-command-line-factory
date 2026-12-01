@@ -144,10 +144,11 @@ func TestInspectRejectsBadRequests(t *testing.T) {
 func TestInspectIgnoresBusyAndStopping(t *testing.T) {
 	application := sideApp(t, nil)
 	handler := application.routes()
-	if !application.beginFlash() {
+	gen, ok := application.beginFlash()
+	if !ok {
 		t.Fatal("could not start flash")
 	}
-	defer application.clearBusy()
+	defer application.clearBusy(gen)
 
 	want := sideResult{Status: "detected", Side: "R", Message: "韌體判定為 R 側"}
 	if code, got, body := inspect(t, handler, "sided", sideHex("SIDE=R")); code != http.StatusOK || got != want {

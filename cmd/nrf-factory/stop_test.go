@@ -384,10 +384,10 @@ func TestWaitUntilIdle(t *testing.T) {
 
 	t.Run("returns empty once the operation finishes", func(t *testing.T) {
 		application := newApp("nrfutil", nil, true, "ready")
-		application.beginFlash()
+		gen, _ := application.beginFlash()
 		go func() {
 			time.Sleep(120 * time.Millisecond)
-			application.clearBusy()
+			application.clearBusy(gen)
 		}()
 		begin := time.Now()
 		if reason := waitUntilIdle(application, make(chan os.Signal), time.Minute); reason != "" {
