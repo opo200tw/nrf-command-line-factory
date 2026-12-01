@@ -11,8 +11,14 @@
 
 ## 驗收條件
 - [ ] 評估 nrfutil 的 JSON 輸出是否帶進度事件
-- [ ] 畫面在燒錄期間顯示經過時間或進度
-- [ ] 逾時前有明顯提示
+- [x] 畫面在燒錄期間顯示經過時間或進度
+- [x] 逾時前有明顯提示
+
+## 進度
+
+- 已實作經過時間：燒錄與安裝 device 命令進行中，按鈕顯示已經過的秒數；等滿 30 秒時 log 顯示「已等待 30 秒，nrfutil 仍在執行…」，到逾時上限的八成時顯示一次即將逾時的提示。逾時上限由 `/api/state` 的回應提供。測試在 tests/flash-progress.spec.ts。
+- nrfutil JSON 輸出是否帶進度事件：repo 內沒有評估紀錄，未勾。
+- 待測：實機燒錄時按鈕秒數的實際顯示。
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go, cmd/nrf-factory/web/index.html

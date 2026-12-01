@@ -23,6 +23,7 @@
 | Windows 上的工具偵測 | 在 VM 安裝 nrfutil（含 `nrfutil install device`）與 J-Link 後啟動程式，看狀態是否就緒 | 3 VM 或實機 | 需要真的安裝流程與 Windows 版工具 |
 | Windows 上的實機燒錄 | 把 J-Link 切進 VM 後偵測、燒 L、燒 R、清除計數，並以 nrfutil 獨立驗證映像；強制停止與恢復也在這裡做 | 3 VM 或實機 | 需要 USB 裝置與 J-Link 驅動 |
 | 真 nrfutil 與 probe 的行為（任一作業系統） | 接上 J-Link 與目標板實際燒錄：強制停止後 probe 重新列舉的空窗、以 nrfutil 獨立驗證映像、probe 被其他程式佔用時的錯誤 | 3 VM 或實機 | 假 nrfutil 重現不了真工具的多層行程、訊號行為與 probe 的 USB 行為 |
+| 專案設定檔對真實韌體與目標板的結果（任一作業系統） | 用 `-projects` 指向放了專案設定檔的資料夾後啟動：`erase` 為 `all` 的專案實際燒錄，確認先整片抹除再燒錄成功；開機區受保護的板子在 `ranges` 下出現受保護區的提示、改成 `all` 後能燒；逐一選真實韌體檔，確認側別判定與版本樣式讀出的版本正確；燒錄中按鈕的秒數隨時間增加。各訊息的預期文字見 docs/PROJECT-PROFILES.md | 3 VM 或實機 | 抹除與受保護區需要真的 nrfutil 與目標板；側別與版本的結果取決於真實韌體檔的內容，自動測試只用人工產生的 `.hex` |
 
 ## 第一層：Mac 上就能做
 

@@ -126,6 +126,10 @@ release zip 解壓後的結構與原始碼倉庫一致：執行檔在 `dist/`，
 ```text
 CHANGELOG.md
 docs/INSTALL-AND-RUN.md
+docs/PROJECT-PROFILES.md
+3rd/
+  nrfutil.exe                        （Windows 版才有）
+  nrfutil                            （macOS 版才有）
 dist/
   nrf-factory-windows-amd64.exe      （Windows 版才有）
   nrf-factory-darwin-arm64           （macOS 版才有）
@@ -176,9 +180,18 @@ dist/
 
 #### 專案設定檔
 
-工站要燒多個韌體專案時，可以為每個專案準備一份專案設定檔 `project.json`，放在專案根目錄下各專案自己的資料夾。專案根目錄用 `-projects` 指定；未指定時程式依序找執行檔旁的 `sample` 資料夾、上一層的 `sample` 資料夾（release zip 解壓後執行檔在 `dist\`，因此就是解壓目錄根層的 `sample`）。都找不到時沒有專案設定檔，畫面與操作和 1.0 相同。
+工站要燒多個韌體專案時，可以為每個專案準備一份專案設定檔 `project.json`，放在專案根目錄下各專案自己的資料夾。專案根目錄用 `-projects` 指定；未指定時程式依序找執行檔旁的 `sample` 資料夾、上一層的 `sample` 資料夾（release zip 解壓後執行檔在 `dist\`，因此就是解壓目錄根層的 `sample`）。都找不到時沒有專案設定檔，畫面沒有專案切換列，操作流程和 1.0 相同。
 
-啟動時主控台會列出載入的專案；被略過的專案會在主控台與畫面 log 顯示警告與原因。設定檔的寫法與警告訊息的處理方式見 [PROJECT-PROFILES.md](PROJECT-PROFILES.md)。
+啟動時主控台會列出載入的專案；被略過的專案會在主控台與畫面 log 顯示警告與原因。
+
+專案設定檔可能讓操作員看到的變化：
+
+- 專案超過一個時，畫面上方有專案切換列，L / R 成功計數依專案分開。切換專案會清空已選的韌體；燒錄中不能切換。
+- 專案設有側別規則時，選檔後畫面自動判定並選好 L 或 R，另一側的按鈕停用。判定不出來時兩側按鈕與開始燒錄按鈕都停用，log 以紅字說明原因，請改選正確的韌體檔。
+- 專案設有版本樣式時，檔案提示與燒錄軌跡會顯示韌體版本，或顯示讀不到版本；讀不到版本不影響燒錄。
+- 專案設為整片抹除時，燒錄軌跡先顯示「整片抹除…」再燒錄。
+
+設定檔的寫法、各種判定結果的訊息與警告訊息的處理方式見 [PROJECT-PROFILES.md](PROJECT-PROFILES.md)，release zip 內也附了這份文件。
 
 #### macOS Gatekeeper
 
@@ -223,9 +236,13 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 3. 選擇 **L** 或 **R**（產品側別與成功計數分類；不對應不同 probe）。
 4. 確認「開始燒錄 L/R」按鈕可按後點下。
 5. 右側 terminal 即時串流 nrfutil 輸出：一般過程白字；成功綠字（該側計數 +1）；失敗紅字（計數不增加）。
-6. **清除計數**：L/R 成功次數同時歸零（僅存在記憶體，重開程式也會歸零）。
+6. **清除計數**：L/R 成功次數歸零（僅存在記憶體，重開程式也會歸零）；專案超過一個時只清目前專案的計數。
 
-燒錄進行中會鎖定檔案選擇、側別切換與清除計數，不可並行第二筆。
+燒錄進行中會鎖定檔案選擇、側別切換、專案切換與清除計數，不可並行第二筆。
+
+nrfutil 燒錄時不輸出進度，所以燒錄進行中的按鈕會顯示已經過的秒數（例如「正在燒錄 L · 12 秒」）。等待滿 30 秒時 log 顯示一次「已等待 30 秒，nrfutil 仍在執行…」；到逾時上限的八成時再顯示一次「即將逾時（上限 5 分鐘），逾時後會自動停止」。安裝 device 命令時按鈕同樣顯示秒數，提示的上限是安裝的 10 分鐘。
+
+燒錄開始時若列舉不到 J-Link，程式會等約 6 秒讓它重新列舉；列舉得到但連不上時，畫面顯示「J-Link 尚未就緒，等待後重試…」並自動重試，約 15 秒後仍連不上才回報錯誤。
 
 **注意**：燒錄會改寫目標 flash 並重置晶片。接上真機前請務必確認 `.hex` 與側別（L/R）正確。
 
@@ -238,7 +255,10 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 | 狀態紅：找不到 J-Link | 未裝 J-Link Software | 依 A.3 節安裝並確認 PATH |
 | 燒錄失敗：找不到 J-Link | USB 未接或驅動異常 | 重新插拔、以 `nrfutil device list --traits jlink` 檢查 |
 | 燒錄失敗：找到多個 J-Link | 同時接了兩顆以上 probe | 只留一顆再燒 |
-| 開始燒錄按鈕是灰的 | 尚未選 `.hex`，或正在燒錄中 | 先選檔；等目前燒錄結束 |
+| 開始燒錄按鈕是灰的 | 尚未選 `.hex`、正在燒錄中，或專案的側別判定還沒完成 | 先選檔；等目前燒錄或判定結束 |
+| 開始燒錄與 L、R 按鈕全部是灰的，log 有紅字 | 專案設有側別規則，選的韌體判定不出側別、規則衝突，或不是有效的 Intel HEX | 確認選的是這個專案的韌體；改選正確的檔。訊息的意思見 PROJECT-PROFILES.md 的「side 規則」一節 |
+| 燒錄失敗：目標的開機區受保護，需要整片抹除 | 板子先前燒過會把開機區上鎖的韌體 | 依訊息在專案設定檔把 `erase` 設為 `all` 後重新燒錄，見 PROJECT-PROFILES.md 的「erase 怎麼選」 |
+| 失敗訊息結尾是「目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄」 | 整片抹除之後燒錄沒有完成 | 目標上已經沒有完整的韌體，排除原因後重新燒錄 |
 | 非 `.hex` 檔被拒 | 目前版本僅收 `.hex` | 換成 `.hex` 檔 |
 | macOS 執行檔打不開 | Gatekeeper quarantine | 見 B.2 節 `xattr` 或右鍵開啟 |
 | Windows 執行檔被攔下或雙擊沒有反應 | 下載的 zip 帶網路來源標記（Mark-of-the-Web） | 見 B.2 節「Windows 下載後解除封鎖」 |
@@ -246,4 +266,4 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 
 ---
 
-安全與範圍：nRF Factory 只聽 loopback、不開對外 port；不提供 recover 或獨立 mass erase；不嵌入韌體、nrfutil、J-Link；同時只允許一個燒錄工作進行。
+安全與範圍：nRF Factory 只聽 loopback、不開對外 port；燒錄預設只清韌體涵蓋的範圍，專案設定檔把 `erase` 設為 `all` 時才在燒錄前整片抹除；不提供 recover，也沒有獨立於燒錄之外的抹除操作；不嵌入韌體、nrfutil、J-Link；同時只允許一個燒錄工作進行。
