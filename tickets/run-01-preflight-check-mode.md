@@ -39,6 +39,10 @@
 - 接上一個 J-Link 時 `J-Link` 一項為 `[PASS]` 並印出序號；沒接、接兩個、probe 被其他程式占用時的輸出。
 - 列舉 probe 是否影響正在使用同一個 probe 的其他程式（與上面的決策有關）。
 
+實機紀錄（2026-12-01，macOS）：
+- 接著 J-Link 時結束碼 0，輸出是 nrfutil、nrfutil device、J-Link 軟體三行 `[PASS]`、一行 `[INFO]` 的 J-Link 建議版本、J-Link 一行 `[PASS]`，最後是「檢查通過」。找不到 nrfutil 時四行 `[FAIL]`、「檢查未通過」、結束碼 1。
+- J-Link 列得到但連不上（把它的 USB 埠斷電，或交給虛擬機使用）時，`-check` 的輸出與接著時相同，結束碼 0。原因是只列舉、不開啟 probe。要不要讓 `-check` 實際開啟一次 probe，與上面「工站是否允許檢查時碰 probe」是同一個決定，仍待產品負責人決定；在那之前文件列為已知限制。
+
 ## 相關
 - 檔案: cmd/nrf-factory/main.go, docs/INSTALL-AND-RUN.md
 - 依賴: -
