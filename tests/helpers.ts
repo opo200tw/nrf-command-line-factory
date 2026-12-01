@@ -32,6 +32,8 @@ export type ProjectState = {
   name: string;
   leftCount: number;
   rightCount: number;
+  sideDetection?: boolean;
+  versionDetection?: boolean;
 };
 
 // One entry of AppState.projects; counters default to zero.
@@ -40,8 +42,9 @@ export function projectState(
   name: string,
   leftCount = 0,
   rightCount = 0,
+  flags: { sideDetection?: boolean; versionDetection?: boolean } = {},
 ): ProjectState {
-  return { id, name, leftCount, rightCount };
+  return { id, name, leftCount, rightCount, ...flags };
 }
 
 export const INSPECT_ROUTE = "**/api/inspect";
@@ -60,6 +63,8 @@ export type InspectResult = {
   status: "disabled" | "detected" | "unknown" | "conflict" | "invalid";
   side: "" | "L" | "R";
   message: string;
+  versionStatus?: "disabled" | "detected" | "unknown" | "conflict" | "invalid" | "timeout";
+  version?: string;
 };
 
 // Mirror of the Go `apiEvent` struct emitted line-by-line by /api/flash and

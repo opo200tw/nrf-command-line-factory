@@ -738,11 +738,15 @@
 
     async function inspectSide(file) {
       const project = currentProject();
-      if (!project || project.sideDetection !== true) return;
+      if (!project) return;
+      const sideDetection = project.sideDetection === true;
+      if (!sideDetection && project.versionDetection !== true) return;
       const seq = ++inspectSeq;
-      inspectPending = true;
-      fileHint.textContent = "判定側別中…";
-      refreshFlashButton();
+      if (sideDetection) {
+        inspectPending = true;
+        fileHint.textContent = "判定側別中…";
+        refreshFlashButton();
+      }
 
       let result = null;
       let failed = false;
@@ -773,12 +777,25 @@
         applyStationState();
         fileHint.textContent = message;
         appendLog(`${file.name}：${message}`, "error");
-      } else if (failed) {
+      } else if (failed && sideDetection) {
         const notice = "無法判定側別，燒錄時仍會檢查";
         fileHint.textContent = `${fileSizeHint(file)} · ${notice}`;
         appendLog(`${file.name}：${notice}`);
       } else {
         fileHint.textContent = fileSizeHint(file);
+      }
+      const versionStatus = result && result.versionStatus;
+      if (versionStatus === "detected" && typeof result.version === "string" && result.version) {
+        fileHint.textContent += ` · 版本 ${result.version}`;
+        appendLog(`${file.name}：韌體版本 ${result.version}`);
+      } else if (versionStatus === "unknown" || versionStatus === "conflict") {
+        fileHint.textContent += " · 讀不到版本";
+        appendLog(`${file.name}：讀不到韌體版本`);
+      } else if (versionStatus === "timeout") {
+        fileHint.textContent += " · 版本判定逾時";
+        appendLog(`${file.name}：韌體版本判定逾時（樣式過慢），不影響燒錄`);
+      } else if (failed && !sideDetection) {
+        fileHint.textContent += " · 讀不到版本";
       }
       refreshFlashButton();
     }
@@ -890,6 +907,9 @@
 
     flashButton.addEventListener("click", async () => {
       if (firmwareInput.files.length === 0 || busy || inspectPending || inspectBlocked) return;
+      // A version-only inspect may still be in flight; the flash events report
+      // the version, so its late answer must not rewrite the hint or the log.
+      inspectSeq += 1;
 
       setBusy(true);
       try {

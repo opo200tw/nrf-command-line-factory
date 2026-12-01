@@ -337,7 +337,7 @@ func TestDefaultProjectWithoutProfiles(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	application.handleState(recorder, httptest.NewRequest(http.MethodGet, "/api/state", nil))
 	body := recorder.Body.String()
-	if !strings.Contains(body, `"projects":[{"id":"","name":"","leftCount":0,"rightCount":1,"sideDetection":false}]`) {
+	if !strings.Contains(body, `"projects":[{"id":"","name":"","leftCount":0,"rightCount":1,"sideDetection":false,"versionDetection":false}]`) {
 		t.Fatalf("state body = %s", body)
 	}
 	if strings.Contains(body, "projectWarnings") {
