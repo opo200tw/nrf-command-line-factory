@@ -14,7 +14,7 @@
 
 ## 驗收條件
 - [ ] 每次啟動產生高熵 session token;所有變更型 API 驗證 token、精確 Origin 與精確 Host,拒絕 cross-site 與 Origin: null
-- [ ] Host 必須等於實際的 127.0.0.1:<port>,防 DNS rebinding
+- [x] Host 必須等於實際的 127.0.0.1:<port>,防 DNS rebinding
 - [ ] /api/tool 不再無條件執行上傳檔:改為隨包已驗證工具,或僅接受簽章 / allowlisted SHA-256,驗證通過前不執行
 - [x] 暫存工具改用 app 私有 0700 隨機目錄 + 隨機檔名 + O_EXCL,採用前確認一次為 regular file、owner 與 digest(Windows 不檢查擁有者,依賴 TEMP 是該帳號自己的目錄;TEMP 被設成共用目錄時不成立)
 - [ ] NRFUTIL_PATH override 限定 developer mode 並在 UI 顯示非生產警告;正式版預設只接受已驗證 digest 的絕對路徑,找不到即 fail closed
@@ -31,6 +31,9 @@
   - 啟動時會刪除舊版固定檔名的副本;同一台電腦上若還有舊版程式在執行並用著那個副本,它下一次燒錄會找不到工具。
   - probe 回報工具不可用時仍會採用新上傳的檔(與先前行為相同)。
   - 格式檢查只是縱深防護,任何通過檔頭檢查的本平台執行檔仍會被執行。
+- 已完成：所有請求驗證精確 Host（必須等於實際監聽的 IP 與埠）；POST 等非 GET 請求必須帶有完全相符的 Origin，拒絕 Origin: null、缺少 Origin 與其他來源；GET 帶 Origin 時同樣要相符。跨站 multipart 表單因此被擋下。
+- 已完成：監聽位址參數只接受 loopback 位址，其他位址拒絕啟動。
+- 未完成：session token（第一項的 token 部分），以及其餘各項。
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go

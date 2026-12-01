@@ -222,6 +222,16 @@ func (a *runningApp) pid(level string) (int, bool) {
 	return pid, pid > 0
 }
 
+func (a *runningApp) post(path, contentType string, body io.Reader) (*http.Response, error) {
+	request, err := http.NewRequest(http.MethodPost, a.url+path, body)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Content-Type", contentType)
+	request.Header.Set("Origin", a.url)
+	return http.DefaultClient.Do(request)
+}
+
 // startFlash posts a firmware and returns a channel with the full NDJSON body.
 func (a *runningApp) startFlash() <-chan string {
 	a.t.Helper()
@@ -234,7 +244,7 @@ func (a *runningApp) startFlash() <-chan string {
 
 	result := make(chan string, 1)
 	go func() {
-		response, err := http.Post(a.url+"/api/flash", writer.FormDataContentType(), &form)
+		response, err := a.post("/api/flash", writer.FormDataContentType(), &form)
 		if err != nil {
 			result <- "POST failed: " + err.Error()
 			return
@@ -330,7 +340,7 @@ func TestCtrlCOnceWaitsForRunningFlash(t *testing.T) {
 	app.assertTreeAlive(pids, "a single Ctrl+C")
 
 	// Shutdown has begun: nothing new may start while the flash finishes.
-	response, err := http.Post(app.url+"/api/detect", "application/json", nil)
+	response, err := app.post("/api/detect", "application/json", nil)
 	if err != nil {
 		t.Fatalf("detect during shutdown: %v", err)
 	}
@@ -474,5 +484,53 @@ func TestCtrlCWhileIdleExitsCleanly(t *testing.T) {
 	app.ctrlC()
 	if code := app.waitExit(10 * time.Second); code != 0 {
 		t.Errorf("exit code = %d, want 0; console:\n%s", code, app.console.String())
+	}
+}
+
+func TestNonLoopbackAddrRefusesToStart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the real binary; skipped with -short")
+	}
+	binary := buildApp(t)
+	fakeDir := t.TempDir()
+	script := filepath.Join(fakeDir, "nrfutil")
+	if err := os.WriteFile(script, []byte(fakeNRFUtilScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(binary, "-no-browser", "-addr", "0.0.0.0:0")
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(),
+		"NRFUTIL_PATH="+script,
+		"FAKE_DIR="+fakeDir,
+		"FAKE_SECONDS=1",
+		"TMPDIR="+t.TempDir(),
+	)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout := &syncBuffer{}
+	stderr := &syncBuffer{}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	var err error
+	select {
+	case err = <-exited:
+	case <-time.After(10 * time.Second):
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-exited
+		t.Fatalf("app still running after 10s with a non-loopback address; stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
+		t.Fatalf("exit = %v, want exit code 2; stdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), `監聽位址 "0.0.0.0:0" 不是 loopback 位址`) {
+		t.Errorf("stderr does not show the address being refused before listening:\n%s", stderr.String())
 	}
 }

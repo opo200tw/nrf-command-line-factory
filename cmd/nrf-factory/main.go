@@ -1850,6 +1850,15 @@ func main() {
 		return
 	}
 
+	listenAddr := strings.TrimSpace(*addr)
+	if listenAddr == "" {
+		listenAddr = "127.0.0.1:0"
+	}
+	if err := validateListenAddr(listenAddr); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+
 	if n := removeStaleFirmware(os.TempDir(), staleFirmwareAge, time.Now()); n > 0 {
 		fmt.Printf("已清除 %d 個先前殘留的暫存韌體檔\n", n)
 	}
@@ -1864,10 +1873,6 @@ func main() {
 		}
 	}
 
-	listenAddr := strings.TrimSpace(*addr)
-	if listenAddr == "" {
-		listenAddr = "127.0.0.1:0"
-	}
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		if msg, ok := listenErrorMessage(listenAddr, err); ok {
@@ -1876,6 +1881,12 @@ func main() {
 		}
 		log.Fatal(err)
 	}
+	if err := checkBoundAddr(listener.Addr()); err != nil {
+		listener.Close()
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	authority := listener.Addr().String()
 
 	command := resolveNRFUtil()
 	status := preflight(command)
@@ -1890,12 +1901,12 @@ func main() {
 		fmt.Println(warning)
 	}
 
-	url := "http://" + listener.Addr().String()
+	url := "http://" + authority
 	fmt.Printf("nRF Factory %s\n", version)
 	fmt.Println("nRF Factory:", url)
 
 	server := &http.Server{
-		Handler:           application.routes(),
+		Handler:           serverHandler(application, authority),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	serveErr := make(chan error, 1)

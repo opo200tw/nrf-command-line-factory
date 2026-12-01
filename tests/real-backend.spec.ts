@@ -68,6 +68,16 @@ test.describe("real backend", () => {
     expect(cspErrors).toEqual([]);
   });
 
+  test("a POST without the page's Origin is refused before it reaches the handler", async ({ page, baseURL }) => {
+    const refused = await page.request.post("/api/reset");
+    expect(refused.status()).toBe(403);
+    expect(await refused.json()).toEqual({ error: "拒絕的請求：來源不符" });
+
+    const accepted = await page.request.post("/api/reset", { headers: { Origin: baseURL! } });
+    expect(accepted.status()).toBe(200);
+    expect(((await accepted.json()) as AppState).leftCount).toBe(0);
+  });
+
   test("a non-.hex firmware is blocked in the page and rejected with 400 by the backend", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator("#resetButton")).toBeEnabled();
