@@ -1,0 +1,191 @@
+import { test, expect, Page } from "@playwright/test";
+import {
+  gotoApp,
+  defaultState,
+  ndjson,
+  firmwareFile,
+  ApiEvent,
+  FLASH_ROUTE,
+  INSTALL_ROUTE,
+} from "./helpers";
+
+const NDJSON = "application/x-ndjson; charset=utf-8";
+
+function streamFlash(page: Page, body: string) {
+  return page.route(FLASH_ROUTE, (route) => route.fulfill({ status: 200, contentType: NDJSON, body }));
+}
+
+async function expectIdle(page: Page, side = "L") {
+  await expect(page.locator("body")).not.toHaveClass(/busy/);
+  await expect(page.locator("#flashButton")).toBeEnabled();
+  await expect(page.locator("#flashButton")).toHaveText(`開始燒錄 ${side}`);
+  await expect(page.locator("#firmware")).toBeEnabled();
+  await expect(page.locator("#resetButton")).toBeEnabled();
+  await expect(page.locator("#detectButton")).toBeEnabled();
+  await expect(page.locator('.station[data-side="L"]')).toBeEnabled();
+  await expect(page.locator('.station[data-side="R"]')).toBeEnabled();
+}
+
+test.describe("flash stream errors", () => {
+  const probeFailures: { title: string; message: string; trace: ApiEvent[] }[] = [
+    {
+      title: "no J-Link",
+      message: "燒錄失敗：找不到 J-Link",
+      trace: [{ level: "info", message: "找不到 J-Link，等待重新列舉…" }],
+    },
+    {
+      title: "multiple J-Links",
+      message: "燒錄失敗：找到多個 J-Link，請只保留一個：000111222333, 000444555666",
+      trace: [],
+    },
+  ];
+
+  for (const { title, message, trace } of probeFailures) {
+    test(`${title}: trace shows the error, counters stay, controls unlock`, async ({ page }) => {
+      const state = await gotoApp(page, { leftCount: 3, rightCount: 7 });
+      await page.setInputFiles("#firmware", firmwareFile("LEFT.hex"));
+      await streamFlash(
+        page,
+        ndjson([
+          { level: "info", message: "L 側：準備燒錄 LEFT.hex" },
+          ...trace,
+          { level: "error", message, done: true, success: false, state: { ...state } },
+        ]),
+      );
+
+      await page.locator("#flashButton").click();
+
+      const last = page.locator("#terminal .log-line").last();
+      await expect(last).toHaveText(message);
+      await expect(last).toHaveClass(/error/);
+      await expect(page.locator("#terminal")).toContainText("L 側：準備燒錄 LEFT.hex");
+      for (const line of trace) await expect(page.locator("#terminal")).toContainText(line.message);
+      await expect(page.locator("#leftCount")).toHaveText("3");
+      await expect(page.locator("#rightCount")).toHaveText("7");
+      await expect(page.locator("#toolStatus")).toHaveClass(/ready/);
+      await expectIdle(page);
+    });
+  }
+
+  test("flash timeout message is shown as an error and the UI unlocks", async ({ page }) => {
+    const state = await gotoApp(page, { rightCount: 2 });
+    await page.locator('.station[data-side="R"]').click();
+    await page.setInputFiles("#firmware", firmwareFile("RIGHT.hex"));
+    await streamFlash(
+      page,
+      ndjson([
+        { level: "info", message: "R 側：準備燒錄 RIGHT.hex" },
+        { level: "info", message: "J-Link 000680123456" },
+        { level: "error", message: "燒錄逾時，已停止 nrfutil", done: true, success: false, state: { ...state } },
+      ]),
+    );
+
+    await page.locator("#flashButton").click();
+
+    await expect(page.locator("#terminal .log-line").last()).toHaveText("燒錄逾時，已停止 nrfutil");
+    await expect(page.locator(".log-line", { hasText: "燒錄逾時" })).toHaveClass(/error/);
+    await expect(page.locator("#rightCount")).toHaveText("2");
+    await expectIdle(page, "R");
+  });
+
+  test("install timeout message is shown as an error and install stays available", async ({ page }) => {
+    const missing = {
+      toolReady: false,
+      deviceReady: false,
+      toolMessage: "缺少 nrfutil device command；請執行 nrfutil install device",
+    };
+    await gotoApp(page, missing);
+    await page.route(INSTALL_ROUTE, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: NDJSON,
+        body: ndjson([
+          { level: "info", message: "安裝 nrfutil device 命令…" },
+          { level: "error", message: "安裝逾時", done: true, success: false, state: defaultState(missing) },
+        ]),
+      }),
+    );
+
+    await page.locator("#installButton").click();
+
+    await expect(page.locator("#terminal .log-line").last()).toHaveText("安裝逾時");
+    await expect(page.locator("#terminal .log-line").last()).toHaveClass(/error/);
+    await expect(page.locator("#toolStatus")).not.toHaveClass(/ready/);
+    await expect(page.locator("body")).not.toHaveClass(/busy/);
+    await expect(page.locator("#installButton")).toBeEnabled();
+    await expect(page.locator("#installButton")).toHaveText("安裝 device 命令");
+  });
+
+  test("stream that ends without a done event does not leave the UI busy", async ({ page }) => {
+    await gotoApp(page, { leftCount: 1 });
+    await page.setInputFiles("#firmware", firmwareFile());
+    await streamFlash(
+      page,
+      ndjson([
+        { level: "info", message: "L 側：準備燒錄 firmware.hex" },
+        { level: "info", message: "J-Link 000680123456" },
+      ]),
+    );
+
+    await page.locator("#flashButton").click();
+
+    await expect(page.locator("#terminal")).toContainText("J-Link 000680123456");
+    await expect(page.locator("#leftCount")).toHaveText("1");
+    await expectIdle(page);
+  });
+
+  test.fixme("stream that ends without a done event tells the operator the result is unknown", async ({ page }) => {
+    await gotoApp(page);
+    await page.setInputFiles("#firmware", firmwareFile());
+    await streamFlash(page, ndjson([{ level: "info", message: "L 側：準備燒錄 firmware.hex" }]));
+
+    await page.locator("#flashButton").click();
+
+    await expectIdle(page);
+    await expect(page.locator("#terminal .log-line").last()).toHaveClass(/error/);
+  });
+
+  test("an unparsable stream line is reported without breaking the page", async ({ page }) => {
+    const pageErrors: Error[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error));
+    await gotoApp(page);
+    await page.setInputFiles("#firmware", firmwareFile());
+    await streamFlash(
+      page,
+      [
+        JSON.stringify({ level: "info", message: "L 側：準備燒錄 firmware.hex" }),
+        "{not json",
+        JSON.stringify({ level: "error", message: "燒錄失敗：找不到 J-Link", done: true, success: false, state: defaultState() }),
+        "",
+      ].join("\n"),
+    );
+
+    await page.locator("#flashButton").click();
+
+    await expect(page.locator("#terminal")).toContainText("L 側：準備燒錄 firmware.hex");
+    await expect(page.locator("#terminal .log-line.error").last()).toContainText("JSON");
+    await expect(page.locator("#toolStatus")).toHaveClass(/ready/);
+    await expect(page.locator("#leftCount")).toHaveText("0");
+    await expectIdle(page);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test.fixme("a firmware file without the .hex extension is blocked before any flash request", async ({ page }) => {
+    await gotoApp(page);
+    const flashRequests: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/api/flash")) flashRequests.push(request.method());
+    });
+    await page.route(FLASH_ROUTE, (route) =>
+      route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "第一版只支援 .hex 韌體" }) }),
+    );
+
+    await page.setInputFiles("#firmware", firmwareFile("firmware.bin"));
+    const flashButton = page.locator("#flashButton");
+    if (await flashButton.isEnabled()) await flashButton.click();
+    await page.waitForTimeout(500);
+    await expect(page.locator("body")).not.toHaveClass(/busy/);
+
+    expect(flashRequests).toEqual([]);
+  });
+});

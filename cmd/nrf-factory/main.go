@@ -41,6 +41,9 @@ const (
 	// It is longer than every handler's own timeout, so the handler's deadline
 	// always fires first; it only guards against a handler that never returns.
 	shutdownWaitLimit = installTimeout + time.Minute
+	// staleFirmwareAge is the age past which a leftover temporary firmware file
+	// cannot belong to a running flash, since every flash is bounded by flashTimeout.
+	staleFirmwareAge = flashTimeout + time.Minute
 )
 
 // Build metadata, injected via
@@ -49,6 +52,16 @@ var (
 	version = "dev"
 	commit  = "none"
 	date    = "unknown"
+)
+
+// After nrfutil is force-stopped the J-Link probe drops off USB and
+// re-enumerates on its own; the measured gap was up to about 4 seconds.
+// program() waits up to jlinkSettleWait for it to come back when the list
+// finds no J-Link, re-listing every jlinkSettlePoll. They are vars, not
+// consts, so tests can shorten them.
+var (
+	jlinkSettleWait = 6 * time.Second
+	jlinkSettlePoll = 500 * time.Millisecond
 )
 
 //go:embed web/index.html
@@ -691,22 +704,46 @@ func saveToolBinary(file io.Reader, header *multipart.FileHeader) (string, error
 
 func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string) error {
 	command := a.currentCommand()
-	var discovery bytes.Buffer
 	listArgs := []string{"device", "list", "--traits", "jlink", "--json"}
-	if err := a.run(ctx, command, listArgs, &discovery); err != nil {
-		detail := strings.TrimSpace(discovery.String())
-		if detail == "" {
-			return fmt.Errorf("無法列舉 J-Link: %w", err)
+	listJLinks := func() ([]string, error) {
+		// A fresh buffer per attempt so earlier output never leaks into the parse.
+		var discovery bytes.Buffer
+		if err := a.run(ctx, command, listArgs, &discovery); err != nil {
+			detail := strings.TrimSpace(discovery.String())
+			if detail == "" {
+				return nil, fmt.Errorf("無法列舉 J-Link: %w", err)
+			}
+			return nil, fmt.Errorf("無法列舉 J-Link: %s", detail)
 		}
-		return fmt.Errorf("無法列舉 J-Link: %s", detail)
+		return parseJLinkSerials(discovery.Bytes())
 	}
 
-	serials, err := parseJLinkSerials(discovery.Bytes())
+	serials, err := listJLinks()
 	if err != nil {
 		return err
 	}
 	if len(serials) == 0 {
-		return errors.New("找不到 J-Link")
+		// Zero probes is a legal transient right after a forced stop: wait a
+		// bounded time for the probe to re-enumerate.
+		_, _ = io.WriteString(output, "找不到 J-Link，等待重新列舉…\n")
+		start := time.Now()
+		timer := time.NewTimer(jlinkSettlePoll)
+		defer timer.Stop()
+		for len(serials) == 0 {
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("無法列舉 J-Link: %w", ctx.Err())
+			case <-timer.C:
+			}
+			serials, err = listJLinks()
+			if err != nil {
+				return err
+			}
+			if len(serials) == 0 && time.Since(start) >= jlinkSettleWait {
+				return errors.New("找不到 J-Link")
+			}
+			timer.Reset(jlinkSettlePoll)
+		}
 	}
 	if len(serials) > 1 {
 		return fmt.Errorf("找到多個 J-Link，請只保留一個：%s", strings.Join(serials, ", "))
@@ -1390,6 +1427,10 @@ func main() {
 	if *showVersion {
 		fmt.Printf("nRF Factory %s (%s, built %s)\n", version, commit, date)
 		return
+	}
+
+	if n := removeStaleFirmware(os.TempDir(), staleFirmwareAge, time.Now()); n > 0 {
+		fmt.Printf("已清除 %d 個先前殘留的暫存韌體檔\n", n)
 	}
 
 	command := resolveNRFUtil()

@@ -3,6 +3,7 @@
 - 階段: Flash
 - 優先: P2
 - 狀態: todo
+- 專案設定檔: 相關，依賴 project-01
 
 ## 背景
 要把燒錄程式寫對，得先知道燒進不同的韌體之後，裝置的 BLE 廣播與連線行為差在哪：左手對右手，以及同一側不同流水號的檔。
@@ -32,7 +33,7 @@
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go
-- 依賴: -
+- 依賴: project-01
 - 關聯: flash-01、flash-03；test-02 的有限度 HIL 可以這裡的觀察作為步驟基礎
 - GitHub issue: 12
 - 實測紀錄: .docs/reviews/2026-12-01-hardware-test-and-gaps.md
