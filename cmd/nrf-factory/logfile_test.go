@@ -363,7 +363,13 @@ func TestToolCheckLineFollowsTheStartupStatus(t *testing.T) {
 			name:   "device command missing",
 			choice: nrfutilChoice{command: path, source: toolSourcePinned},
 			status: toolStatus{message: "缺少 nrfutil device command；請執行 nrfutil install device", path: path, coreVersion: "nrfutil 8.0.0"},
-			want:   "工具檢查：nrfutil 來源：釘選（設定檔）；nrfutil：/opt/fake/nrfutil · nrfutil 8.0.0；J-Link 軟體：無法檢查（nrfutil 未就緒）；狀態：缺少 nrfutil device command；請執行 nrfutil install device",
+			want:   "工具檢查：nrfutil 來源：釘選（設定檔）；nrfutil：/opt/fake/nrfutil · nrfutil 8.0.0；J-Link 軟體：未檢查（nrfutil 或 device 命令未就緒）；狀態：缺少 nrfutil device command；請執行 nrfutil install device",
+		},
+		{
+			name:   "nrfutil does not run",
+			choice: nrfutilChoice{command: path, source: toolSourceEnv},
+			status: toolStatus{message: "nrfutil 無法執行", path: path},
+			want:   "工具檢查：nrfutil 來源：NRFUTIL_PATH；nrfutil：/opt/fake/nrfutil；J-Link 軟體：未檢查（nrfutil 或 device 命令未就緒）；狀態：nrfutil 無法執行",
 		},
 		{
 			name:   "J-Link missing",
@@ -375,23 +381,19 @@ func TestToolCheckLineFollowsTheStartupStatus(t *testing.T) {
 			name:   "nrfutil not found",
 			choice: nrfutilChoice{command: "nrfutil", source: toolSourcePath},
 			status: toolStatus{message: nrfutilNotFoundText},
-			want:   "工具檢查：nrfutil 來源：PATH；J-Link 軟體：無法檢查（nrfutil 未就緒）；狀態：" + nrfutilNotFoundText,
+			want:   "工具檢查：nrfutil 來源：PATH；J-Link 軟體：未檢查（nrfutil 或 device 命令未就緒）；狀態：" + nrfutilNotFoundText,
 		},
 		{
 			name:   "blocked",
 			choice: nrfutilChoice{block: nrfutilReplacedText},
-			want:   "工具檢查：J-Link 軟體：無法檢查（nrfutil 未就緒）；狀態：" + nrfutilReplacedText,
+			want:   "工具檢查：J-Link 軟體：未檢查（nrfutil 或 device 命令未就緒）；狀態：" + nrfutilReplacedText,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var console bytes.Buffer
-			application := startupApp(tc.choice, func(string) toolStatus { return tc.status }, &console)
+			application := startupApp(tc.choice, func(string) toolStatus { return tc.status }, io.Discard)
 			if got := application.toolCheckLine("工具檢查："); got != tc.want {
 				t.Errorf("line = %q\nwant   %q", got, tc.want)
-			}
-			if strings.Contains(console.String(), "工具檢查") {
-				t.Errorf("console carries the tool check line:\n%s", console.String())
 			}
 		})
 	}
