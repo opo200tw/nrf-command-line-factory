@@ -9,6 +9,7 @@ import { gotoApp, defaultState, ndjson, toolFile, makeGate, TOOL_ROUTE, INSTALL_
 test.describe("tool setup", () => {
   test("uploading a tool file succeeds and shows the ready state", async ({ page }) => {
     await gotoApp(page, {
+      devMode: true,
       toolReady: false,
       toolMessage: "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command",
     });
@@ -19,6 +20,7 @@ test.describe("tool setup", () => {
         contentType: "application/json",
         body: JSON.stringify(
           defaultState({
+            devMode: true,
             toolReady: true,
             toolMessage: "nrfutil 7.13.0 · device 2.7.6 · SEGGER J-Link V9.60 OK",
             command: "/tmp/nrf-factory-tool-1234567890/nrfutil-0987654321",
@@ -27,6 +29,7 @@ test.describe("tool setup", () => {
       }),
     );
 
+    await expect(page.locator('label[for="toolFile"]')).toBeVisible();
     await page.setInputFiles("#toolFile", toolFile("nrfutil"));
 
     await expect(page.locator(".log-line", { hasText: "指定 nrfutil：nrfutil，驗證中…" })).toHaveClass(/info/);
@@ -36,10 +39,12 @@ test.describe("tool setup", () => {
     // renderState overwrites the picked filename with the resolved command's basename.
     await expect(page.locator("#toolFileName")).toHaveText("nrfutil-0987654321");
     await expect(page.locator("#toolFileHint")).toHaveText("/tmp/nrf-factory-tool-1234567890/nrfutil-0987654321");
+    await expect(page.locator('label[for="toolFile"]')).toBeVisible();
   });
 
   test("uploading a tool file that is still missing logs the shortfall", async ({ page }) => {
     await gotoApp(page, {
+      devMode: true,
       toolReady: false,
       toolMessage: "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command",
     });
@@ -50,6 +55,7 @@ test.describe("tool setup", () => {
         contentType: "application/json",
         body: JSON.stringify(
           defaultState({
+            devMode: true,
             toolReady: false,
             toolMessage: "缺少 nrfutil device command；請執行 nrfutil install device",
             command: "nrfutil",
@@ -65,7 +71,7 @@ test.describe("tool setup", () => {
   });
 
   test("HTTP error response while uploading logs the server's error message", async ({ page }) => {
-    await gotoApp(page);
+    await gotoApp(page, { devMode: true });
 
     await page.route(TOOL_ROUTE, (route) =>
       route.fulfill({
@@ -188,9 +194,79 @@ test.describe("tool setup", () => {
   });
 
   test("loading with a bundled 3rd/ command shows the bundled hint", async ({ page }) => {
-    await gotoApp(page, { command: "/opt/app/3rd/nrfutil" });
+    await gotoApp(page, { devMode: true, command: "/opt/app/3rd/nrfutil" });
 
+    await expect(page.locator('label[for="toolFile"]')).toBeVisible();
     await expect(page.locator("#toolFileName")).toHaveText("nrfutil");
     await expect(page.locator("#toolFileHint")).toContainText("使用內附 nrfutil（3rd/）");
+  });
+});
+
+test.describe("developer mode", () => {
+  test("production mode hides the tool picker and asks for an engineer when the tool is missing", async ({ page }) => {
+    await gotoApp(page, {
+      toolReady: false,
+      deviceReady: false,
+      toolMissing: true,
+      toolMessage: "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command",
+    });
+
+    await expect(page.locator('label[for="toolFile"]')).toBeHidden();
+    await expect(page.locator("#toolContact")).toBeVisible();
+    await expect(page.locator("#toolContact")).toHaveText("找不到 nrfutil，請聯絡工程人員");
+    await expect(page.locator("#devBanner")).toBeHidden();
+    await expect(page.locator("#installButton")).toBeVisible();
+  });
+
+  test("production mode keeps the J-Link status and shows no engineer notice when nrfutil is found", async ({ page }) => {
+    const toolMessage =
+      "偵測到 SEGGER J-Link 但讀不到安裝版本，請重新安裝 J-Link Software（SEGGER 官網），請至 SEGGER 官網下載 J-Link Software and Documentation Pack。裝到標準路徑後重開程式";
+    await gotoApp(page, { toolReady: false, deviceReady: true, toolMessage, command: "/opt/app/3rd/nrfutil" });
+
+    await expect(page.locator("#toolMessage")).toHaveText(toolMessage);
+    await expect(page.locator("#toolStatus")).not.toHaveClass(/ready/);
+    await expect(page.locator("#toolContact")).toBeHidden();
+    await expect(page.locator('label[for="toolFile"]')).toBeHidden();
+  });
+
+  test("production mode shows which nrfutil is in use without the file picker", async ({ page }) => {
+    await gotoApp(page, { command: "/opt/app/3rd/nrfutil" });
+
+    await expect(page.locator("#toolSource")).toBeVisible();
+    await expect(page.locator("#toolFileName")).toHaveText("nrfutil");
+    await expect(page.locator("#toolFileHint")).toHaveText("使用內附 nrfutil（3rd/）");
+    await expect(page.locator('label[for="toolFile"]')).toBeHidden();
+    await expect(page.locator("#installButton")).toBeVisible();
+  });
+
+  test("production mode with a ready tool shows neither the picker nor the engineer notice", async ({ page }) => {
+    await gotoApp(page);
+
+    await expect(page.locator('label[for="toolFile"]')).toBeHidden();
+    await expect(page.locator("#toolContact")).toBeHidden();
+    await expect(page.locator("#devBanner")).toBeHidden();
+  });
+
+  test("developer mode shows the red banner and the tool picker", async ({ page }) => {
+    await gotoApp(page, { devMode: true, toolReady: false });
+
+    const banner = page.locator("#devBanner");
+    await expect(banner).toBeVisible();
+    await expect(banner).toHaveText("開發者模式：非生產設定");
+    await expect(banner).toHaveCSS("background-color", "rgb(196, 33, 33)");
+    const box = await banner.boundingBox();
+    expect(box && box.y).toBe(0);
+    await expect(page.locator('label[for="toolFile"]')).toBeVisible();
+    await expect(page.locator("#toolContact")).toBeHidden();
+  });
+
+  test("an ignored NRFUTIL_PATH is shown once in the log", async ({ page }) => {
+    const state = await gotoApp(page, { toolWarnings: ["已忽略 NRFUTIL_PATH（需 -dev）"] });
+
+    const warning = page.locator(".log-line.error", { hasText: "已忽略 NRFUTIL_PATH（需 -dev）" });
+    await expect(warning).toHaveCount(1);
+    state.leftCount = 1;
+    await expect(page.locator("#leftCount")).toHaveText("1", { timeout: 10_000 });
+    await expect(warning).toHaveCount(1);
   });
 });

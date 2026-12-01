@@ -328,6 +328,7 @@ func TestStopAcceptingRejectsNewOperations(t *testing.T) {
 		return nil
 	}
 	application := newApp("nrfutil", runner, true, "ready")
+	application.devMode = true
 	application.probe = func(string) toolStatus {
 		probeCalls.Add(1)
 		return toolStatus{ready: true, deviceReady: true, message: "probed"}

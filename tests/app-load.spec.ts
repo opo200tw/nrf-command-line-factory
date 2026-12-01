@@ -44,7 +44,8 @@ test.describe("app load", () => {
   });
 
   test("puts nRF Util setup and device detection above the firmware picker", async ({ page }) => {
-    await gotoApp(page);
+    // The tool picker is laid out only in developer mode.
+    await gotoApp(page, { devMode: true });
 
     // Visible controls, top to bottom. #toolFile and #firmware are hidden
     // inputs, so their wrapping labels stand in for them.

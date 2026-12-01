@@ -95,7 +95,7 @@ esac
 		"NRFUTIL_PATH=" + script,
 		"PATH=" + fakeDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"TMPDIR=" + t.TempDir(),
-	}, 20*time.Second, "-no-browser", "-addr", addr)
+	}, 20*time.Second, "-dev", "-no-browser", "-addr", addr)
 	got := <-result
 
 	if got.code != 1 {
@@ -131,6 +131,7 @@ func TestCheckModeDoesNotServeOrOpenBrowser(t *testing.T) {
     fi ;;`,
 			wantCode: 0,
 			want: []string{
+				"開發者模式：非生產設定",
 				"[PASS] nrfutil：{script} · nrfutil 8.0.0",
 				"[PASS] nrfutil device：nrfutil-device 2.8.0",
 				"[PASS] J-Link 軟體：V9.24a",
@@ -144,6 +145,7 @@ func TestCheckModeDoesNotServeOrOpenBrowser(t *testing.T) {
 			device:   `"device --version") exit 1 ;;`,
 			wantCode: 1,
 			want: []string{
+				"開發者模式：非生產設定",
 				"[PASS] nrfutil：{script} · nrfutil 8.0.0",
 				"[FAIL] nrfutil device：缺少 nrfutil device command；請執行 nrfutil install device",
 				"[FAIL] J-Link 軟體：無法檢查（nrfutil 未就緒）",
@@ -183,7 +185,7 @@ esac
 				// appProfileDir creates this on every path that may start a browser.
 				"NRF_FACTORY_PROFILE=" + profileDir,
 				"TMPDIR=" + t.TempDir(),
-			}, 20*time.Second, "-check", "-addr", addr)
+			}, 20*time.Second, "-dev", "-check", "-addr", addr)
 
 			listening := func() bool {
 				conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
@@ -228,5 +230,59 @@ esac
 				t.Errorf("a browser was opened during -check: %s", opened)
 			}
 		})
+	}
+}
+
+func TestCheckModeIgnoresNRFUtilPathWithoutDev(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the real binary; skipped with -short")
+	}
+	binDir := t.TempDir()
+	onPath := filepath.Join(binDir, "nrfutil")
+	writeScript(t, onPath, `case "$1 $2" in
+  "--version "*) echo "nrfutil 8.0.0" ;;
+  "device --version")
+    if [ "$3" = "--json" ]; then
+      echo '{"expectedVersion":{"version":"JLink_V9.24a"},"dependencies":[{"name":"JlinkARM","version":"JLink_V9.24a"}]}'
+    else
+      echo "nrfutil-device 2.8.0"
+    fi ;;
+  "device list") echo '{"type":"info","data":{"devices":[{"serialNumber":"FAKE0001","traits":{"jlink":true}}]}}' ;;
+  *) echo "fake nrfutil: unexpected $*" >&2; exit 2 ;;
+esac
+`)
+	writeScript(t, filepath.Join(binDir, "JLinkExe"), "exit 0\n")
+	envDir := t.TempDir()
+	envMarker := filepath.Join(envDir, "env-nrfutil-ran")
+	envScript := filepath.Join(envDir, "nrfutil")
+	writeScript(t, envScript, `echo "$*" >> "`+envMarker+`"
+exit 2
+`)
+
+	_, result := runAppToExit(t, []string{
+		"NRFUTIL_PATH=" + envScript,
+		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"NRF_FACTORY_PROFILE=" + filepath.Join(t.TempDir(), "profile"),
+		"TMPDIR=" + t.TempDir(),
+	}, 20*time.Second, "-check")
+	got := <-result
+
+	if got.code != 0 {
+		t.Errorf("exit code = %d, want 0; stdout:\n%s\nstderr:\n%s", got.code, got.stdout, got.stderr)
+	}
+	want := strings.Join([]string{
+		"已忽略 NRFUTIL_PATH（需 -dev）",
+		"[PASS] nrfutil：" + onPath + " · nrfutil 8.0.0",
+		"[PASS] nrfutil device：nrfutil-device 2.8.0",
+		"[PASS] J-Link 軟體：V9.24a",
+		"[INFO] J-Link 建議版本：V9.24a",
+		"[PASS] J-Link：FAKE0001",
+		"檢查通過",
+	}, "\n") + "\n"
+	if got.stdout != want {
+		t.Errorf("stdout:\n%s\nwant:\n%s", got.stdout, want)
+	}
+	if calls, err := os.ReadFile(envMarker); err == nil {
+		t.Errorf("the NRFUTIL_PATH nrfutil ran without -dev; calls:\n%s", calls)
 	}
 }

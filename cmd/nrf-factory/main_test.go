@@ -627,6 +627,7 @@ func TestInstallDeviceFailureReportsError(t *testing.T) {
 func TestToolUploadSetsCommand(t *testing.T) {
 	tempDir := isolateTemp(t)
 	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
+	application.devMode = true
 	var probed string
 	application.probe = func(path string) toolStatus {
 		probed = path
@@ -729,6 +730,7 @@ func TestRunningFlashRejectsEveryOtherRequest(t *testing.T) {
 		}
 	}
 	application := newApp("nrfutil", runner, true, "ready")
+	application.devMode = true
 	application.probe = func(string) toolStatus {
 		probeCalls.Add(1)
 		return toolStatus{ready: true, deviceReady: true, message: "probed"}

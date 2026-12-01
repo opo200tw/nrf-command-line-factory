@@ -26,6 +26,19 @@ test.describe("real backend", () => {
     else await expect(page.locator("#toolStatus")).not.toHaveClass(/ready/);
   });
 
+  test("the -dev backend reports developer mode and the page shows the banner and the tool picker", async ({ page }) => {
+    const stateResponse = page.waitForResponse(
+      (response) => response.url().endsWith("/api/state") && response.request().method() === "GET",
+    );
+    await page.goto("/");
+    const state = (await (await stateResponse).json()) as AppState;
+    expect(state.devMode).toBe(true);
+
+    await expect(page.locator("#devBanner")).toHaveText("開發者模式：非生產設定");
+    await expect(page.locator("#devBanner")).toBeVisible();
+    await expect(page.locator('label[for="toolFile"]')).toBeVisible();
+  });
+
   test("clear counters is handled by the backend", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator("#resetButton")).toBeEnabled();
@@ -105,6 +118,7 @@ test.describe("real backend", () => {
     const toolResponse = page.waitForResponse(
       (response) => response.url().endsWith("/api/tool") && response.request().method() === "POST",
     );
+    await expect(page.locator('label[for="toolFile"]')).toBeVisible();
     await page.setInputFiles("#toolFile", toolFile("nrfutil"));
     const response = await toolResponse;
     expect(response.status()).toBe(400);

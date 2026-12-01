@@ -51,7 +51,7 @@ function startInstance(): { instance: Instance; ready: Promise<void> } {
   writeFileSync(script, FAKE_NRFUTIL, { mode: 0o755 });
   writeFileSync(path.join(fakeDir, "jlinks"), ZERO_LIST);
 
-  const child = spawn(BINARY, ["-no-browser", "-addr", "127.0.0.1:0", "-projects", projectsDir], {
+  const child = spawn(BINARY, ["-dev", "-no-browser", "-addr", "127.0.0.1:0", "-projects", projectsDir], {
     cwd: root,
     env: { ...process.env, NRFUTIL_PATH: script, FAKE_DIR: fakeDir, TMPDIR: tempDir },
     stdio: ["ignore", "pipe", "pipe"],

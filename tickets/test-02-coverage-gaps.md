@@ -31,7 +31,7 @@ test-01 的 route-mock 套件涵蓋主要 UI 路徑,但仍有數條與硬體、�
 
 ## 進度
 
-- 零顆與多顆 J-Link 經 handleFlash：tests/real-backend-jlink-count.spec.ts 的 zero J-Links 與 several J-Links 兩案跨過兩層。這支 spec 自己啟動第二個服務實例，以 NRFUTIL_PATH 指向測試產生的假 nrfutil，畫面按下燒錄後經真的 handleFlash 走到燒錄前的 J-Link 列舉，斷言後端訊息以紅字出現在燒錄軌跡、計數不變、畫面解鎖，且假 nrfutil 沒有收到列舉以外的裝置指令。後端訊息另由 cmd/nrf-factory/flash_jlink_count_test.go 的 TestFlashEndpointReportsJLinkCountErrors 驗證，畫面呈現另由 tests/flash-errors.spec.ts 的「no J-Link」與「multiple J-Links」兩案以攔截的資料驗證。這支 spec 的假 nrfutil 是 shell 腳本，在 Windows 上跳過。
+- 零顆與多顆 J-Link 經 handleFlash：tests/real-backend-jlink-count.spec.ts 的 zero J-Links 與 several J-Links 兩案跨過兩層。這支 spec 自己以 -dev 啟動第二個服務實例（NRFUTIL_PATH 只在 -dev 有效），以 NRFUTIL_PATH 指向測試產生的假 nrfutil，畫面按下燒錄後經真的 handleFlash 走到燒錄前的 J-Link 列舉，斷言後端訊息以紅字出現在燒錄軌跡、計數不變、畫面解鎖，且假 nrfutil 沒有收到列舉以外的裝置指令。後端訊息另由 cmd/nrf-factory/flash_jlink_count_test.go 的 TestFlashEndpointReportsJLinkCountErrors 驗證，畫面呈現另由 tests/flash-errors.spec.ts 的「no J-Link」與「multiple J-Links」兩案以攔截的資料驗證。這支 spec 的假 nrfutil 是 shell 腳本，在 Windows 上跳過。
 - 燒錄逾時與安裝逾時的畫面：tests/flash-errors.spec.ts 的 flash timeout message 與 install timeout message 兩案。
 - 串流中途錯誤與 JSON 解析保護：串流沒有結果就結束，由 stream that ends without a done event 的兩案驗證；連線在送出一行半之後中斷（讀取失敗），由新增的 a connection that drops mid-stream 驗證；無法解析的行由 an unparsable stream line 驗證。以上都在 tests/flash-errors.spec.ts。
 - 非 .hex 檔在選檔時就擋下：tests/flash-errors.spec.ts 的 a firmware file without the .hex extension 與 picking a .hex file after a rejected .bin，真後端的同一行為另見 tests/real-backend.spec.ts。

@@ -16,6 +16,9 @@
 - [ ] 啟動時若設定檔內有效路徑存在，直接採用並執行 preflight；路徑無效則回退到預設路徑
 - [ ] 定義持久化路徑與 `NRFUTIL_PATH` 環境變數之間的優先順序
 
+## 進度
+- 前置步驟（security-01 的開發者模式）已實作，尚未合併：`NRFUTIL_PATH` 與畫面上傳只在 `-dev` 有效。持久化路徑本身與它和 `NRFUTIL_PATH` 的優先順序尚未實作。
+
 ## 相關
 - 檔案: cmd/nrf-factory/main.go
 - 依賴: -

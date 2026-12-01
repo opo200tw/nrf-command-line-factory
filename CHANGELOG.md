@@ -2,6 +2,17 @@
 
 本專案採 SemVer；git tag 慣例 `vMAJOR.MINOR.PATCH`。版號與 bump 規則見 `tickets/release-01-versioning-policy.md`。
 
+## [1.3.0]
+
+開發者模式：操作員不能在畫面上換 nrfutil。畫面上傳 nrfutil 與 `NRFUTIL_PATH` 只在以 `-dev` 啟動的開發者模式有效。標明「行為改變」的項目，原本的用法需要調整，條目內寫了該怎麼做。
+
+### Added
+- `-dev` 啟動旗標：開發者模式，非生產設定，只給工程人員除錯用。啟動時主控台印「開發者模式：非生產設定」，畫面最上方常駐同一句的紅色橫幅；開放 `NRFUTIL_PATH` 與畫面上傳 nrfutil。燒錄照常可用。可與 `-check` 併用，這時輸出的第一行是同一句。
+
+### Changed
+- 行為改變：畫面上傳 nrfutil 只在 `-dev` 開放。沒有 `-dev` 時，畫面不顯示指定 nrfutil 的選取項目，但仍顯示目前採用的是哪一份 nrfutil（內附的 `3rd`、PATH 或完整路徑）；找不到 nrfutil 執行檔時另外顯示「找不到 nrfutil，請聯絡工程人員」，找得到但缺 device 命令或 J-Link 時維持原本的狀態說明；「安裝 device 命令」按鈕不變；直接呼叫上傳的 API 回 403「上傳 nrfutil 只在開發者模式（-dev）開放」，不讀取上傳內容、不寫任何檔案。`-dev` 下的上傳與 1.2.0 相同，仍檢查執行檔格式與內容雜湊並存在私有目錄。原本靠畫面上傳指定 nrfutil 的工站，升級後請改用內附的 `3rd`（執行檔旁或上一層）或 PATH 上的 nrfutil，或暫時加上 `-dev` 啟動（畫面會出現開發者模式的紅色橫幅）。
+- 行為改變：`NRFUTIL_PATH` 只在 `-dev` 有效。沒有 `-dev` 而設了這個變數時，程式忽略它，照內附的 `3rd`、PATH 的順序找 nrfutil，並在主控台與畫面的燒錄軌跡顯示「已忽略 NRFUTIL_PATH（需 -dev）」；`-check` 同樣適用，輸出的第一行是這一句。內附的 `3rd` 與 PATH 的行為不變。原本靠 `NRFUTIL_PATH` 的工站，升級後請改用內附的 `3rd` 或 PATH 上的 nrfutil，或暫時加上 `-dev` 啟動。
+
 ## [1.2.0]
 
 安全強化與站台檢查：本機服務只接受 loopback 位址與同源的請求，nrfutil 只從執行檔旁的 `3rd` 或明確指定的位置採用，上傳的 nrfutil 改存私有目錄；新增 `-check` 檢查模式；燒錄等待中的結束要求、重複啟動與燒錄串流中斷的處理更清楚。標明「行為改變」的項目，原本的用法需要調整，條目內寫了該怎麼做。
