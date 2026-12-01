@@ -17,7 +17,7 @@
 
 ## 進度
 - 2026-12-02 產品負責人決定：產線預設交付 GUI 版，沿用現有檔名 `nrf-factory-windows-amd64.exe`；主控台版改名 `nrf-factory-windows-amd64-console.exe`，兩者放在同一個 Windows zip；GUI 版不提供強制停止。
-- GUI 版實作於 feat/package/windows-gui-variant 分支（設計文件 .docs/plans/run-04-package-01-design.md 的 PR6）：Makefile 建兩個 Windows 執行檔並以 `make check-subsystem` 檢查 PE subsystem，啟動失敗時以對話框告知，GUI 版找不到 Chrome 或 Edge 時報錯結束。
+- GUI 版已合併於 PR 75，VM 驗證尚未進行（設計文件 .docs/plans/run-04-package-01-design.md 的 PR6）：Makefile 建兩個 Windows 執行檔並以 `make check-subsystem` 檢查 PE subsystem，啟動失敗時以對話框告知，GUI 版找不到 Chrome 或 Edge 時報錯結束。
 - 驗收條件等 VM 驗證（docs/TESTING.md 第三層「Windows GUI 版」一列）完成後再勾選。
 
 ## 相關

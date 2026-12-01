@@ -60,7 +60,10 @@ const (
 	closeUnconfirmedEvent = "程式即將被系統結束，這一筆燒錄的結果未確認：nrfutil 可能仍在寫入，請重新啟動程式後重新燒錄這一片確認"
 	closeExitNotice       = "燒錄尚未完成，程式先行結束；下次啟動時會提示重新燒錄確認"
 	closeOperationNotice  = "作業尚未完成，程式先行結束"
+	closeNoWriteMessage   = "程式即將被系統結束，這一筆沒有開始寫入，目標沒有被改動；請重新啟動程式後再燒錄"
 )
+
+var errNoWriteBeforeClose = errors.New(closeNoWriteMessage)
 
 const (
 	devModeNotice         = "開發者模式：非生產設定"
@@ -153,6 +156,10 @@ type app struct {
 	toolRejected string
 	// stopping is set once shutdown begins; no new operation may start after.
 	stopping bool
+	// writesHalted is closed once a stop with a system deadline begins: from
+	// then on no flash may start changing the target.
+	writesHalted   chan struct{}
+	haltWritesOnce sync.Once
 	// opCtx is the parent of every nrfutil run. abortOps cancels it, which
 	// kills the running nrfutil process tree; main does that on a forced stop.
 	opCtx    context.Context
@@ -241,16 +248,17 @@ type apiEvent struct {
 func newApp(command string, run commandRunner, ready bool, message string) *app {
 	opCtx, abortOps := context.WithCancel(context.Background())
 	return &app{
-		projects:    []projectCounts{{versionStalled: new(atomic.Bool)}},
-		command:     command,
-		run:         run,
-		probe:       preflight,
-		toolReady:   ready,
-		toolMessage: message,
-		opCtx:       opCtx,
-		abortOps:    abortOps,
-		runLog:      io.Discard,
-		console:     os.Stdout,
+		projects:     []projectCounts{{versionStalled: new(atomic.Bool)}},
+		command:      command,
+		run:          run,
+		probe:        preflight,
+		toolReady:    ready,
+		toolMessage:  message,
+		writesHalted: make(chan struct{}),
+		opCtx:        opCtx,
+		abortOps:     abortOps,
+		runLog:       io.Discard,
+		console:      os.Stdout,
 	}
 }
 
@@ -562,6 +570,8 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		message = "燒錄失敗：" + protectedNoProfileMessage
 	}
 	switch {
+	case errors.Is(err, errNoWriteBeforeClose):
+		message = closeNoWriteMessage
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		message = "燒錄逾時，已停止 nrfutil"
 		if eraseBegan {
@@ -1040,6 +1050,10 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		return parseJLinkSerials(discovery.Bytes())
 	}
 
+	// Once any device program has run, however it failed, a halt no longer
+	// stops this flash: we cannot be sure that attempt left the target
+	// untouched, so the flash goes on and an unfinished one stays unconfirmed.
+	halted := a.writesHalted
 	waitForOneJLink := func() (string, error) {
 		serials, err := listJLinks()
 		if err != nil {
@@ -1056,6 +1070,8 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 				select {
 				case <-ctx.Done():
 					return "", fmt.Errorf("無法列舉 J-Link: %w", ctx.Err())
+				case <-halted:
+					return "", errNoWriteBeforeClose
 				case <-timer.C:
 				}
 				serials, err = listJLinks()
@@ -1096,6 +1112,11 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		if err != nil {
 			return err
 		}
+		select {
+		case <-halted:
+			return errNoWriteBeforeClose
+		default:
+		}
 		if serial != shownSerial {
 			_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
 			shownSerial = serial
@@ -1117,6 +1138,7 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 			stepOutput = &tail
 		}
 		err = a.run(ctx, command, args, stepOutput)
+		halted = nil
 		showHeld := func() {
 			if retrying {
 				_, _ = output.Write(tail.buf)
@@ -1253,6 +1275,10 @@ func (a *app) stopAccepting() {
 	a.mu.Lock()
 	a.stopping = true
 	a.mu.Unlock()
+}
+
+func (a *app) haltNewWrites() {
+	a.haltWritesOnce.Do(func() { close(a.writesHalted) })
 }
 
 // finishProjectFlash credits a success to the given project's side and
@@ -2373,8 +2399,13 @@ func runStop(a *app, session stopSession, server stopServer, sig <-chan os.Signa
 	case <-browserClosed:
 		fmt.Fprintln(out, "app 視窗已關閉，停止服務")
 	case s := <-sig:
-		fmt.Fprintf(out, "收到 %s，停止服務\n", s)
+		// Halt before printing: on a Windows VM the write nrfutil started only
+		// 112 to 126 ms after the close arrived (2026-12-02).
 		deadline = limits.termDeadline(s)
+		if deadline {
+			a.haltNewWrites()
+		}
+		fmt.Fprintf(out, "收到 %s，停止服務\n", s)
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Print(err)
@@ -2402,8 +2433,11 @@ func runStop(a *app, session stopSession, server stopServer, sig <-chan os.Signa
 	}
 	// nrfutil keeps writing after we exit, so it keeps its files and tool, the
 	// marker stays for the next start, and the app window keeps the last event.
-	if deadline && !finishWithinGrace(a, limits.grace, out) {
-		return 1
+	if deadline {
+		a.haltNewWrites()
+		if !finishWithinGrace(a, limits.grace, out) {
+			return 1
+		}
 	}
 
 	shutdownLimit := 5 * time.Second

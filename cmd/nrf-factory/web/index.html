@@ -1099,7 +1099,9 @@
           await pingServer();
         }
       } catch (error) {
-        appendLog(streaming ? `燒錄結果不明：讀取燒錄軌跡時發生錯誤，請重新燒錄（${networkHint(error)}）` : networkHint(error), "error");
+        if (!error?.afterResult) {
+          appendLog(streaming ? `燒錄結果不明：讀取燒錄軌跡時發生錯誤，請重新燒錄（${networkHint(error)}）` : networkHint(error), "error");
+        }
         try {
           await pingServer();
         } catch (_) {
@@ -1238,7 +1240,15 @@
       let finished = false;
 
       while (true) {
-        const { value, done } = await reader.read();
+        let chunk;
+        try {
+          chunk = await reader.read();
+        } catch (error) {
+          // The program resets the connection as it exits right after sending the result.
+          if (finished && error instanceof Error) error.afterResult = true;
+          throw error;
+        }
+        const { value, done } = chunk;
         pending += decoder.decode(value || new Uint8Array(), { stream: !done });
         const lines = pending.split("\n");
         pending = lines.pop();
