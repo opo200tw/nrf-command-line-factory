@@ -603,6 +603,9 @@
     let inspectPending = false;
     let inspectBlocked = false;
     let lockedSide = null;
+    let polledState = null;
+    let activeOp = null;
+    let opTimer = null;
 
     function readStoredProject() {
       try {
@@ -738,11 +741,15 @@
 
     async function inspectSide(file) {
       const project = currentProject();
-      if (!project || project.sideDetection !== true) return;
+      if (!project) return;
+      const sideDetection = project.sideDetection === true;
+      if (!sideDetection && project.versionDetection !== true) return;
       const seq = ++inspectSeq;
-      inspectPending = true;
-      fileHint.textContent = "判定側別中…";
-      refreshFlashButton();
+      if (sideDetection) {
+        inspectPending = true;
+        fileHint.textContent = "判定側別中…";
+        refreshFlashButton();
+      }
 
       let result = null;
       let failed = false;
@@ -773,12 +780,25 @@
         applyStationState();
         fileHint.textContent = message;
         appendLog(`${file.name}：${message}`, "error");
-      } else if (failed) {
+      } else if (failed && sideDetection) {
         const notice = "無法判定側別，燒錄時仍會檢查";
         fileHint.textContent = `${fileSizeHint(file)} · ${notice}`;
         appendLog(`${file.name}：${notice}`);
       } else {
         fileHint.textContent = fileSizeHint(file);
+      }
+      const versionStatus = result && result.versionStatus;
+      if (versionStatus === "detected" && typeof result.version === "string" && result.version) {
+        fileHint.textContent += ` · 版本 ${result.version}`;
+        appendLog(`${file.name}：韌體版本 ${result.version}`);
+      } else if (versionStatus === "unknown" || versionStatus === "conflict") {
+        fileHint.textContent += " · 讀不到版本";
+        appendLog(`${file.name}：讀不到韌體版本`);
+      } else if (versionStatus === "timeout") {
+        fileHint.textContent += " · 版本判定逾時";
+        appendLog(`${file.name}：韌體版本判定逾時（樣式過慢），不影響燒錄`);
+      } else if (failed && !sideDetection) {
+        fileHint.textContent += " · 讀不到版本";
       }
       refreshFlashButton();
     }
@@ -849,7 +869,7 @@
       toolFile.disabled = busy;
       // device command already installed => nothing to install, so grey it out.
       installButton.disabled = busy || !serverOnline || deviceReady;
-      installButton.textContent = deviceReady ? "device 命令已安裝" : "安裝 device 命令";
+      refreshInstallButtonText();
       detectButton.disabled = busy || !serverOnline;
       applyStationState();
       applyProjectTabState();
@@ -857,14 +877,67 @@
     }
 
     function refreshFlashButton() {
-      flashButton.textContent = busy ? `正在燒錄 ${selectedSide}` : `開始燒錄 ${selectedSide}`;
+      flashButton.textContent = busy ? `正在燒錄 ${selectedSide}${elapsedSuffix("flash")}` : `開始燒錄 ${selectedSide}`;
       flashButton.disabled = busy || !serverOnline || firmwareInput.files.length === 0 || inspectPending || inspectBlocked;
+    }
+
+    function elapsedSuffix(kind) {
+      if (!busy || !activeOp || activeOp.kind !== kind) return "";
+      const seconds = Math.floor((Date.now() - activeOp.start) / 1000);
+      return seconds >= 1 ? ` · ${seconds} 秒` : "";
+    }
+
+    function formatMinutes(seconds) {
+      return String(Math.round(seconds / 6) / 10);
+    }
+
+    function startOperation(kind, limitField) {
+      const limit = polledState ? polledState[limitField] : undefined;
+      activeOp = {
+        kind,
+        start: Date.now(),
+        limit: typeof limit === "number" && limit > 0 ? limit : 0,
+        waitNoticeShown: false,
+        timeoutNoticeShown: false,
+      };
+      clearInterval(opTimer);
+      opTimer = setInterval(tickOperation, 1000);
+    }
+
+    function tickOperation() {
+      if (!activeOp) return;
+      const elapsed = (Date.now() - activeOp.start) / 1000;
+      if (elapsed >= 30 && !activeOp.waitNoticeShown) {
+        activeOp.waitNoticeShown = true;
+        appendLog("已等待 30 秒，nrfutil 仍在執行…");
+      }
+      if (activeOp.limit > 0 && elapsed >= activeOp.limit * 0.8 && !activeOp.timeoutNoticeShown) {
+        activeOp.timeoutNoticeShown = true;
+        appendLog(`即將逾時（上限 ${formatMinutes(activeOp.limit)} 分鐘），逾時後會自動停止`);
+      }
+      if (activeOp.kind === "flash") {
+        refreshFlashButton();
+      } else {
+        refreshInstallButtonText();
+      }
+    }
+
+    function refreshInstallButtonText() {
+      installButton.textContent = (deviceReady ? "device 命令已安裝" : "安裝 device 命令") + elapsedSuffix("install");
+    }
+
+    function stopOperation() {
+      clearInterval(opTimer);
+      opTimer = null;
+      activeOp = null;
     }
 
     async function pingServer() {
       const response = await fetch("/api/state", { cache: "no-store" });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      renderState(await response.json());
+      const state = await response.json();
+      polledState = state;
+      renderState(state);
     }
 
     stations.forEach(button => {
@@ -890,6 +963,9 @@
 
     flashButton.addEventListener("click", async () => {
       if (firmwareInput.files.length === 0 || busy || inspectPending || inspectBlocked) return;
+      // A version-only inspect may still be in flight; the flash events report
+      // the version, so its late answer must not rewrite the hint or the log.
+      inspectSeq += 1;
 
       setBusy(true);
       try {
@@ -916,6 +992,7 @@
       form.append("firmware", file, file.name);
       if (selectedProject) form.append("project", selectedProject);
 
+      startOperation("flash", "flashTimeoutSeconds");
       try {
         const response = await fetch("/api/flash", { method: "POST", body: form });
         if (!response.ok) {
@@ -935,6 +1012,7 @@
           markOffline("本機服務已停止");
         }
       } finally {
+        stopOperation();
         setBusy(false);
       }
     });
@@ -994,6 +1072,7 @@
       if (busy) return;
       appendLog("開始安裝 nrfutil device 命令…（下載需一點時間）");
       setBusy(true);
+      startOperation("install", "installTimeoutSeconds");
       try {
         const response = await fetch("/api/install-device", { method: "POST" });
         if (!response.ok) {
@@ -1013,6 +1092,7 @@
           markOffline("本機服務已停止");
         }
       } finally {
+        stopOperation();
         setBusy(false);
       }
     });
