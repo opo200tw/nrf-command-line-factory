@@ -178,7 +178,8 @@ func TestCheckModeDoesNotServeOrOpenBrowser(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs the real binary; skipped with -short")
 	}
-	const deviceList = `"device list") echo '{"type":"info","data":{"devices":[{"serialNumber":"FAKE0001","traits":{"jlink":true}}]}}' ;;`
+	const deviceList = `"device list") echo '{"type":"info","data":{"devices":[{"serialNumber":"FAKE0001","traits":{"jlink":true}}]}}' ;;
+  "device device-info") [ "$3 $4 $5" = "--serial-number FAKE0001 " ] || exit 3 ;;`
 	cases := []struct {
 		name     string
 		device   string
@@ -202,6 +203,7 @@ func TestCheckModeDoesNotServeOrOpenBrowser(t *testing.T) {
 				"[PASS] J-Link 軟體：V9.24a",
 				"[INFO] J-Link 建議版本：V9.24a",
 				"[PASS] J-Link：FAKE0001",
+				"[PASS] J-Link 可連線，目標有回應",
 				"檢查通過",
 			},
 		},
@@ -318,6 +320,7 @@ func ignoredNRFUtilPathEnv(t *testing.T) (env []string, onPath, envMarker string
       echo "nrfutil-device 2.8.0"
     fi ;;
   "device list") echo '{"type":"info","data":{"devices":[{"serialNumber":"FAKE0001","traits":{"jlink":true}}]}}' ;;
+  "device device-info") echo "Error: Failed to configure Coresight (LOW_VOLTAGE)" >&2; exit 1 ;;
   *) echo "fake nrfutil: unexpected $*" >&2; exit 2 ;;
 esac
 `)
@@ -358,6 +361,7 @@ func TestCheckModeIgnoresNRFUtilPathWithoutDev(t *testing.T) {
 		"[PASS] J-Link 軟體：V9.24a",
 		"[INFO] J-Link 建議版本：V9.24a",
 		"[PASS] J-Link：FAKE0001",
+		"[INFO] J-Link 可連線，但目標沒有回應（沒接板子或板子沒上電時屬正常）",
 		"檢查通過",
 	}, "\n") + "\n"
 	if got.stdout != want {

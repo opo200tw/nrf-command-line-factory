@@ -11,6 +11,22 @@ import (
 
 const checkListTimeout = 30 * time.Second
 
+var checkConnectTimeout = 10 * time.Second
+
+const (
+	checkConnectOK       = "[PASS] J-Link 可連線，目標有回應"
+	checkConnectFailed   = "[FAIL] J-Link 列得到但無法連線：請重新插拔 J-Link 的 USB，並確認沒有其他程式正在使用它"
+	checkConnectTimedOut = "[FAIL] J-Link 連線逾時：請重新插拔 J-Link 的 USB 後再檢查一次"
+	checkConnectNoTarget = "[INFO] J-Link 可連線，但目標沒有回應（沒接板子或板子沒上電時屬正常）"
+	checkConnectError    = "[FAIL] J-Link 連線檢查失敗："
+	checkSerialNotFound  = "no devices with requested serial number"
+
+	checkConnectDetailMaxRunes = 200
+)
+
+// Phrases nrfutil device device-info printed when the target was not powered (measured 2026-12-02).
+var checkTargetSilentPhrases = []string{"coresight", "low_voltage"}
+
 func runCheck(command string, probe func(string) toolStatus, testedJLink func(string) string, run commandRunner, out io.Writer) bool {
 	passed := true
 	report := func(ok bool, item, detail string) {
@@ -62,6 +78,11 @@ func runCheck(command string, probe func(string) toolStatus, testedJLink func(st
 			report(false, "J-Link", "找到多個 J-Link，請只保留一個："+strings.Join(serials, ", "))
 		default:
 			report(true, "J-Link", serials[0])
+			if passed {
+				ok, line := checkConnectJLink(command, serials[0], run)
+				_, _ = fmt.Fprintln(out, line)
+				passed = ok
+			}
 		}
 	} else {
 		report(false, "J-Link", notReady)
@@ -91,4 +112,49 @@ func checkListJLinks(command string, run commandRunner) ([]string, error) {
 		return nil, fmt.Errorf("無法列舉 J-Link: %w", err)
 	}
 	return serials, nil
+}
+
+func checkConnectJLink(command, serial string, run commandRunner) (bool, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), checkConnectTimeout)
+	defer cancel()
+	var output bytes.Buffer
+	// device-info reads the target's identity over SWD without resetting or halting it (measured 2026-12-02, nrfutil-device 2.19.1 and 2.19.4).
+	err := run(ctx, command, []string{"device", "device-info", "--serial-number", serial}, &output)
+	return checkConnectResult(err, ctx.Err() != nil, output.Bytes())
+}
+
+func checkConnectResult(err error, timedOut bool, output []byte) (bool, string) {
+	text := strings.ToLower(string(output))
+	switch {
+	case err == nil:
+		return true, checkConnectOK
+	case timedOut:
+		return false, checkConnectTimedOut
+	case probeOpenFailed(output) || strings.Contains(text, checkSerialNotFound):
+		return false, checkConnectFailed
+	}
+	for _, phrase := range checkTargetSilentPhrases {
+		if strings.Contains(text, phrase) {
+			return true, checkConnectNoTarget
+		}
+	}
+	detail := checkConnectDetail(string(output))
+	if detail == "" {
+		detail = checkConnectDetail(err.Error())
+	}
+	return false, checkConnectError + detail
+}
+
+func checkConnectDetail(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if isHiddenNameRune(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	runes := []rune(strings.Join(strings.Fields(s), " "))
+	if len(runes) > checkConnectDetailMaxRunes {
+		return string(runes[:checkConnectDetailMaxRunes]) + "…"
+	}
+	return string(runes)
 }
