@@ -20,27 +20,21 @@ const eraseTestJLink = `{"type":"info","data":{"devices":[{"serialNumber":"` + e
 const protectedMessage = "目標的開機區受保護，需要整片抹除：請在專案設定檔把 erase 設為 all 後重新燒錄"
 const protectedOutput = "Programming\nError: address 0x00000000 is in a Protected RRAMC region\n"
 const probeFailure = "Cannot connect to the probe/programmer"
+const ctrlAPOptions = "chip_erase_mode=ERASE_CTRL_AP,verify=VERIFY_READ,reset=RESET_SYSTEM"
+const rangesOptions = "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM"
 
 var errFakeProgram = errors.New("fake program failure")
 
 type eraseRunner struct {
-	mu        sync.Mutex
-	calls     [][]string
-	lists     []string
-	listN     int
-	resets    []programStep
-	erases    []programStep
-	programs  []programStep
-	resetN    int
-	eraseN    int
-	programN  int
-	eraseWait chan<- struct{}
-	onReset   func()
-	onErase   func()
-	onProgram func()
+	mu          sync.Mutex
+	calls       [][]string
+	lists       []string
+	listN       int
+	programs    []programStep
+	programN    int
+	programWait chan<- struct{}
+	onProgram   func()
 }
-
-const fakeResetOutput = "fake reset output"
 
 func nthStep(steps []programStep, n int, fallback programStep) programStep {
 	if len(steps) == 0 {
@@ -63,35 +57,23 @@ func (r *eraseRunner) run(ctx context.Context, _ string, args []string, output i
 		r.mu.Unlock()
 		_, _ = io.WriteString(output, listing)
 		return nil
-	case "reset":
-		step = nthStep(r.resets, r.resetN, programStep{output: fakeResetOutput + "\n"})
-		r.resetN++
-	case "erase":
-		if r.eraseWait != nil {
+	case "program":
+		if r.programWait != nil {
 			r.mu.Unlock()
-			r.eraseWait <- struct{}{}
+			r.programWait <- struct{}{}
 			<-ctx.Done()
 			return ctx.Err()
 		}
-		step = nthStep(r.erases, r.eraseN, programStep{output: "fake erase output\n"})
-		r.eraseN++
-	case "program":
 		step = nthStep(r.programs, r.programN, programStep{})
 		r.programN++
 	default:
 		r.mu.Unlock()
 		return errors.New("unexpected command")
 	}
-	onReset, onErase, onProgram := r.onReset, r.onErase, r.onProgram
+	onProgram := r.onProgram
 	r.mu.Unlock()
 	_, _ = io.WriteString(output, step.output)
-	if args[1] == "reset" && onReset != nil {
-		onReset()
-	}
-	if args[1] == "erase" && onErase != nil {
-		onErase()
-	}
-	if args[1] == "program" && onProgram != nil {
+	if onProgram != nil {
 		onProgram()
 	}
 	return step.err
@@ -182,46 +164,50 @@ func assertFlashFailed(t *testing.T, application *app, events []apiEvent, messag
 	}
 }
 
-func TestFlashEraseAllRunsEraseBeforeProgram(t *testing.T) {
-	runner := &eraseRunner{}
+func assertOnlyListAndProgram(t *testing.T, runner *eraseRunner) {
+	t.Helper()
+	for _, stage := range runner.stages() {
+		if stage != "list" && stage != "program" {
+			t.Fatalf("stages = %q, want only list and program", runner.stages())
+		}
+	}
+}
+
+func TestFlashEraseAllRunsOneCtrlAPProgram(t *testing.T) {
+	runner := &eraseRunner{programs: []programStep{{output: "fake program output\n"}}}
 	application := eraseApp(t, runner)
 
 	events := flashOK(t, application, projectFlashRequest(t, "wipe", "L", "fw.hex", ":00000001FF\n"))
 
-	if got, want := runner.stages(), []string{"list", "reset", "list", "erase", "program"}; !reflect.DeepEqual(got, want) {
+	if got, want := runner.stages(), []string{"list", "program"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("stages = %q, want %q", got, want)
-	}
-	if got, want := runner.callsOf("erase"), [][]string{{"device", "erase", "--all", "--serial-number", eraseTestSerial}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("erase args = %q, want %q", got, want)
 	}
 	program := runner.callsOf("program")[0]
 	if !containsPair(program, "--serial-number", eraseTestSerial) {
 		t.Fatalf("program args = %q", program)
 	}
-	if !containsPair(program, "--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM") {
-		t.Fatalf("program options changed: %q", program)
+	if !containsPair(program, "--options", ctrlAPOptions) {
+		t.Fatalf("program options = %q, want %q", program, ctrlAPOptions)
 	}
 
 	if events[0].Message != "整片 · L 側：準備燒錄 fw.hex" {
 		t.Fatalf("first event = %+v", events[0])
 	}
-	if indexOfMessage(events, "此專案燒錄前會整片抹除") >= 0 {
-		t.Fatalf("removed notice still sent: %q", flashMessages(events))
-	}
 	if got := countMessage(events, "整片抹除…"); got != 1 {
 		t.Fatalf("erase line appeared %d times, want 1: %q", got, flashMessages(events))
 	}
+	jlink := indexOfMessage(events, "J-Link "+eraseTestSerial)
 	erasing := indexOfMessage(events, "整片抹除…")
-	eraseOutput := indexOfMessage(events, "fake erase output")
-	if eraseOutput < 0 || erasing > eraseOutput || events[erasing].Level != "info" {
-		t.Fatalf("events = %q", flashMessages(events))
+	programOutput := indexOfMessage(events, "fake program output")
+	if jlink < 0 || erasing != jlink+1 || programOutput < erasing || events[erasing].Level != "info" {
+		t.Fatalf("want the J-Link line, then the erase line, then program output: %q", flashMessages(events))
 	}
 	if counts := projectCountsOf(*events[len(events)-1].State); counts["wipe"] != [2]int{1, 0} {
 		t.Fatalf("counts = %v", counts)
 	}
 }
 
-func TestProgramEraseThenProgramFailureReportsErase(t *testing.T) {
+func TestProgramEraseAllFailureReportsErase(t *testing.T) {
 	runner := &eraseRunner{programs: []programStep{{output: "Error: verify failed\n", err: errFakeProgram}}}
 	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
 
@@ -235,86 +221,22 @@ func TestProgramEraseThenProgramFailureReportsErase(t *testing.T) {
 	if !errors.Is(err, errFakeProgram) {
 		t.Fatalf("original error not wrapped: %v", err)
 	}
+	if got, want := runner.stages(), []string{"list", "program"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stages = %q, want %q", got, want)
+	}
 }
 
-func TestFlashEraseThenProgramFailureReportsErase(t *testing.T) {
+func TestFlashEraseAllFailureReportsErase(t *testing.T) {
 	isolateTemp(t)
 	runner := &eraseRunner{programs: []programStep{{output: "Error: verify failed\n", err: errFakeProgram}}}
 	application := eraseApp(t, runner)
 
 	events := flashEvents(t, application, "wipe")
 
-	last := events[len(events)-1]
-	if !strings.Contains(last.Message, "目標已開始整片抹除") {
-		t.Fatalf("last event = %+v", last)
-	}
 	assertFlashFailed(t, application, events, "燒錄失敗：nrfutil program: fake program failure"+erasedNotice)
 }
 
-func TestProgramEraseFailureStopsBeforeProgram(t *testing.T) {
-	runner := &eraseRunner{erases: []programStep{{output: "Error: erase failed\n", err: errors.New("fake erase failure")}}}
-	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
-
-	if got, want := runner.stages(), []string{"list", "reset", "list", "erase"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("stages = %q, want %q", got, want)
-	}
-	if !errors.As(err, new(*erasedError)) || !strings.Contains(err.Error(), "nrfutil erase:") {
-		t.Fatalf("err = %v, want *erasedError from nrfutil erase", err)
-	}
-}
-
-func TestFlashEraseFailureStopsBeforeProgram(t *testing.T) {
-	isolateTemp(t)
-	runner := &eraseRunner{erases: []programStep{{err: errors.New("fake erase failure")}}}
-	application := eraseApp(t, runner)
-
-	events := flashEvents(t, application, "wipe")
-
-	if got, want := runner.stages(), []string{"list", "reset", "list", "erase"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("stages = %q, want %q", got, want)
-	}
-	assertFlashFailed(t, application, events, "燒錄失敗：nrfutil erase: fake erase failure"+erasedNotice)
-}
-
-func TestProgramEraseRetriesWhenProbeCannotBeOpened(t *testing.T) {
-	shortenOpenRetry(t, 2*time.Second, 2*time.Second, 10*time.Millisecond)
-	runner := &eraseRunner{erases: []programStep{openFailure(probeFailure), {}}}
-
-	var output bytes.Buffer
-	if err := eraseApp(t, runner).program(context.Background(), &output, "fw.hex", true); err != nil {
-		t.Fatalf("program: %v", err)
-	}
-	if got, want := runner.stages(), []string{"list", "reset", "list", "erase", "list", "erase", "program"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("stages = %q, want %q", got, want)
-	}
-	if got := strings.Count(output.String(), openRetryNotice); got != 1 {
-		t.Fatalf("retry notice appeared %d times, want 1; output = %q", got, output.String())
-	}
-	if got := strings.Count(output.String(), "整片抹除…"); got != 1 {
-		t.Fatalf("erase line appeared %d times, want 1; output = %q", got, output.String())
-	}
-}
-
-func TestProgramEraseGivesUpWhenProbeNeverOpens(t *testing.T) {
-	shortenOpenRetry(t, 100*time.Millisecond, 2*time.Second, 10*time.Millisecond)
-	runner := &eraseRunner{erases: []programStep{openFailure(probeFailure)}}
-
-	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
-
-	if errors.As(err, new(*erasedError)) || !errors.As(err, new(*probeOpenError)) {
-		t.Fatalf("err = %v, want *probeOpenError without *erasedError: the probe never opened", err)
-	}
-	if !errors.Is(err, errProgramExit) {
-		t.Fatalf("err = %v, want it to wrap %v", err, errProgramExit)
-	}
-	for _, stage := range runner.stages() {
-		if stage == "program" {
-			t.Fatalf("program ran after the erase gave up: %q", runner.stages())
-		}
-	}
-}
-
-func TestProgramAfterEraseRetriesWithoutRelisting(t *testing.T) {
+func TestProgramEraseAllRetriesWhenProbeCannotBeOpened(t *testing.T) {
 	shortenOpenRetry(t, 2*time.Second, 2*time.Second, 10*time.Millisecond)
 	runner := &eraseRunner{programs: []programStep{openFailure(probeFailure), {}}}
 
@@ -322,44 +244,43 @@ func TestProgramAfterEraseRetriesWithoutRelisting(t *testing.T) {
 	if err := eraseApp(t, runner).program(context.Background(), &output, "fw.hex", true); err != nil {
 		t.Fatalf("program: %v", err)
 	}
-	if got, want := runner.stages(), []string{"list", "reset", "list", "erase", "program", "program"}; !reflect.DeepEqual(got, want) {
+	if got, want := runner.stages(), []string{"list", "program", "list", "program"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("stages = %q, want %q", got, want)
 	}
-	if retried := runner.callsOf("program")[1]; !containsPair(retried, "--serial-number", eraseTestSerial) {
-		t.Fatalf("retried program args = %q", retried)
+	for _, program := range runner.callsOf("program") {
+		if !containsPair(program, "--options", ctrlAPOptions) {
+			t.Fatalf("program options = %q, want %q", program, ctrlAPOptions)
+		}
 	}
-	if got := strings.Count(output.String(), openRetryNotice); got != 1 {
-		t.Fatalf("retry notice appeared %d times, want 1; output = %q", got, output.String())
+	text := output.String()
+	if got := strings.Count(text, openRetryNotice); got != 1 {
+		t.Fatalf("retry notice appeared %d times, want 1; output = %q", got, text)
+	}
+	if got := strings.Count(text, "整片抹除…"); got != 1 || strings.Index(text, "整片抹除…") > strings.Index(text, openRetryNotice) {
+		t.Fatalf("want the erase line once, before the retry notice; output = %q", text)
 	}
 }
 
-const fullRetryNotice = "J-Link 尚未就緒，等待後重試…"
-
-func TestProgramAfterEraseRetryStreamsProgramOutput(t *testing.T) {
+func TestFlashEraseAllRetryWritesEraseLineOnce(t *testing.T) {
 	shortenOpenRetry(t, 2*time.Second, 2*time.Second, 10*time.Millisecond)
-	var output bytes.Buffer
-	var seenDuringProgram string
-	runner := &eraseRunner{
-		erases:    []programStep{openFailure(probeFailure), {}},
-		programs:  []programStep{{output: "fake program progress\n"}},
-		onProgram: func() { seenDuringProgram = output.String() },
-	}
+	runner := &eraseRunner{programs: []programStep{openFailure(probeFailure), openFailure(probeFailure), {}}}
+	application := eraseApp(t, runner)
 
-	if err := eraseApp(t, runner).program(context.Background(), &output, "fw.hex", true); err != nil {
-		t.Fatalf("program: %v", err)
+	events := flashOK(t, application, projectFlashRequest(t, "wipe", "L", "fw.hex", ":00000001FF\n"))
+
+	if got, want := runner.deviceSteps(), []string{"program", "program", "program"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("device steps = %q, want %q", got, want)
 	}
-	if got, want := runner.stages(), []string{"list", "reset", "list", "erase", "list", "erase", "program"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("stages = %q, want %q", got, want)
-	}
-	if !strings.Contains(seenDuringProgram, "fake program progress") {
-		t.Fatalf("program output held back as if retrying; output while program ran = %q", seenDuringProgram)
+	if got := countMessage(events, "整片抹除…"); got != 1 {
+		t.Fatalf("erase line appeared %d times, want 1: %q", got, flashMessages(events))
 	}
 }
 
-func TestProgramAfterEraseRetryStartsItsOwnRetry(t *testing.T) {
+func TestProgramEraseAllRelistsEachAttempt(t *testing.T) {
 	shortenOpenRetry(t, 2*time.Second, 2*time.Second, 10*time.Millisecond)
+	const other = "000000000456"
 	runner := &eraseRunner{
-		erases:   []programStep{openFailure(probeFailure), {}},
+		lists:    []string{eraseTestJLink, strings.ReplaceAll(eraseTestJLink, eraseTestSerial, other)},
 		programs: []programStep{openFailure(probeFailure), {}},
 	}
 
@@ -367,32 +288,48 @@ func TestProgramAfterEraseRetryStartsItsOwnRetry(t *testing.T) {
 	if err := eraseApp(t, runner).program(context.Background(), &output, "fw.hex", true); err != nil {
 		t.Fatalf("program: %v", err)
 	}
-	if got, want := runner.stages(), []string{"list", "reset", "list", "erase", "list", "erase", "program", "program"}; !reflect.DeepEqual(got, want) {
+	if got, want := runner.stages(), []string{"list", "program", "list", "program"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("stages = %q, want %q", got, want)
 	}
-	if got := strings.Count(output.String(), fullRetryNotice); got != 2 {
-		t.Fatalf("retry notice appeared %d times, want 2 (the program failure must start a fresh retry); output = %q", got, output.String())
+	programs := runner.callsOf("program")
+	if !containsPair(programs[0], "--serial-number", eraseTestSerial) || !containsPair(programs[1], "--serial-number", other) {
+		t.Fatalf("program calls = %q, want serials %s then %s", programs, eraseTestSerial, other)
+	}
+	if got := strings.Count(output.String(), "整片抹除…"); got != 1 {
+		t.Fatalf("erase line appeared %d times, want 1; output = %q", got, output.String())
 	}
 }
 
-func TestProgramAfterEraseGivesUpReportsErase(t *testing.T) {
-	shortenOpenRetry(t, 0, 2*time.Second, 10*time.Millisecond)
+func TestProgramEraseAllGivesUpWhenProbeNeverOpens(t *testing.T) {
+	shortenOpenRetry(t, 100*time.Millisecond, 2*time.Second, 10*time.Millisecond)
 	runner := &eraseRunner{programs: []programStep{openFailure(probeFailure)}}
 
 	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
 
-	if !errors.As(err, new(*erasedError)) || !errors.As(err, new(*probeOpenError)) {
-		t.Fatalf("err = %v, want both *erasedError and *probeOpenError", err)
+	if errors.As(err, new(*erasedError)) || !errors.As(err, new(*probeOpenError)) || strings.Contains(err.Error(), erasedNotice) {
+		t.Fatalf("err = %v, want *probeOpenError without *erasedError: the probe never opened", err)
 	}
 	if !errors.Is(err, errProgramExit) {
 		t.Fatalf("err = %v, want it to wrap %v", err, errProgramExit)
 	}
-	if got, want := runner.stages(), []string{"list", "reset", "list", "erase", "program", "program"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("stages = %q, want %q (no list after the erase)", got, want)
+	assertOnlyListAndProgram(t, runner)
+}
+
+func TestFlashEraseAllGivesUpIsNotErased(t *testing.T) {
+	isolateTemp(t)
+	shortenOpenRetry(t, 100*time.Millisecond, 2*time.Second, 10*time.Millisecond)
+	runner := &eraseRunner{programs: []programStep{openFailure(probeFailure)}}
+	application := eraseApp(t, runner)
+
+	events := flashEvents(t, application, "wipe")
+
+	assertFlashFailed(t, application, events, "燒錄失敗：J-Link 無法連線，請確認連接後再試一次")
+	if last := events[len(events)-1]; strings.Contains(last.Message, "目標已開始整片抹除") {
+		t.Fatalf("last event = %+v, must not claim the erase began", last)
 	}
 }
 
-func TestProgramCancelDuringProgramAfterEraseReportsErase(t *testing.T) {
+func TestProgramCancelDuringEraseAllProgramReportsErase(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	runner := &eraseRunner{
@@ -405,12 +342,12 @@ func TestProgramCancelDuringProgramAfterEraseReportsErase(t *testing.T) {
 	if !errors.As(err, new(*erasedError)) {
 		t.Fatalf("err = %v, want *erasedError", err)
 	}
-	if got, want := runner.stages(), []string{"list", "reset", "list", "erase", "program"}; !reflect.DeepEqual(got, want) {
+	if got, want := runner.stages(), []string{"list", "program"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("stages = %q, want %q", got, want)
 	}
 }
 
-func TestAbortDuringProgramAfterEraseReportsErase(t *testing.T) {
+func TestAbortDuringEraseAllProgramReportsErase(t *testing.T) {
 	isolateTemp(t)
 	runner := &eraseRunner{programs: []programStep{{output: "Programming\n", err: errProgramExit}}}
 	application := eraseApp(t, runner)
@@ -435,11 +372,13 @@ func (w *cancelOnWrite) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func TestProgramCancelWhileWaitingToRetryEraseIsNotErased(t *testing.T) {
+const fullRetryNotice = "J-Link 尚未就緒，等待後重試…"
+
+func TestProgramCancelWhileWaitingToRetryEraseAllIsNotErased(t *testing.T) {
 	shortenOpenRetry(t, time.Hour, 2*time.Second, time.Hour)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	runner := &eraseRunner{erases: []programStep{openFailure(probeFailure)}}
+	runner := &eraseRunner{programs: []programStep{openFailure(probeFailure)}}
 	output := &cancelOnWrite{marker: fullRetryNotice, cancel: cancel}
 
 	err := eraseApp(t, runner).program(ctx, output, "fw.hex", true)
@@ -447,36 +386,66 @@ func TestProgramCancelWhileWaitingToRetryEraseIsNotErased(t *testing.T) {
 	if err == nil || errors.As(err, new(*erasedError)) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled without *erasedError: the probe never opened", err)
 	}
-	if got, want := runner.stages(), []string{"list", "reset", "list", "erase"}; !reflect.DeepEqual(got, want) {
+	if got, want := runner.stages(), []string{"list", "program"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("stages = %q, want %q", got, want)
 	}
 }
 
-func TestProgramEraseProbeFailureAfterContextEndsReportsErase(t *testing.T) {
+type abortOnWrite struct {
+	*httptest.ResponseRecorder
+	marker string
+	abort  func()
+	once   sync.Once
+}
+
+func (w *abortOnWrite) Write(p []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(p)
+	if bytes.Contains(p, []byte(w.marker)) {
+		w.once.Do(w.abort)
+	}
+	return n, err
+}
+
+func TestFlashAbortWhileWaitingToRetryEraseAllIsNotErased(t *testing.T) {
+	isolateTemp(t)
+	shortenOpenRetry(t, time.Hour, 2*time.Second, time.Hour)
+	runner := &eraseRunner{programs: []programStep{openFailure(probeFailure)}}
+	application := eraseApp(t, runner)
+	recorder := &abortOnWrite{ResponseRecorder: httptest.NewRecorder(), marker: fullRetryNotice, abort: application.abortOperations}
+
+	application.handleFlash(recorder, projectFlashRequest(t, "wipe", "L", "fw.hex", ":00000001FF\n"))
+
+	if got, want := runner.stages(), []string{"list", "program"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stages = %q, want %q", got, want)
+	}
+	assertFlashFailed(t, application, decodeEvents(t, recorder.Body.Bytes()), flashAbortedMessage)
+}
+
+func TestProgramEraseAllProbeFailureAfterContextEndsReportsErase(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	runner := &eraseRunner{erases: []programStep{openFailure(probeFailure)}, onErase: cancel}
+	runner := &eraseRunner{programs: []programStep{openFailure(probeFailure)}, onProgram: cancel}
 
 	err := eraseApp(t, runner).program(ctx, io.Discard, "fw.hex", true)
 
 	if !errors.As(err, new(*erasedError)) || !errors.Is(err, errProgramExit) {
 		t.Fatalf("err = %v, want *erasedError wrapping %v: an ended context means the erase may have run", err, errProgramExit)
 	}
-	if got, want := runner.stages(), []string{"list", "reset", "list", "erase"}; !reflect.DeepEqual(got, want) {
+	if got, want := runner.stages(), []string{"list", "program"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("stages = %q, want %q", got, want)
 	}
 }
 
-func TestProgramEraseOpenFailureAfterProgressIsDeliberatelyNotErased(t *testing.T) {
+func TestProgramEraseAllOpenFailureAfterProgressIsDeliberatelyNotErased(t *testing.T) {
 	shortenOpenRetry(t, 0, 2*time.Second, 10*time.Millisecond)
-	runner := &eraseRunner{erases: []programStep{{output: "Erasing flash 40%\nError: " + probeFailure + "\n", err: errProgramExit}}}
+	runner := &eraseRunner{programs: []programStep{{output: "Erasing flash 40%\nError: " + probeFailure + "\n", err: errProgramExit}}}
 
 	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
 
 	if errors.As(err, new(*erasedError)) || !errors.As(err, new(*probeOpenError)) {
 		t.Fatalf("err = %v, want *probeOpenError without *erasedError by the 2026-12-01 decision: open-failure phrases mean the erase never touched the target", err)
 	}
-	if got, want := runner.stages(), []string{"list", "reset", "list", "erase", "list", "erase"}; !reflect.DeepEqual(got, want) {
+	if got, want := runner.stages(), []string{"list", "program", "list", "program"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("stages = %q, want %q", got, want)
 	}
 }
@@ -487,10 +456,6 @@ const readbackMessage = "目標已啟用讀取保護，無法抹除或燒錄：�
 
 func readbackStep() programStep {
 	return programStep{output: apProtectOutput + readbackOutput, err: errProgramExit}
-}
-
-func resetReadbackStep() programStep {
-	return programStep{output: strings.Replace(apProtectOutput, "Error:", "Error: One or more reset tasks failed:", 1), err: errProgramExit}
 }
 
 func TestReadbackProtected(t *testing.T) {
@@ -532,33 +497,20 @@ func TestProgramRangesReadbackProtected(t *testing.T) {
 	}
 }
 
-func TestProgramEraseReadbackProtectedIsNotErased(t *testing.T) {
+func TestProgramEraseAllReadbackProtectedIsNotErased(t *testing.T) {
 	shortenOpenRetry(t, 2*time.Second, 2*time.Second, 10*time.Millisecond)
-	runner := &eraseRunner{erases: []programStep{readbackStep(), {}}}
+	runner := &eraseRunner{programs: []programStep{readbackStep(), {}}}
 
 	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
 
 	if !errors.As(err, new(*readbackProtectedError)) || errors.As(err, new(*erasedError)) {
 		t.Fatalf("err = %v, want *readbackProtectedError without *erasedError", err)
 	}
-	if strings.Contains(err.Error(), "目標已開始整片抹除") {
-		t.Fatalf("err = %q, must not claim the erase began", err.Error())
+	if err.Error() != readbackMessage || !errors.Is(err, errProgramExit) {
+		t.Fatalf("err = %q, must be the readback message without the erase notice", err.Error())
 	}
-	if got, want := runner.stages(), []string{"list", "reset", "list", "erase"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("stages = %q, want %q", got, want)
-	}
-}
-
-func TestProgramReadbackProtectedAfterEraseReportsErase(t *testing.T) {
-	runner := &eraseRunner{programs: []programStep{readbackStep()}}
-
-	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
-
-	if !errors.As(err, new(*erasedError)) || !errors.As(err, new(*readbackProtectedError)) {
-		t.Fatalf("err = %v, want both *erasedError and *readbackProtectedError", err)
-	}
-	if err.Error() != readbackMessage+erasedNotice {
-		t.Fatalf("err = %q", err.Error())
+	if got, want := runner.stages(), []string{"list", "program"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stages = %q, want %q (no retry)", got, want)
 	}
 }
 
@@ -579,19 +531,17 @@ func TestProgramReadbackProtectedAfterContextEnds(t *testing.T) {
 
 func TestFlashReadbackProtectedEvent(t *testing.T) {
 	cases := map[string]struct {
-		resets, erases, programs []programStep
-		projects                 bool
-		projectID                string
+		projects  bool
+		projectID string
 	}{
-		"all reset":        {resets: []programStep{resetReadbackStep()}, projects: true, projectID: "wipe"},
-		"all erase":        {erases: []programStep{readbackStep()}, projects: true, projectID: "wipe"},
-		"ranges program":   {programs: []programStep{readbackStep()}, projects: true, projectID: "keep"},
-		"implicit default": {programs: []programStep{readbackStep()}},
+		"all program":      {projects: true, projectID: "wipe"},
+		"ranges program":   {projects: true, projectID: "keep"},
+		"implicit default": {},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			isolateTemp(t)
-			runner := &eraseRunner{resets: tc.resets, erases: tc.erases, programs: tc.programs}
+			runner := &eraseRunner{programs: []programStep{readbackStep()}}
 			application := newApp("nrfutil", runner.run, true, "ready")
 			if tc.projects {
 				application = eraseApp(t, runner)
@@ -604,9 +554,9 @@ func TestFlashReadbackProtectedEvent(t *testing.T) {
 	}
 }
 
-func TestFlashTimeoutDuringEraseReportsErase(t *testing.T) {
+func TestFlashTimeoutDuringEraseAllProgramReportsErase(t *testing.T) {
 	isolateTemp(t)
-	runner := &eraseRunner{eraseWait: make(chan struct{}, 1)}
+	runner := &eraseRunner{programWait: make(chan struct{}, 1)}
 	application := eraseApp(t, runner)
 	deadline, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -620,16 +570,16 @@ func TestFlashTimeoutDuringEraseReportsErase(t *testing.T) {
 	}()
 	waitFor(t, done, "flash handler to return after its deadline")
 
-	if got, want := runner.stages(), []string{"list", "reset", "list", "erase"}; !reflect.DeepEqual(got, want) {
+	if got, want := runner.stages(), []string{"list", "program"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("stages = %q, want %q", got, want)
 	}
 	assertFlashFailed(t, application, decodeEvents(t, recorder.Body.Bytes()), flashTimeoutMessage+erasedNotice)
 }
 
-func TestAbortDuringEraseReportsErase(t *testing.T) {
+func TestAbortWhileEraseAllProgramRunsReportsErase(t *testing.T) {
 	isolateTemp(t)
 	started := make(chan struct{})
-	runner := &eraseRunner{eraseWait: started}
+	runner := &eraseRunner{programWait: started}
 	application := eraseApp(t, runner)
 
 	recorder := httptest.NewRecorder()
@@ -638,42 +588,14 @@ func TestAbortDuringEraseReportsErase(t *testing.T) {
 		application.handleFlash(recorder, projectFlashRequest(t, "wipe", "L", "fw.hex", ":00000001FF\n"))
 		close(done)
 	}()
-	waitFor(t, started, "erase stage")
+	waitFor(t, started, "program stage")
 	application.abortOperations()
 	waitFor(t, done, "flash handler to return after abort")
 
 	assertFlashFailed(t, application, decodeEvents(t, recorder.Body.Bytes()), "燒錄已被強制中止"+erasedNotice)
 }
 
-func TestFlashEraseAllResetsBeforeErase(t *testing.T) {
-	runner := &eraseRunner{}
-	application := eraseApp(t, runner)
-
-	events := flashOK(t, application, projectFlashRequest(t, "wipe", "L", "fw.hex", ":00000001FF\n"))
-
-	if got, want := runner.deviceSteps(), []string{"reset", "erase", "program"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("device steps = %q, want %q", got, want)
-	}
-	if got, want := runner.callsOf("reset"), [][]string{{"device", "reset", "--serial-number", eraseTestSerial}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("reset args = %q, want %q", got, want)
-	}
-	if got, want := runner.callsOf("erase"), [][]string{{"device", "erase", "--all", "--serial-number", eraseTestSerial}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("erase args = %q, want %q", got, want)
-	}
-	if programs := runner.callsOf("program"); len(programs) != 1 || !containsPair(programs[0], "--serial-number", eraseTestSerial) {
-		t.Fatalf("program args = %q", programs)
-	}
-	if got := countMessage(events, "整片抹除…"); got != 1 {
-		t.Fatalf("erase line appeared %d times, want 1: %q", got, flashMessages(events))
-	}
-	for _, message := range flashMessages(events) {
-		if strings.Contains(message, fakeResetOutput) {
-			t.Fatalf("successful reset output reached the trace: %q", flashMessages(events))
-		}
-	}
-}
-
-func TestFlashWithoutEraseAllHasNoReset(t *testing.T) {
+func TestFlashWithoutEraseAllProgramsTouchedRanges(t *testing.T) {
 	cases := map[string]struct {
 		projects  bool
 		projectID string
@@ -689,181 +611,18 @@ func TestFlashWithoutEraseAllHasNoReset(t *testing.T) {
 				application = eraseApp(t, runner)
 			}
 
-			flashOK(t, application, projectFlashRequest(t, tc.projectID, "L", "fw.hex", ":00000001FF\n"))
+			events := flashOK(t, application, projectFlashRequest(t, tc.projectID, "L", "fw.hex", ":00000001FF\n"))
 
 			if got, want := runner.deviceSteps(), []string{"program"}; !reflect.DeepEqual(got, want) {
 				t.Fatalf("device steps = %q, want %q", got, want)
 			}
+			if program := runner.callsOf("program")[0]; !containsPair(program, "--options", rangesOptions) {
+				t.Fatalf("program options = %q, want %q", program, rangesOptions)
+			}
+			if got := countMessage(events, "整片抹除…"); got != 0 {
+				t.Fatalf("erase line appeared %d times, want 0: %q", got, flashMessages(events))
+			}
 		})
-	}
-}
-
-func TestProgramResetRetriesWhenProbeCannotBeOpened(t *testing.T) {
-	shortenOpenRetry(t, 2*time.Second, 2*time.Second, 10*time.Millisecond)
-	runner := &eraseRunner{resets: []programStep{openFailure(probeFailure), openFailure(probeFailure), {}}}
-
-	var output bytes.Buffer
-	if err := eraseApp(t, runner).program(context.Background(), &output, "fw.hex", true); err != nil {
-		t.Fatalf("program: %v", err)
-	}
-	if got, want := runner.stages(), []string{"list", "reset", "list", "reset", "list", "reset", "list", "erase", "program"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("stages = %q, want %q", got, want)
-	}
-	text := output.String()
-	if got := strings.Count(text, fullRetryNotice); got != 1 {
-		t.Fatalf("retry notice appeared %d times, want 1; output = %q", got, text)
-	}
-	if got := strings.Count(text, "整片抹除…"); got != 1 || strings.Index(text, "整片抹除…") < strings.Index(text, fullRetryNotice) {
-		t.Fatalf("erase line must appear once after the retry notice; output = %q", text)
-	}
-	if strings.Contains(text, probeFailure) {
-		t.Fatalf("held reset output reached the trace; output = %q", text)
-	}
-}
-
-func TestProgramResetGivesUpWhenProbeNeverOpens(t *testing.T) {
-	shortenOpenRetry(t, 100*time.Millisecond, 2*time.Second, 10*time.Millisecond)
-	runner := &eraseRunner{resets: []programStep{openFailure(probeFailure)}}
-
-	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
-
-	if errors.As(err, new(*erasedError)) || !errors.As(err, new(*probeOpenError)) || strings.Contains(err.Error(), erasedNotice) {
-		t.Fatalf("err = %v, want *probeOpenError without the erase notice: the erase never started", err)
-	}
-	if !errors.Is(err, errProgramExit) {
-		t.Fatalf("err = %v, want it to wrap %v", err, errProgramExit)
-	}
-	if erases, programs := runner.callsOf("erase"), runner.callsOf("program"); len(erases) != 0 || len(programs) != 0 {
-		t.Fatalf("erase or program ran after the reset gave up: %q", runner.stages())
-	}
-}
-
-func TestProgramResetFailureStopsBeforeErase(t *testing.T) {
-	errFakeReset := errors.New("fake reset failure")
-	runner := &eraseRunner{resets: []programStep{{output: "Error: Device error: something\n", err: errFakeReset}}}
-
-	var output bytes.Buffer
-	err := eraseApp(t, runner).program(context.Background(), &output, "fw.hex", true)
-
-	if !errors.As(err, new(*resetFailedError)) || !errors.Is(err, errFakeReset) {
-		t.Fatalf("err = %v, want *resetFailedError wrapping the nrfutil reset failure", err)
-	}
-	if got, want := err.Error(), "nrfutil reset: fake reset failure"+resetFailedNotice; got != want {
-		t.Fatalf("err = %q, want %q", got, want)
-	}
-	if errors.As(err, new(*erasedError)) || strings.Contains(err.Error(), erasedNotice) {
-		t.Fatalf("err = %q, must not claim the erase began", err.Error())
-	}
-	if got, want := runner.deviceSteps(), []string{"reset"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("device steps = %q, want %q", got, want)
-	}
-	if !strings.Contains(output.String(), "Device error: something") {
-		t.Fatalf("reset output missing from the trace; output = %q", output.String())
-	}
-}
-
-func TestFlashResetFailureTellsTheOperatorNothingWasErased(t *testing.T) {
-	isolateTemp(t)
-	runner := &eraseRunner{resets: []programStep{{output: "Error: Device error: something\n", err: errors.New("fake reset failure")}}}
-	application := eraseApp(t, runner)
-
-	events := flashEvents(t, application, "wipe")
-
-	if got, want := runner.deviceSteps(), []string{"reset"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("device steps = %q, want %q", got, want)
-	}
-	assertFlashFailed(t, application, events, "燒錄失敗：nrfutil reset: fake reset failure"+resetFailedNotice)
-}
-
-func TestProgramResetsAgainWhenTheProbeChanges(t *testing.T) {
-	shortenOpenRetry(t, 2*time.Second, 2*time.Second, 10*time.Millisecond)
-	const other = "000000000456"
-	runner := &eraseRunner{
-		lists:  []string{eraseTestJLink, eraseTestJLink, strings.ReplaceAll(eraseTestJLink, eraseTestSerial, other)},
-		erases: []programStep{openFailure(probeFailure), {}},
-	}
-
-	if err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true); err != nil {
-		t.Fatalf("program: %v", err)
-	}
-	if got, want := runner.deviceSteps(), []string{"reset", "erase", "reset", "erase", "program"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("device steps = %q, want %q", got, want)
-	}
-	resets := runner.callsOf("reset")
-	if got, want := []string{resets[0][3], resets[1][3]}, []string{eraseTestSerial, other}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("reset serials = %q, want %q", got, want)
-	}
-	if got := runner.callsOf("erase")[1][4]; got != other {
-		t.Fatalf("second erase serial = %q, want %q", got, other)
-	}
-}
-
-func TestProgramResetReadbackProtectedIsNotErased(t *testing.T) {
-	runner := &eraseRunner{resets: []programStep{resetReadbackStep()}}
-
-	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
-
-	if !errors.As(err, new(*readbackProtectedError)) || errors.As(err, new(*erasedError)) {
-		t.Fatalf("err = %v, want *readbackProtectedError without *erasedError", err)
-	}
-	if err.Error() != readbackMessage || !errors.Is(err, errProgramExit) {
-		t.Fatalf("err = %q", err.Error())
-	}
-	if got, want := runner.deviceSteps(), []string{"reset"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("device steps = %q, want %q", got, want)
-	}
-}
-
-func TestProgramCancelDuringResetIsNotErased(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	runner := &eraseRunner{
-		resets:  []programStep{{output: "Resetting\n", err: errProgramExit}},
-		onReset: cancel,
-	}
-
-	err := eraseApp(t, runner).program(ctx, io.Discard, "fw.hex", true)
-
-	if err == nil || errors.As(err, new(*erasedError)) || strings.Contains(err.Error(), erasedNotice) {
-		t.Fatalf("err = %v, want a failure without the erase notice: the erase never started", err)
-	}
-	if !strings.HasPrefix(err.Error(), "nrfutil reset:") {
-		t.Fatalf("err = %v", err)
-	}
-	if got, want := runner.deviceSteps(), []string{"reset"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("device steps = %q, want %q", got, want)
-	}
-}
-
-func TestAbortDuringResetIsNotErased(t *testing.T) {
-	isolateTemp(t)
-	runner := &eraseRunner{resets: []programStep{{output: "Resetting\n", err: errProgramExit}}}
-	application := eraseApp(t, runner)
-	runner.onReset = application.abortOperations
-
-	events := flashEvents(t, application, "wipe")
-
-	if got, want := runner.deviceSteps(), []string{"reset"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("device steps = %q, want %q", got, want)
-	}
-	assertFlashFailed(t, application, events, flashAbortedMessage)
-}
-
-func TestProgramEraseRetryAfterResetDoesNotResetAgain(t *testing.T) {
-	shortenOpenRetry(t, 2*time.Second, 2*time.Second, 10*time.Millisecond)
-	runner := &eraseRunner{erases: []programStep{openFailure(probeFailure), {}}}
-
-	var output bytes.Buffer
-	if err := eraseApp(t, runner).program(context.Background(), &output, "fw.hex", true); err != nil {
-		t.Fatalf("program: %v", err)
-	}
-	if got, want := runner.deviceSteps(), []string{"reset", "erase", "erase", "program"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("device steps = %q, want %q (one reset only)", got, want)
-	}
-	text := output.String()
-	erasing, retry := strings.Index(text, "整片抹除…"), strings.Index(text, fullRetryNotice)
-	if erasing < 0 || retry < erasing || strings.Count(text, fullRetryNotice) != 1 || strings.Count(text, "整片抹除…") != 1 {
-		t.Fatalf("want the erase line once, then the retry notice once; output = %q", text)
 	}
 }
 
