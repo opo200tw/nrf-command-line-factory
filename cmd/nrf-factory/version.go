@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"regexp"
+	"sync/atomic"
 	"time"
 )
 
@@ -12,20 +14,22 @@ const (
 	versionStatusDetected = "detected"
 	versionStatusUnknown  = "unknown"
 	versionStatusConflict = "conflict"
+	versionStatusTimeout  = "timeout"
 )
 
 const (
 	versionMatchesPerSegment  = 16
-	versionExaminedPerSegment = 256
+	versionExaminedPerSegment = 32
 	versionMaxLength          = 32
 	// Go's regexp cannot be cancelled, so a timed-out match keeps running in the
-	// background until it finishes; this caps how many can pile up.
+	// background until its current search ends; this caps how many can pile up.
 	versionMaxConcurrent = 2
 )
 
 var (
 	versionDetectTimeout = 2 * time.Second
 	versionDetector      = detectVersion
+	versionSearch        = (*regexp.Regexp).FindAllSubmatchIndex
 	versionSlots         = make(chan struct{}, versionMaxConcurrent)
 )
 
@@ -35,16 +39,19 @@ type inspectResult struct {
 	Version       string `json:"version"`
 }
 
-func detectVersion(img *hexImage, patterns []*regexp.Regexp) (string, string) {
+func detectVersion(img *hexImage, patterns []*regexp.Regexp, abort *atomic.Bool) (string, string) {
 	found := ""
 	for _, seg := range img.segments {
 		for _, pattern := range patterns {
+			if abort.Load() {
+				return versionStatusUnknown, ""
+			}
 			valid := 0
-			for _, loc := range pattern.FindAllSubmatchIndex(seg.data, versionExaminedPerSegment) {
+			for _, loc := range versionSearch(pattern, seg.data, versionExaminedPerSegment) {
 				if valid == versionMatchesPerSegment {
 					break
 				}
-				if len(loc) < 4 || loc[2] < 0 {
+				if loc[2] < 0 {
 					continue
 				}
 				capture := seg.data[loc[2]:loc[3]]
@@ -67,20 +74,33 @@ func detectVersion(img *hexImage, patterns []*regexp.Regexp) (string, string) {
 
 // detectVersionBounded never makes the caller wait longer than
 // versionDetectTimeout: the version is display-only and must not hold up a flash.
-func detectVersionBounded(img *hexImage, patterns []*regexp.Regexp) (string, string) {
+func detectVersionBounded(img *hexImage, target project, stalled *atomic.Bool) (string, string) {
+	if stalled.Load() {
+		return versionStatusTimeout, ""
+	}
 	detect := versionDetector
 	timeout := versionDetectTimeout
 	select {
 	case versionSlots <- struct{}{}:
 	default:
+		fmt.Println("版本判定忙碌中，這次略過")
 		return versionStatusUnknown, ""
 	}
 	type outcome struct{ status, version string }
 	done := make(chan outcome, 1)
+	abort := new(atomic.Bool)
 	go func() {
-		status, version := detect(img, patterns)
-		<-versionSlots
-		done <- outcome{status, version}
+		result := outcome{versionStatusUnknown, ""}
+		// The slot is freed before the result is sent so a caller that got its
+		// answer can start the next match at once.
+		defer func() {
+			if p := recover(); p != nil {
+				fmt.Printf("版本判定發生錯誤，視為讀不到版本：%v\n", p)
+			}
+			<-versionSlots
+			done <- result
+		}()
+		result.status, result.version = detect(img, target.version, abort)
 	}()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -88,7 +108,11 @@ func detectVersionBounded(img *hexImage, patterns []*regexp.Regexp) (string, str
 	case result := <-done:
 		return result.status, result.version
 	case <-timer.C:
-		return versionStatusUnknown, ""
+		abort.Store(true)
+		if stalled.CompareAndSwap(false, true) {
+			fmt.Printf("專案 %s 的版本樣式過慢，已停止判定版本；重新啟動程式後恢復\n", target.name)
+		}
+		return versionStatusTimeout, ""
 	}
 }
 
@@ -104,7 +128,7 @@ func validVersion(b []byte) bool {
 	return true
 }
 
-func inspectFirmware(firmware io.Reader, target project) inspectResult {
+func inspectFirmware(firmware io.Reader, target project, versionStalled *atomic.Bool) inspectResult {
 	result := inspectResult{sideResult: sideResult{Status: sideStatusDisabled}, VersionStatus: versionStatusDisabled}
 	if len(target.side) == 0 && len(target.version) == 0 {
 		return result
@@ -123,7 +147,7 @@ func inspectFirmware(firmware io.Reader, target project) inspectResult {
 		result.sideResult = sideResultFor(img, target.side)
 	}
 	if len(target.version) > 0 {
-		result.VersionStatus, result.Version = detectVersionBounded(img, target.version)
+		result.VersionStatus, result.Version = detectVersionBounded(img, target, versionStalled)
 	}
 	return result
 }

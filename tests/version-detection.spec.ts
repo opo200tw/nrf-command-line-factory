@@ -142,7 +142,7 @@ test.describe("version detection", () => {
       "invalid.hex": { ...DISABLED_SIDE, versionStatus: "invalid", version: "" },
     });
 
-    for (const name of ["absent.hex", "disabled.hex", "invalid.hex", "failed.hex"]) {
+    for (const name of ["absent.hex", "disabled.hex", "invalid.hex"]) {
       const done = page.waitForResponse((response) => response.url().endsWith("/api/inspect"));
       await page.setInputFiles("#firmware", firmwareFile(name));
       await done;
@@ -151,6 +151,48 @@ test.describe("version detection", () => {
       await expect(page.locator("#flashButton")).toBeEnabled();
     }
     await expect(page.locator(".log-line", { hasText: "版本" })).toHaveCount(0);
+  });
+
+  test("timeout version shows its own notice and still allows flashing", async ({ page }) => {
+    await gotoApp(page, VERSION_ONLY());
+    await routeInspect(page, { "slow.hex": { ...DISABLED_SIDE, versionStatus: "timeout", version: "" } });
+
+    await page.setInputFiles("#firmware", firmwareFile("slow.hex"));
+    await expect(page.locator("#fileHint")).toHaveText(`${SIZE_HINT} · 版本判定逾時`);
+    const line = page.locator(".log-line", { hasText: "slow.hex：韌體版本判定逾時（樣式過慢），不影響燒錄" });
+    await expect(line).toHaveCount(1);
+    await expect(line).toHaveClass(/info/);
+    await expect(line).not.toHaveClass(/error/);
+    await expect(page.locator(".log-line", { hasText: "讀不到" })).toHaveCount(0);
+    await expect(station(page, "L")).toBeEnabled();
+    await expect(station(page, "R")).toBeEnabled();
+    await expect(page.locator("#flashButton")).toBeEnabled();
+
+    const flashBodies: (string | null)[] = [];
+    await routeFlashSuccess(page, flashBodies);
+    await page.locator("#flashButton").click();
+    await expect(page.locator(".log-line", { hasText: "燒錄成功" })).toHaveCount(1);
+    expect(flashBodies).toHaveLength(1);
+  });
+
+  test("a failed inspect on a version-only project shows the unknown-version notice", async ({ page }) => {
+    await gotoApp(page, VERSION_ONLY());
+    await routeInspect(page, {});
+
+    const done = page.waitForResponse((response) => response.url().endsWith("/api/inspect"));
+    await page.setInputFiles("#firmware", firmwareFile("failed.hex"));
+    await done;
+    await expect(page.locator("#fileHint")).toHaveText(`${SIZE_HINT} · 讀不到版本`);
+    await expect(page.locator(".log-line", { hasText: "無法判定側別" })).toHaveCount(0);
+    await expect(page.locator("#flashButton")).toBeEnabled();
+  });
+
+  test("a failed inspect on a project with side rules keeps the side notice only", async ({ page }) => {
+    await gotoApp(page, SIDE_AND_VERSION());
+    await routeInspect(page, {});
+
+    await page.setInputFiles("#firmware", firmwareFile("failed.hex"));
+    await expect(page.locator("#fileHint")).toHaveText(`${SIZE_HINT} · 無法判定側別，燒錄時仍會檢查`);
   });
 
   test("a version-only project can flash before inspect answers", async ({ page }) => {
