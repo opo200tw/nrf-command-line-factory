@@ -599,6 +599,10 @@
     let selectedProject = null;
     let lastState = null;
     const shownWarnings = new Set();
+    let inspectSeq = 0;
+    let inspectPending = false;
+    let inspectBlocked = false;
+    let lockedSide = null;
 
     function readStoredProject() {
       try {
@@ -699,6 +703,72 @@
       firmwareInput.value = "";
       fileName.textContent = "選擇 .hex 韌體";
       fileHint.textContent = "檔案不會嵌入程式";
+      resetSideDetection();
+    }
+
+    function resetSideDetection() {
+      inspectSeq += 1;
+      inspectPending = false;
+      inspectBlocked = false;
+      lockedSide = null;
+      applyStationState();
+    }
+
+    function applyStationState() {
+      stations.forEach(button => button.disabled = busy || button.dataset.side === lockedSide);
+    }
+
+    function selectSide(side) {
+      selectedSide = side;
+      stations.forEach(item => {
+        const active = item.dataset.side === side;
+        item.classList.toggle("active", active);
+        item.setAttribute("aria-pressed", String(active));
+      });
+      refreshFlashButton();
+    }
+
+    function fileSizeHint(file) {
+      return `${Math.max(1, Math.ceil(file.size / 1024))} KB · 僅本次作業`;
+    }
+
+    async function inspectSide(file) {
+      const project = currentProject();
+      if (!project || project.sideDetection !== true) return;
+      const seq = ++inspectSeq;
+      inspectPending = true;
+      fileHint.textContent = "判定側別中…";
+      refreshFlashButton();
+
+      let result = null;
+      try {
+        const form = new FormData();
+        form.append("firmware", file, file.name);
+        if (project.id) form.append("project", project.id);
+        const response = await fetch("/api/inspect", { method: "POST", body: form });
+        if (response.ok) result = await response.json();
+      } catch (_) {
+        result = null;
+      }
+      if (seq !== inspectSeq) return;
+
+      inspectPending = false;
+      const status = result && result.status;
+      const message = (result && result.message) || "";
+      if (status === "detected" && (result.side === "L" || result.side === "R")) {
+        selectSide(result.side);
+        lockedSide = result.side === "L" ? "R" : "L";
+        applyStationState();
+        fileHint.textContent = message;
+        appendLog(`${file.name}：${message}`);
+      } else if (status === "unknown" || status === "conflict" || status === "invalid") {
+        inspectBlocked = true;
+        fileHint.textContent = message;
+        appendLog(`${file.name}：${message}`, "error");
+      } else {
+        fileHint.textContent = fileSizeHint(file);
+      }
+      refreshFlashButton();
     }
 
     function selectProject(id) {
@@ -769,14 +839,14 @@
       installButton.disabled = busy || !serverOnline || deviceReady;
       installButton.textContent = deviceReady ? "device 命令已安裝" : "安裝 device 命令";
       detectButton.disabled = busy || !serverOnline;
-      stations.forEach(button => button.disabled = busy);
+      applyStationState();
       applyProjectTabState();
       refreshFlashButton();
     }
 
     function refreshFlashButton() {
       flashButton.textContent = busy ? `正在燒錄 ${selectedSide}` : `開始燒錄 ${selectedSide}`;
-      flashButton.disabled = busy || !serverOnline || firmwareInput.files.length === 0;
+      flashButton.disabled = busy || !serverOnline || firmwareInput.files.length === 0 || inspectPending || inspectBlocked;
     }
 
     async function pingServer() {
@@ -786,27 +856,21 @@
     }
 
     stations.forEach(button => {
-      button.addEventListener("click", () => {
-        selectedSide = button.dataset.side;
-        stations.forEach(item => {
-          const active = item === button;
-          item.classList.toggle("active", active);
-          item.setAttribute("aria-pressed", String(active));
-        });
-        refreshFlashButton();
-      });
+      button.addEventListener("click", () => selectSide(button.dataset.side));
     });
 
     firmwareInput.addEventListener("change", () => {
+      resetSideDetection();
       const file = firmwareInput.files[0];
       fileName.textContent = file ? file.name : "選擇 .hex 韌體";
-      fileHint.textContent = file ? `${Math.max(1, Math.ceil(file.size / 1024))} KB · 僅本次作業` : "檔案不會嵌入程式";
+      fileHint.textContent = file ? fileSizeHint(file) : "檔案不會嵌入程式";
       refreshFlashButton();
+      if (file) inspectSide(file);
     });
 
     flashButton.addEventListener("click", async () => {
       const file = firmwareInput.files[0];
-      if (!file || busy) return;
+      if (!file || busy || inspectPending || inspectBlocked) return;
 
       setBusy(true);
       try {

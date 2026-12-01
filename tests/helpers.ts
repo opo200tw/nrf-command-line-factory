@@ -44,6 +44,26 @@ export function projectState(
   return { id, name, leftCount, rightCount };
 }
 
+export const INSPECT_ROUTE = "**/api/inspect";
+
+// A project entry carrying the optional sideDetection flag.
+export function detectProjectState(
+  id: string,
+  name: string,
+  sideDetection?: boolean,
+): ProjectState & { sideDetection?: boolean } {
+  const project: ProjectState & { sideDetection?: boolean } = projectState(id, name);
+  if (sideDetection !== undefined) project.sideDetection = sideDetection;
+  return project;
+}
+
+// Mirror of the /api/inspect response body.
+export type InspectResult = {
+  status: "disabled" | "detected" | "unknown" | "conflict" | "invalid";
+  side: "" | "L" | "R";
+  message: string;
+};
+
 // Mirror of the Go `apiEvent` struct emitted line-by-line by /api/flash and
 // /api/install-device (NDJSON: one JSON object per line).
 export type ApiEvent = {
