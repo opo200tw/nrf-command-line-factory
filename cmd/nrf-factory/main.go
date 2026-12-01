@@ -956,112 +956,84 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		return serials[0], nil
 	}
 
-	// The erase runs once and the program step follows on the same probe. Once
-	// an erase attempt ends other than by failing to open the probe or being
-	// refused for readback protection, every failure is reported as erasedError
-	// so the operator is told the target no longer holds complete firmware.
+	// Once an eraseAll attempt ends other than by failing to open the probe or
+	// being refused for readback protection, every failure is reported as
+	// erasedError so the operator is told the target no longer holds complete
+	// firmware.
 	//
-	// The target is reset before the erase: when the previous write had been
-	// aborted, erase --all on its own timed out waiting for RRAMC.READY in 8 of
-	// 52 runs and left the target unreachable until a manual recover (measured
-	// 2026-12-01 on macOS with an nRF54L target).
-	var openFailedSince time.Time
-	var shownSerial, serial string
-	var resetSerial string
-	touched, erased := false, false
-	fail := func(err error) error {
-		if touched {
-			return &erasedError{err: err}
-		}
-		return err
+	// eraseAll erases through CTRL-AP with no reset first: after an aborted
+	// write, a standalone erase --all timed out waiting for RRAMC.READY in 9 of
+	// 38 runs, while this mode succeeded in 20 of 20 (measured 2026-12-01 on
+	// macOS with an nRF54L target). That it also lifts readback protection is a
+	// product decision.
+	options := "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM"
+	if eraseAll {
+		options = "chip_erase_mode=ERASE_CTRL_AP,verify=VERIFY_READ,reset=RESET_SYSTEM"
 	}
+	var openFailedSince time.Time
+	var shownSerial string
+	announced := false
 	for {
-		if !erased {
-			found, err := waitForOneJLink()
-			if err != nil {
-				return err
-			}
-			serial = found
+		serial, err := waitForOneJLink()
+		if err != nil {
+			return err
 		}
 		if serial != shownSerial {
 			_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
 			shownSerial = serial
 		}
-		step := "program"
+		if eraseAll && !announced {
+			_, _ = io.WriteString(output, "整片抹除…\n")
+			announced = true
+		}
 		args := []string{
 			"device", "program",
 			"--serial-number", serial,
 			"--firmware", firmwarePath,
-			"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM",
+			"--options", options,
 		}
 		retrying := !openFailedSince.IsZero()
-		if eraseAll && !erased {
-			if resetSerial != serial {
-				step = "reset"
-				args = []string{"device", "reset", "--serial-number", serial}
-			} else {
-				step = "erase"
-				args = []string{"device", "erase", "--all", "--serial-number", serial}
-				if !retrying {
-					_, _ = io.WriteString(output, "整片抹除…\n")
-				}
-			}
-		}
-		held := retrying || step == "reset"
 		var tail tailBuffer
 		stepOutput := io.MultiWriter(&tail, output)
-		if held {
+		if retrying {
 			stepOutput = &tail
 		}
-		err := a.run(ctx, command, args, stepOutput)
-		if step == "reset" && err == nil {
-			resetSerial = serial
-			openFailedSince = time.Time{}
-			continue
-		}
+		err = a.run(ctx, command, args, stepOutput)
 		showHeld := func() {
-			if held {
+			if retrying {
 				_, _ = output.Write(tail.buf)
 			}
 		}
-		if step == "erase" && (err == nil || ctx.Err() != nil || !probeOpenFailed(tail.buf) && !readbackProtected(tail.buf)) {
-			touched = true
-		}
 		if err == nil {
 			showHeld()
-			if step == "erase" {
-				erased = true
-				openFailedSince = time.Time{}
-				continue
-			}
 			return nil
 		}
 		if ctx.Err() != nil || !probeOpenFailed(tail.buf) {
 			showHeld()
-			err = fmt.Errorf("nrfutil %s: %w", step, err)
+			err = fmt.Errorf("nrfutil program: %w", err)
 			if ctx.Err() == nil && readbackProtected(tail.buf) {
-				return fail(&readbackProtectedError{err: err})
+				return &readbackProtectedError{err: err}
 			}
-			if ctx.Err() == nil && step == "reset" {
-				return &resetFailedError{err: err}
+			if eraseAll {
+				return &erasedError{err: err}
 			}
-			if !eraseAll && ctx.Err() == nil && strings.Contains(strings.ToLower(string(tail.buf)), "is in a protected") {
+			if ctx.Err() == nil && strings.Contains(strings.ToLower(string(tail.buf)), "is in a protected") {
 				return &protectedRegionError{err: err}
 			}
-			return fail(err)
+			return err
 		}
 		if !retrying {
 			openFailedSince = time.Now()
 			_, _ = io.WriteString(output, "J-Link 尚未就緒，等待後重試…\n")
 		} else if time.Since(openFailedSince) >= jlinkOpenRetryWait {
 			showHeld()
-			return fail(&probeOpenError{err: err})
+			return &probeOpenError{err: err}
 		}
 		timer := time.NewTimer(jlinkSettlePoll)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return fail(fmt.Errorf("nrfutil %s: %w", step, ctx.Err()))
+			return fmt.Errorf("nrfutil program: %w", ctx.Err())
 		case <-timer.C:
 		}
 	}
@@ -1093,19 +1065,13 @@ func (e *erasedError) Error() string { return e.err.Error() + erasedNotice }
 
 func (e *erasedError) Unwrap() error { return e.err }
 
-const resetFailedNotice = "；目標重置失敗，尚未抹除；接線與供電正常仍失敗時，可能需要由工程人員執行 nrfutil device recover"
-
-type resetFailedError struct{ err error }
-
-func (e *resetFailedError) Error() string { return e.err.Error() + resetFailedNotice }
-
-func (e *resetFailedError) Unwrap() error { return e.err }
-
 // A retry runs the same program step an operator would rerun by hand, so it
 // stays safe even if nrfutil prints one of these after a write has started.
-// This also decides that an erase ending with these phrases never touched the
-// target: on hardware (2026-12-01) a probe lost mid-write made nrfutil report a
-// DebugPort register write failure and a J-Link DLL error, not these phrases.
+// Treating an eraseAll attempt that ends with these phrases as not having
+// begun the erase is a deliberate trade-off. On hardware (2026-12-01) a probe
+// that lost power mid-write, or 1.2 to 2.5 s into a CTRL-AP erase, made
+// nrfutil report a DebugPort register write failure and a J-Link DLL error,
+// not these phrases. The first few hundred milliseconds were not measured.
 func probeOpenFailed(output []byte) bool {
 	text := strings.ToLower(string(output))
 	for _, phrase := range probeOpenFailures {
