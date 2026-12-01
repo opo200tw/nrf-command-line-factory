@@ -340,6 +340,27 @@ test.describe("side detection", () => {
     expect(formField(flashBodies[0], "side")).toBe("R");
   });
 
+  for (const failure of ["network error", "HTTP 500"] as const) {
+    test(`inspect ${failure} says the side is undetermined and keeps manual selection`, async ({ page }) => {
+      await gotoApp(page, ONE_DETECT_PROJECT());
+      await page.route(INSPECT_ROUTE, (route) =>
+        failure === "network error"
+          ? route.abort("failed")
+          : route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "boom" }) }),
+      );
+
+      await page.setInputFiles("#firmware", firmwareFile("any.hex"));
+      await expect(page.locator("#fileHint")).toHaveText(/^\d+ KB · 僅本次作業 · 無法判定側別，燒錄時仍會檢查$/);
+      const line = page.locator(".log-line", { hasText: "無法判定側別，燒錄時仍會檢查" });
+      await expect(line).toHaveCount(1);
+      await expect(line).toHaveClass(/info/);
+      await expect(line).not.toHaveClass(/error/);
+      await expect(station(page, "L")).toBeEnabled();
+      await expect(station(page, "R")).toBeEnabled();
+      await expect(page.locator("#flashButton")).toBeEnabled();
+    });
+  }
+
   test("flash stays disabled while inspection is in flight", async ({ page }) => {
     await gotoApp(page, ONE_DETECT_PROJECT());
     const gate = makeGate();

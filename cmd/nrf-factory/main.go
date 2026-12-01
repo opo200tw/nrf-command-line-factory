@@ -167,12 +167,7 @@ func (a *app) setProjects(projects []project, warnings []string) {
 	}
 }
 
-// findProjectLocked returns the index of the project with the given id, or of
-// the first project when id is empty. The caller holds a.mu.
 func (a *app) findProjectLocked(id string) (int, bool) {
-	if id == "" {
-		return 0, true
-	}
 	for i := range a.projects {
 		if a.projects[i].id == id {
 			return i, true
@@ -181,15 +176,16 @@ func (a *app) findProjectLocked(id string) (int, bool) {
 	return 0, false
 }
 
-// lookupProject resolves the project of a flash or inspect request and returns
-// the client error when there is none. The id may be omitted only while there
-// is a single project; otherwise the request could land on the wrong project's
-// side rules.
+// The id may be omitted only while there is a single project; otherwise the
+// request could land on the wrong project's side rules.
 func (a *app) lookupProject(id string) (project, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if id == "" && len(a.projects) > 1 {
-		return project{}, "請指定專案"
+	if id == "" {
+		if len(a.projects) != 1 {
+			return project{}, "請指定專案"
+		}
+		return a.projects[0].project, ""
 	}
 	i, ok := a.findProjectLocked(id)
 	if !ok {
@@ -782,8 +778,8 @@ func (a *app) stopAccepting() {
 	a.mu.Unlock()
 }
 
-// finishProjectFlash credits a success to the given project's side (an empty
-// id means the first project) and releases busy.
+// finishProjectFlash credits a success to the given project's side and
+// releases busy.
 func (a *app) finishProjectFlash(projectID, side string, success bool) snapshot {
 	a.mu.Lock()
 	if success {

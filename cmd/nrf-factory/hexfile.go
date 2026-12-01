@@ -13,10 +13,8 @@ import (
 
 const (
 	hexMaxDataBytes = 16 << 20
-	// A line longer than this, line ending included, is rejected. The longest
-	// valid record (255 data bytes) is 521 characters.
+	// The longest valid record (255 data bytes) is 521 characters.
 	hexMaxLineBytes = 1024
-	hexAddressLimit = 1 << 32
 	// Real firmware has a handful of segments; without a cap one request could
 	// inflate memory use with many tiny non-contiguous records.
 	hexMaxSegments = 4096
@@ -78,9 +76,6 @@ func parseIntelHex(r io.Reader) (*hexImage, error) {
 				return nil, fmt.Errorf("line %d: record crosses a 64 KiB boundary", lineNo)
 			}
 			addr := base + offset
-			if addr+uint64(len(data)) > hexAddressLimit {
-				return nil, fmt.Errorf("line %d: address beyond 32 bits", lineNo)
-			}
 			total += len(data)
 			if total > hexMaxDataBytes {
 				return nil, errors.New("data exceeds 16 MiB")
@@ -97,18 +92,30 @@ func parseIntelHex(r io.Reader) (*hexImage, error) {
 			}
 			segments = append(segments, hexSegment{addr: addr, data: append([]byte(nil), data...)})
 		case 0x01:
+			if len(data) != 0 {
+				return nil, fmt.Errorf("line %d: end-of-file record carries data", lineNo)
+			}
 			ended = true
 		case 0x02:
 			if len(data) != 2 {
 				return nil, fmt.Errorf("line %d: bad extended segment address", lineNo)
+			}
+			if offset != 0 {
+				return nil, fmt.Errorf("line %d: extended address record with nonzero address field", lineNo)
 			}
 			base = (uint64(data[0])<<8 | uint64(data[1])) << 4
 		case 0x04:
 			if len(data) != 2 {
 				return nil, fmt.Errorf("line %d: bad extended linear address", lineNo)
 			}
+			if offset != 0 {
+				return nil, fmt.Errorf("line %d: extended address record with nonzero address field", lineNo)
+			}
 			base = (uint64(data[0])<<8 | uint64(data[1])) << 16
 		case 0x03, 0x05:
+			if len(data) != 4 {
+				return nil, fmt.Errorf("line %d: bad start address record", lineNo)
+			}
 		default:
 			return nil, fmt.Errorf("line %d: unknown record type %02X", lineNo, raw[3])
 		}

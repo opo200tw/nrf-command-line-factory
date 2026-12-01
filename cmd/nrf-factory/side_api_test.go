@@ -173,6 +173,7 @@ func TestFlashRejectsSideMismatch(t *testing.T) {
 		{"unknown", "L", sideHex("nothing"), "韌體內容不符合此專案的側別規則"},
 		{"conflict", "L", sideHex("SIDE=L SIDE=R"), "無法判定韌體側別：規則結果互相矛盾"},
 		{"invalid", "L", "SIDE=L but not a hex file", "韌體不是有效的 Intel HEX"},
+		{"data after end", "R", sideHex("SIDE=R") + sideHex("SIDE=L"), "韌體不是有效的 Intel HEX"},
 	}
 	for _, c := range cases {
 		forbidTempFiles(t)

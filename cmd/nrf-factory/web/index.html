@@ -745,14 +745,17 @@
       refreshFlashButton();
 
       let result = null;
+      let failed = false;
       try {
         const form = new FormData();
         form.append("firmware", file, file.name);
         if (project.id) form.append("project", project.id);
         const response = await fetch("/api/inspect", { method: "POST", body: form, signal: AbortSignal.timeout(10000) });
         if (response.ok) result = await response.json();
+        else failed = true;
       } catch (_) {
         result = null;
+        failed = true;
       }
       if (seq !== inspectSeq) return;
 
@@ -770,6 +773,10 @@
         applyStationState();
         fileHint.textContent = message;
         appendLog(`${file.name}：${message}`, "error");
+      } else if (failed) {
+        const notice = "無法判定側別，燒錄時仍會檢查";
+        fileHint.textContent = `${fileSizeHint(file)} · ${notice}`;
+        appendLog(`${file.name}：${notice}`);
       } else {
         fileHint.textContent = fileSizeHint(file);
       }
