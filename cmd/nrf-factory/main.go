@@ -41,6 +41,9 @@ const (
 	// It is longer than every handler's own timeout, so the handler's deadline
 	// always fires first; it only guards against a handler that never returns.
 	shutdownWaitLimit = installTimeout + time.Minute
+	// staleFirmwareAge is the age past which a leftover temporary firmware file
+	// cannot belong to a running flash, since every flash is bounded by flashTimeout.
+	staleFirmwareAge = flashTimeout + time.Minute
 )
 
 // Build metadata, injected via
@@ -1217,6 +1220,10 @@ func main() {
 	if *showVersion {
 		fmt.Printf("nRF Factory %s (%s, built %s)\n", version, commit, date)
 		return
+	}
+
+	if n := removeStaleFirmware(os.TempDir(), staleFirmwareAge, time.Now()); n > 0 {
+		fmt.Printf("已清除 %d 個先前殘留的暫存韌體檔\n", n)
 	}
 
 	command := resolveNRFUtil()
