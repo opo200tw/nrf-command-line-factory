@@ -375,7 +375,7 @@ func (w *cancelOnWrite) Write(p []byte) (int, error) {
 const fullRetryNotice = "J-Link 尚未就緒，等待後重試…"
 
 func TestProgramCancelWhileWaitingToRetryEraseAllIsNotErased(t *testing.T) {
-	shortenOpenRetry(t, time.Hour, 2*time.Second, time.Hour)
+	shortenOpenRetry(t, 0, 2*time.Second, 5*time.Second)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	runner := &eraseRunner{programs: []programStep{openFailure(probeFailure)}}
@@ -408,7 +408,7 @@ func (w *abortOnWrite) Write(p []byte) (int, error) {
 
 func TestFlashAbortWhileWaitingToRetryEraseAllIsNotErased(t *testing.T) {
 	isolateTemp(t)
-	shortenOpenRetry(t, time.Hour, 2*time.Second, time.Hour)
+	shortenOpenRetry(t, 0, 2*time.Second, 5*time.Second)
 	runner := &eraseRunner{programs: []programStep{openFailure(probeFailure)}}
 	application := eraseApp(t, runner)
 	recorder := &abortOnWrite{ResponseRecorder: httptest.NewRecorder(), marker: fullRetryNotice, abort: application.abortOperations}
@@ -443,10 +443,85 @@ func TestProgramEraseAllOpenFailureAfterProgressIsDeliberatelyNotErased(t *testi
 	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
 
 	if errors.As(err, new(*erasedError)) || !errors.As(err, new(*probeOpenError)) {
-		t.Fatalf("err = %v, want *probeOpenError without *erasedError by the 2026-12-01 decision: open-failure phrases mean the erase never touched the target", err)
+		t.Fatalf("err = %v, want *probeOpenError without *erasedError: by a deliberate trade-off, an attempt ending with open-failure phrases does not count as having begun the erase", err)
 	}
 	if got, want := runner.stages(), []string{"list", "program", "list", "program"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("stages = %q, want %q", got, want)
+	}
+}
+
+const noJLinkListing = `{"type":"info","data":{"devices":[]}}` + "\n"
+const twoJLinkListing = `{"type":"info","data":{"devices":[{"serialNumber":"` + eraseTestSerial + `","traits":{"jlink":true}},{"serialNumber":"000000000456","traits":{"jlink":true}}]}}` + "\n"
+
+var errFakeList = errors.New("fake list failure")
+
+func failRelist(application *app, runner *eraseRunner) {
+	lists := 0
+	application.run = func(ctx context.Context, command string, args []string, output io.Writer) error {
+		if args[1] == "list" {
+			lists++
+			if lists > 1 {
+				runner.mu.Lock()
+				runner.calls = append(runner.calls, append([]string(nil), args...))
+				runner.mu.Unlock()
+				return errFakeList
+			}
+		}
+		return runner.run(ctx, command, args, output)
+	}
+}
+
+func TestProgramEraseAllRelistFailureAfterOpenFailureIsNotErased(t *testing.T) {
+	cases := map[string]struct {
+		lists      []string
+		failList   bool
+		wantPrefix string
+	}{
+		"no J-Link until give up": {lists: []string{eraseTestJLink, noJLinkListing}, wantPrefix: "找不到 J-Link"},
+		"two J-Links":             {lists: []string{eraseTestJLink, twoJLinkListing}, wantPrefix: "找到多個 J-Link，請只保留一個：" + eraseTestSerial + ", 000000000456"},
+		"list command fails":      {failList: true, wantPrefix: "無法列舉 J-Link"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			shortenOpenRetry(t, 2*time.Second, 100*time.Millisecond, 10*time.Millisecond)
+			runner := &eraseRunner{lists: tc.lists, programs: []programStep{openFailure(probeFailure), {}}}
+			application := eraseApp(t, runner)
+			if tc.failList {
+				failRelist(application, runner)
+			}
+
+			err := application.program(context.Background(), io.Discard, "fw.hex", true)
+
+			if err == nil || errors.As(err, new(*erasedError)) || strings.Contains(err.Error(), erasedNotice) {
+				t.Fatalf("err = %v, want a failure without *erasedError: the only program attempt failed to open the probe", err)
+			}
+			if !strings.HasPrefix(err.Error(), tc.wantPrefix) {
+				t.Fatalf("err = %q, want prefix %q", err.Error(), tc.wantPrefix)
+			}
+			if got := len(runner.callsOf("program")); got != 1 {
+				t.Fatalf("program ran %d times, want 1: %q", got, runner.stages())
+			}
+			if got, want := runner.deviceSteps(), []string{"program"}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("device steps = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestFlashEraseAllNoJLinkAfterOpenFailureIsNotErased(t *testing.T) {
+	isolateTemp(t)
+	shortenOpenRetry(t, 2*time.Second, 100*time.Millisecond, 10*time.Millisecond)
+	runner := &eraseRunner{lists: []string{eraseTestJLink, noJLinkListing}, programs: []programStep{openFailure(probeFailure), {}}}
+	application := eraseApp(t, runner)
+
+	events := flashEvents(t, application, "wipe")
+
+	assertFlashFailed(t, application, events, "燒錄失敗：找不到 J-Link")
+	if last := events[len(events)-1]; strings.Contains(last.Message, erasedNotice) {
+		t.Fatalf("last event = %+v, must not carry the erase notice", last)
+	}
+	if got, want := runner.deviceSteps(), []string{"program"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("device steps = %q, want %q", got, want)
 	}
 }
 
@@ -666,11 +741,7 @@ func TestProgramRangesFailuresAreNotErased(t *testing.T) {
 			if err == nil || errors.As(err, new(*erasedError)) || strings.Contains(err.Error(), erasedNotice) {
 				t.Fatalf("err = %v, want a failure without the erase notice", err)
 			}
-			for _, stage := range runner.stages() {
-				if stage == "erase" {
-					t.Fatalf("erase ran under ranges: %q", runner.stages())
-				}
-			}
+			assertOnlyListAndProgram(t, runner)
 		})
 	}
 }
