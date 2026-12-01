@@ -212,6 +212,7 @@ test.describe("flash stream errors", () => {
 
     await expect(page.locator("#terminal")).toContainText("L 側：準備燒錄 firmware.hex");
     await expect(page.locator("#terminal .log-line.error")).toHaveCount(1);
+    await expect(page.locator("#terminal .log-line.error")).toContainText("燒錄結果不明");
     await expect(page.locator("#terminal")).not.toContainText('"mes');
     await expect(page.locator("#leftCount")).toHaveText("2");
     await expect(page.locator("#rightCount")).toHaveText("5");

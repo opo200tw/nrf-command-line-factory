@@ -1006,6 +1006,8 @@
       if (selectedProject) form.append("project", selectedProject);
 
       startOperation("flash", "flashTimeoutSeconds");
+      const resultUnknown = "燒錄結果不明：連線在結果回來前中斷，請重新燒錄";
+      let streaming = false;
       try {
         const response = await fetch("/api/flash", { method: "POST", body: form });
         if (!response.ok) {
@@ -1016,12 +1018,15 @@
           } catch (_) { /* non-JSON error body */ }
           throw new Error(message);
         }
-        if (!(await readEvents(response.body))) {
-          appendLog("燒錄結果不明：連線在結果回來前中斷，請重新燒錄", "error");
+        streaming = true;
+        const finished = await readEvents(response.body);
+        streaming = false;
+        if (!finished) {
+          appendLog(resultUnknown, "error");
           await pingServer();
         }
       } catch (error) {
-        appendLog(networkHint(error), "error");
+        appendLog(streaming ? `${resultUnknown}（${networkHint(error)}）` : networkHint(error), "error");
         try {
           await pingServer();
         } catch (_) {

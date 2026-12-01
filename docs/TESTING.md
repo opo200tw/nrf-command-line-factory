@@ -27,11 +27,11 @@
 
 ## 第一層：Mac 上就能做
 
-- 一般開發指令與 make 目標的對應見 README.md 的「開發指令」一節，交叉編譯與版本戳記見 AGENTS.md。CI 的 build-test job 依序跑格式檢查、vet、`go test ./...` 與 `make dist`，ui-test job 跑 Playwright，兩者都在 Linux runner 上，都不需要 Windows。
+- 一般開發指令與 make 目標的對應見 README.md 的「開發指令」一節，交叉編譯與版本戳記見 AGENTS.md。CI 的 build-test job 依序跑格式檢查、vet、`go test -race ./...`、`make dist` 與 `make package`，ui-test job 跑 Playwright，兩者都在 Linux runner 上，都不需要 Windows。
 - 暫存目錄要隔離。程式把上傳的工具存成系統暫存目錄下的 nrf-factory-nrfutil 副本，啟動時也會清理暫存目錄裡過期的韌體檔；設定工具的 handler 測試會在系統暫存目錄寫入並刪除同名檔案。多數相關測試已用 main_test.go 的 isolateTemp 把暫存目錄改到測試專屬目錄，但不是全部。同一台機器上若有正在執行、且用過上傳工具的 nRF Factory，跑 go 測試前把 TMPDIR 指向一個臨時目錄。
 - `-short` 會跳過 stop_process_unix_test.go 裡建置並執行真執行檔的 Ctrl+C 測試，這幾項要確認主控台中斷行為時不要加 `-short`。
 - Playwright 固定在 127.0.0.1 的 17832 埠啟動 `-no-browser` 的服務（見 playwright.config.ts）。非 CI 環境下會重用已在該埠監聽的行程，所以本機若已有一個舊版 nRF Factory 或上一輪沒結束的服務佔著這個埠，測到的是那個舊行程，不是剛改的程式。跑之前先確認該埠沒有被佔用。
-- Playwright 攔截全部 `/api/*`，UI 測試不會進到 Go 的 handler；handler 行為由 go 測試負責。
+- 除了 real-backend.spec.ts，Playwright 的測試都攔截自己用到的 `/api/*`，不會進到 Go 的 handler；handler 行為由 go 測試負責。real-backend.spec.ts 不攔截，經過真的 handler，但只涵蓋初始狀態、清除計數與後端拒絕非 .hex 檔，不走到燒錄。
 - pwsh 預檢的限制：Mac 上的 pwsh 是 macOS 版的 PowerShell，不能執行 Windows 執行檔、taskkill 或任何 Win32 行為，檔案路徑、環境變數與行程模型也和 Windows 不同。另外 VM 內刻意使用 Windows 內建的 Windows PowerShell 5.1，不是 pwsh 7（見 .docs/reviews/windows-parallels-verification.md），在 pwsh 7 通過的語法不保證在 5.1 可用。預檢只能抓出語法錯誤、引用錯誤與 `-EncodedCommand` 的編碼錯誤，結果一律以 VM 上的執行為準。repo 內沒有 .ps1 腳本，要預檢的是準備送進 `prlctl exec` 的指令文字。
 
 ## 第二層：需要 Windows，交給 CI
