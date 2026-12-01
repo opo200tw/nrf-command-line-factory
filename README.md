@@ -167,12 +167,12 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 | `-no-browser` | 只起服務、不開瀏覽器；用主控台印的網址自行開啟，Ctrl+C 停止 |
 | `-version` | 印出版本（`nRF Factory <version> (<commit>, built <date>)`）後結束程式，不開瀏覽器 |
 | `-check` | 檢查 nrfutil、device 命令、J-Link 軟體與連接的 J-Link，逐項印出結果後結束；全部通過結束碼 0，否則 1。nrfutil 的來源規則與啟動時相同，並多印一行採用的來源。不啟動服務、不開瀏覽器、不連線目標。輸出的格式見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 A.4 節 |
-| `-set-nrfutil <路徑>` | 設定正式模式要用的 nrfutil：解析符號連結取得實際路徑，確認是一般檔案與本平台的執行檔、執行一次取得版本，再把路徑與 SHA-256 寫進本帳號的設定檔，印出路徑、雜湊與版本後結束（結束碼 0）。任何一步失敗都印出原因、不寫設定檔、結束碼 1。路徑要寫絕對路徑。不啟動服務、不開瀏覽器；與 `-check`、`-version`、`-unset-nrfutil` 併用時視為用法錯誤（結束碼 2） |
+| `-set-nrfutil <路徑>` | 設定正式模式要用的 nrfutil：解析符號連結取得實際路徑，確認是一般檔案與本平台的執行檔、執行一次取得版本，再把路徑與 SHA-256 寫進本帳號的設定檔，印出路徑、雜湊與版本後結束（結束碼 0）。任何一步失敗都印出原因、不寫設定檔、結束碼 1。路徑要寫絕對路徑，相對路徑的符號連結也不接受；Windows 上路徑必須是 .exe 檔。只執行 nrfutil 的版本查詢，不執行 device 命令。釘選的 nrfutil 請放在操作員帳號無法寫入的位置，因為釘選只在啟動時驗證一次。設定檔由程式維護，不要手動編輯。不啟動服務、不開瀏覽器；與 `-check`、`-version`、`-unset-nrfutil` 併用時視為用法錯誤（結束碼 2） |
 | `-unset-nrfutil` | 清除設定的 nrfutil 後結束（結束碼 0）；本來就沒有設定時也以 0 結束並說明。併用規則同 `-set-nrfutil` |
 | `-projects` | 專案根目錄；未指定時依序找執行檔旁與上一層的 `sample` 資料夾，見下方「多專案」 |
 | `-dev` | 開發者模式，非生產設定，只給工程人員除錯用：啟動時主控台印「開發者模式：非生產設定」，畫面最上方常駐同一句的紅色橫幅；開放 `NRFUTIL_PATH`、畫面上傳 nrfutil 與 PATH 上的 nrfutil。燒錄照常可用。可與 `-check` 併用 |
 | `NRFUTIL_PATH` | 只在 `-dev` 有效：指向要使用的 `nrfutil` 完整路徑。啟動時依 NRFUTIL_PATH、設定檔、內附、PATH 的順序決定；執行期間上傳成功則改用上傳的那一份，只在本次執行有效。設了這個變數時不讀設定檔，設定檔壞掉或雜湊不符都不會擋下它。沒有 `-dev` 而設了這個變數時，程式忽略它、照設定的 nrfutil、內附的 `3rd` 的順序找，主控台（含 `-check` 的輸出）與畫面的燒錄軌跡都會顯示「已忽略 NRFUTIL_PATH（需 -dev）」 |
-| `NRF_FACTORY_CONFIG_DIR` | 覆寫設定檔所在的目錄（預設為本帳號使用者設定目錄下的 `nrf-factory`）；供測試隔離用，工站不需要設 |
+| `NRF_FACTORY_CONFIG_DIR` | 覆寫設定檔所在的目錄（預設為本帳號使用者設定目錄下的 `nrf-factory`），必須是絕對路徑；不是絕對路徑時比照取不到設定目錄處理：啟動與 `-check` 提示後當作沒有設定，`-set-nrfutil`、`-unset-nrfutil` 報錯結束。供測試隔離用，工站不需要設 |
 | `NRF_FACTORY_PROFILE` | 覆寫 app 視窗使用的 Chrome profile 目錄（預設在系統暫存區） |
 
 固定 port 範例：

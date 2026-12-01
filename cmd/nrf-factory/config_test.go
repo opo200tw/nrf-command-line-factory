@@ -126,9 +126,9 @@ func TestStationConfigIgnoresUnknownFields(t *testing.T) {
 		t.Fatalf("pin = %+v, want path %q", config.NRFUtil, path)
 	}
 
-	config, err = loadStationConfig(writeConfigFile(t, t.TempDir(), `{"future": true, "nrfutil": null}`))
+	config, err = loadStationConfig(writeConfigFile(t, t.TempDir(), `{"future": true}`))
 	if err != nil || config.NRFUtil != nil {
-		t.Fatalf("null nrfutil = %+v, %v; want no pin", config.NRFUtil, err)
+		t.Fatalf("no nrfutil entry = %+v, %v; want no pin", config.NRFUtil, err)
 	}
 }
 
@@ -197,6 +197,11 @@ func TestStationConfigRejectsBrokenFiles(t *testing.T) {
 		"null":               `null`,
 		"trailing data":      `{} {}`,
 		"nrfutil wrong type": `{"nrfutil":"` + fakeSHA256 + `"}`,
+		"nrfutil null":       `{"nrfutil":null}`,
+		"nrfutil array":      `{"nrfutil":[]}`,
+		"nrfutil number":     `{"nrfutil":0}`,
+		"nrfutil false":      `{"nrfutil":false}`,
+		"path with NUL":      pin(string(quoted[:len(quoted)-1])+`\u0000x"`, fakeSHA256),
 		"path wrong type":    `{"nrfutil":{"path":42,"sha256":"` + fakeSHA256 + `"}}`,
 		"relative path":      pin(`"nrfutil"`, fakeSHA256),
 		"empty path":         pin(`""`, fakeSHA256),
@@ -362,6 +367,146 @@ func TestPinNRFUtilRejectsWithoutWriting(t *testing.T) {
 				t.Errorf("config dir was created after a failed pin")
 			}
 		})
+	}
+}
+
+func TestPinNRFUtilRejectsRelativeSymlink(t *testing.T) {
+	tool := writeFakeToolFile(t, t.TempDir())
+	workDir := t.TempDir()
+	symlinkOrSkip(t, tool, filepath.Join(workDir, "nrfutil-link"))
+	chdirForTest(t, workDir)
+	configPath := filepath.Join(t.TempDir(), "nrf-factory", configFileName)
+	var calls atomic.Int32
+
+	_, err := pinNRFUtil("nrfutil-link", configPath, toolMagics(runtime.GOOS), fakeNRFUtilProbe(&calls, "nrfutil 9.9.9"))
+	if err == nil || !strings.HasPrefix(err.Error(), "請提供絕對路徑") {
+		t.Fatalf("pinNRFUtil(relative link) error = %v, want 請提供絕對路徑", err)
+	}
+	if calls.Load() != 0 {
+		t.Errorf("probe ran %d times for a relative path", calls.Load())
+	}
+	if _, err := os.Stat(filepath.Dir(configPath)); err == nil {
+		t.Error("config dir was created after a failed pin")
+	}
+}
+
+func TestPinNRFUtilRejectsFileChangedDuringProbe(t *testing.T) {
+	tool := writeFakeToolFile(t, t.TempDir())
+	configPath := filepath.Join(t.TempDir(), "nrf-factory", configFileName)
+	_, err := pinNRFUtil(tool, configPath, toolMagics(runtime.GOOS), func(path string) toolStatus {
+		file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = file.WriteString("changed")
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return toolStatus{path: path, coreVersion: "nrfutil 9.9.9"}
+	})
+	if err == nil || !strings.HasPrefix(err.Error(), "檔案在檢查期間被更動") {
+		t.Fatalf("pinNRFUtil error = %v, want 檔案在檢查期間被更動", err)
+	}
+	if _, err := os.Stat(filepath.Dir(configPath)); err == nil {
+		t.Error("config dir was created after a failed pin")
+	}
+}
+
+func TestPinNRFUtilRejectsProbeOfAnotherFile(t *testing.T) {
+	tool := writeFakeToolFile(t, t.TempDir())
+	configPath := filepath.Join(t.TempDir(), "nrf-factory", configFileName)
+	_, err := pinNRFUtil(tool, configPath, toolMagics(runtime.GOOS), func(path string) toolStatus {
+		return toolStatus{path: path + ".exe", coreVersion: "nrfutil 9.9.9"}
+	})
+	if err == nil || !strings.HasPrefix(err.Error(), "實際執行的檔案與要設定的檔案不同") {
+		t.Fatalf("pinNRFUtil error = %v, want 實際執行的檔案與要設定的檔案不同", err)
+	}
+	if _, err := os.Stat(filepath.Dir(configPath)); err == nil {
+		t.Error("config dir was created after a failed pin")
+	}
+}
+
+func TestCheckPinPath(t *testing.T) {
+	abs := func(name string) string { return filepath.Join(t.TempDir(), name) }
+	cases := []struct {
+		goos string
+		path string
+		want error
+	}{
+		{"windows", abs("nrfutil.exe"), nil},
+		{"windows", abs("NRFUTIL.EXE"), nil},
+		{"windows", abs("nrfutil"), errPinPathNotExe},
+		{"windows", abs("nrfutil.com"), errPinPathNotExe},
+		{"windows", abs("nrfutil.exe.bat"), errPinPathNotExe},
+		{"darwin", abs("nrfutil"), nil},
+		{"linux", abs("nrfutil"), nil},
+		{"darwin", "nrfutil", errPinPathRelative},
+		{"windows", "nrfutil.exe", errPinPathRelative},
+		{"darwin", abs("nrf\x00util"), errPinPathInvalid},
+		{"windows", abs("nrfutil.exe") + "\x00", errPinPathInvalid},
+	}
+	for _, tc := range cases {
+		if err := checkPinPath(tc.goos, tc.path); !errors.Is(err, tc.want) {
+			t.Errorf("checkPinPath(%s, %q) = %v, want %v", tc.goos, tc.path, err, tc.want)
+		}
+	}
+}
+
+func TestConfigDirOverrideMustBeAbsolute(t *testing.T) {
+	t.Setenv(configDirEnv, filepath.Join("relative", "cfg"))
+	if path, err := stationConfigPath(); err == nil {
+		t.Fatalf("stationConfigPath = %q, want an error for a relative %s", path, configDirEnv)
+	}
+
+	newResolveFixture(t, true, false, false)
+	t.Setenv(configDirEnv, filepath.Join("relative", "cfg"))
+	choice := resolveStationNRFUtil(false)
+	if choice.source != toolSourceBundled || choice.block != "" {
+		t.Fatalf("choice = %+v, want bundled as if nothing were pinned", choice)
+	}
+	if len(choice.warnings) != 1 || !strings.HasPrefix(choice.warnings[0], configDirUnavailableText) || !strings.Contains(choice.warnings[0], configDirEnv) {
+		t.Errorf("warnings = %q, want %q naming %s", choice.warnings, configDirUnavailableText, configDirEnv)
+	}
+
+	workDir := t.TempDir()
+	chdirForTest(t, workDir)
+	for _, set := range []bool{true, false} {
+		var stdout, stderr strings.Builder
+		if code := runPinCommand(set, writeFakeToolFile(t, t.TempDir()), &stdout, &stderr); code != 1 {
+			t.Errorf("runPinCommand(set=%v) exit code = %d, want 1", set, code)
+		}
+		if stdout.Len() != 0 || !strings.Contains(stderr.String(), configDirEnv) {
+			t.Errorf("runPinCommand(set=%v) stdout %q, stderr %q", set, stdout.String(), stderr.String())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "relative")); err == nil {
+		t.Error("a relative config dir was created under the working directory")
+	}
+}
+
+func TestSaveStationConfigKeepsExistingDirMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory modes are not enforced on Windows")
+	}
+	dir := filepath.Join(t.TempDir(), "shared")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveStationConfig(filepath.Join(dir, configFileName), stationConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o755 {
+		t.Errorf("existing dir mode = %v after save, want it left at 0755", got)
 	}
 }
 
@@ -787,6 +932,9 @@ func TestBlockedToolRefusesEveryNRFUtilEndpoint(t *testing.T) {
 				probes.Add(1)
 				return toolStatus{ready: true}
 			}
+			var runLog bytes.Buffer
+			application.runLog = &runLog
+			application.inflightDir = filepath.Join(t.TempDir(), inflightDirName)
 
 			for _, tc := range []struct {
 				name    string
@@ -811,6 +959,12 @@ func TestBlockedToolRefusesEveryNRFUtilEndpoint(t *testing.T) {
 			}
 			if application.isBusy() {
 				t.Error("a refused request left the app busy")
+			}
+			if runLog.Len() != 0 {
+				t.Errorf("a refused request wrote to the run log:\n%s", runLog.String())
+			}
+			if _, err := os.Stat(application.inflightDir); err == nil {
+				t.Error("a refused request wrote an unconfirmed-flash marker")
 			}
 		})
 	}

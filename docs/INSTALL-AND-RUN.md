@@ -152,13 +152,14 @@ nrfutil 與 J-Link **無法**由 nRF Factory 一鍵代裝（授權與重散布�
 4. 失敗時印出「未設定 nrfutil：」加上原因，例如找不到檔案、不是本平台的執行檔、執行 `--version` 失敗，結束碼 1，設定檔不會被改動。
 5. 以 A.4 節的 `-check` 確認：`[INFO] nrfutil 來源：釘選（設定檔）`，且 nrfutil 一項通過。
 
-`-set-nrfutil` 會先實際執行一次那個檔取得版本，確認是 nrfutil；只有本平台的執行檔能通過，腳本或捷徑檔本身不行。它不啟動服務也不開瀏覽器，和 `-check`、`-version`、`-unset-nrfutil` 同時指定時視為用法錯誤（結束碼 2）。要取消設定，改回內附的 `3rd`，執行 `-unset-nrfutil`；本來就沒有設定時也以結束碼 0 結束並說明。
+`-set-nrfutil` 會先實際執行一次那個檔的版本查詢（只執行 `--version`，不執行 device 命令），確認是 nrfutil；只有本平台的執行檔能通過，腳本或捷徑檔本身不行。路徑要寫絕對路徑，相對路徑的符號連結也不接受。Windows 上路徑必須是 .exe 檔，否則印出「Windows 上 nrfutil 的路徑必須是 .exe 檔」。釘選的 nrfutil 請放在操作員帳號無法寫入的位置，因為釘選只在啟動時驗證一次。設定檔由程式維護，不要手動編輯。它不啟動服務也不開瀏覽器，和 `-check`、`-version`、`-unset-nrfutil` 同時指定時視為用法錯誤（結束碼 2）。要取消設定，改回內附的 `3rd`，執行 `-unset-nrfutil`；本來就沒有設定時也以結束碼 0 結束並說明。
 
 設定檔的位置與範圍：
 
 - 設定檔是作業系統的使用者設定目錄下 `nrf-factory` 資料夾裡的 `config.json`。Windows 上是該帳號 AppData 下的 Roaming 資料夾，macOS 上是該帳號資源庫裡的 Application Support。
 - 設定檔屬於帳號：每個操作員帳號各有一份，工站有多個操作員帳號時，每個帳號都要各執行一次 `-set-nrfutil`。
-- macOS 與 Linux 上，資料夾只有本人可讀寫、設定檔只有本人可讀寫。
+- macOS 與 Linux 上，程式建立的資料夾只有本人可讀寫，已存在的資料夾權限不改動；設定檔只有本人可讀寫。
+- 環境變數 `NRF_FACTORY_CONFIG_DIR` 可以改用另一個目錄（供測試隔離用，工站不需要設），必須是絕對路徑；不是絕對路徑時比照取不到設定目錄處理，`-set-nrfutil` 與 `-unset-nrfutil` 報錯結束。
 - 程式沒有任何畫面或網頁 API 能修改設定檔，瀏覽器改不了要執行哪個檔。
 - `-set-nrfutil` 與 `-unset-nrfutil` 只改寫設定檔裡 nrfutil 這一項，其他項目原樣保留；設定檔無法讀取時則整個重寫。
 - 只有 nrfutil 這一個啟動器執行檔在雜湊範圍內。它另外安裝的 device 等子命令與 SEGGER J-Link 不在比對範圍內，`nrfutil install device` 或升級 device 命令不需要重新設定。

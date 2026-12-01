@@ -39,6 +39,9 @@ type stationConfig struct {
 
 func stationConfigDir() (string, error) {
 	if dir := os.Getenv(configDirEnv); dir != "" {
+		if !filepath.IsAbs(dir) {
+			return "", fmt.Errorf("%s 必須是絕對路徑：%s", configDirEnv, dir)
+		}
 		return dir, nil
 	}
 	base, err := os.UserConfigDir()
@@ -81,13 +84,16 @@ func loadStationConfig(path string) (stationConfig, error) {
 		return stationConfig{}, fmt.Errorf("%w: %v", errConfigInvalid, err)
 	}
 	if raw, ok := config.fields[nrfutilConfigKey]; ok {
+		if len(raw) == 0 || raw[0] != '{' {
+			return stationConfig{}, fmt.Errorf("%w: nrfutil is not a JSON object", errConfigInvalid)
+		}
 		if err := json.Unmarshal(raw, &config.NRFUtil); err != nil {
 			return stationConfig{}, fmt.Errorf("%w: %v", errConfigInvalid, err)
 		}
 	}
 	if pin := config.NRFUtil; pin != nil {
-		if !filepath.IsAbs(pin.Path) {
-			return stationConfig{}, fmt.Errorf("%w: nrfutil.path is not absolute", errConfigInvalid)
+		if err := checkPinPath(runtime.GOOS, pin.Path); err != nil {
+			return stationConfig{}, fmt.Errorf("%w: nrfutil.path: %v", errConfigInvalid, err)
 		}
 		sum, ok := parseSHA256(pin.SHA256)
 		if !ok {
@@ -96,6 +102,28 @@ func loadStationConfig(path string) (stationConfig, error) {
 		pin.SHA256 = sum
 	}
 	return config, nil
+}
+
+var (
+	errPinPathRelative = errors.New("請提供絕對路徑")
+	errPinPathInvalid  = errors.New("路徑含有不合法的字元")
+	errPinPathNotExe   = errors.New("Windows 上 nrfutil 的路徑必須是 .exe 檔")
+)
+
+// On Windows, Go tries PATHEXT extensions for an absolute path whose own
+// extension is not in PATHEXT, so the file it runs could differ from the one
+// that was hashed; only a .exe path is run exactly as named.
+func checkPinPath(goos, path string) error {
+	if strings.ContainsRune(path, 0) {
+		return errPinPathInvalid
+	}
+	if !filepath.IsAbs(path) {
+		return errPinPathRelative
+	}
+	if goos == "windows" && !strings.EqualFold(filepath.Ext(path), ".exe") {
+		return errPinPathNotExe
+	}
+	return nil
 }
 
 func parseSHA256(s string) (string, bool) {
@@ -129,12 +157,15 @@ func saveStationConfig(path string, config stationConfig) error {
 	}
 	data = append(data, '\n')
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(dir, 0o700); err != nil {
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
+		}
+		// MkdirAll applies the umask; a directory someone else made is left as is.
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(dir, 0o700); err != nil {
+				return err
+			}
 		}
 	}
 	temp, err := os.CreateTemp(dir, configFileName+".*.tmp")
@@ -148,12 +179,6 @@ func saveStationConfig(path string, config stationConfig) error {
 			_ = os.Remove(tempPath)
 		}
 	}()
-	if runtime.GOOS != "windows" {
-		if err := temp.Chmod(0o600); err != nil {
-			temp.Close()
-			return err
-		}
-	}
 	if _, err := temp.Write(data); err != nil {
 		temp.Close()
 		return err
@@ -220,12 +245,15 @@ func pinNRFUtil(arg, configPath string, magics [][]byte, probe func(string) tool
 	if strings.TrimSpace(arg) == "" {
 		return pinResult{}, errors.New("請提供 nrfutil 的路徑")
 	}
+	if !filepath.IsAbs(arg) {
+		return pinResult{}, fmt.Errorf("%v：%s", errPinPathRelative, arg)
+	}
 	path, err := filepath.EvalSymlinks(arg)
 	if err != nil {
 		return pinResult{}, fmt.Errorf("找不到檔案：%v", err)
 	}
-	if !filepath.IsAbs(path) {
-		return pinResult{}, fmt.Errorf("請提供絕對路徑：%s", arg)
+	if err := checkPinPath(runtime.GOOS, path); err != nil {
+		return pinResult{}, fmt.Errorf("%v：%s", err, path)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -254,6 +282,9 @@ func pinNRFUtil(arg, configPath string, magics [][]byte, probe func(string) tool
 	status := probe(path)
 	if status.coreVersion == "" || !strings.Contains(strings.ToLower(status.coreVersion), "nrfutil") {
 		return pinResult{}, fmt.Errorf("無法確認是 nrfutil（執行 --version 失敗或輸出不符）：%s", path)
+	}
+	if status.path != path {
+		return pinResult{}, fmt.Errorf("實際執行的檔案與要設定的檔案不同：%s，要設定的是 %s", status.path, path)
 	}
 	if after, err := hashFile(path); err != nil || after != sum {
 		return pinResult{}, fmt.Errorf("檔案在檢查期間被更動：%s", path)
@@ -289,7 +320,7 @@ func runPinCommand(set bool, path string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if set {
-		result, err := pinNRFUtil(path, configPath, toolMagics(runtime.GOOS), probeNRFUtil)
+		result, err := pinNRFUtil(path, configPath, toolMagics(runtime.GOOS), probeNRFUtilCore)
 		if err != nil {
 			fmt.Fprintln(stderr, "未設定 nrfutil："+err.Error())
 			return 1

@@ -1488,18 +1488,36 @@ func execCommand(ctx context.Context, name string, args []string, output io.Writ
 	return err
 }
 
-func probeNRFUtil(command string) toolStatus {
+var (
+	probeTimeout   = 10 * time.Second
+	probeWaitDelay = killWaitDelay
+)
+
+// probeNRFUtilCore runs only "nrfutil --version": the device command is a
+// separate executable that a pinned hash does not cover.
+func probeNRFUtilCore(command string) toolStatus {
 	path, err := exec.LookPath(command)
 	if err != nil {
 		return toolStatus{message: nrfutilNotFoundText}
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 	coreVersion, err := firstOutputLine(ctx, path, "--version")
 	if err != nil {
 		return toolStatus{message: "nrfutil 無法執行", path: path}
 	}
+	return toolStatus{path: path, coreVersion: coreVersion}
+}
+
+func probeNRFUtil(command string) toolStatus {
+	status := probeNRFUtilCore(command)
+	if status.coreVersion == "" {
+		return status
+	}
+	path, coreVersion := status.path, status.coreVersion
+
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
 	deviceVersion, err := firstOutputLine(ctx, path, "device", "--version")
 	if err != nil {
 		return toolStatus{message: "缺少 nrfutil device command；請執行 nrfutil install device", path: path, coreVersion: coreVersion}
@@ -1820,14 +1838,28 @@ func preflight(command string) toolStatus {
 	return status
 }
 
+// firstOutputLine shares execCommand's isolation and tree kill: a candidate
+// that leaves a descendant holding its output would otherwise block
+// CombinedOutput long after the timeout.
 func firstOutputLine(ctx context.Context, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	hideConsole(cmd)
-	output, err := cmd.CombinedOutput()
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	isolateCommand(cmd)
+	cmd.Cancel = func() error { return killCommandTree(cmd) }
+	cmd.WaitDelay = probeWaitDelay
+	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		killExitedCommandTree(cmd)
+		if ctx.Err() == nil {
+			err = nil
+		}
+	}
 	if err != nil {
 		return "", err
 	}
-	scanner := bufio.NewScanner(bytes.NewReader(output))
+	scanner := bufio.NewScanner(bytes.NewReader(output.Bytes()))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line != "" {
@@ -1973,6 +2005,10 @@ func resolveStationNRFUtil(dev bool) nrfutilChoice {
 	return resolveNRFUtil(dev, configPath)
 }
 
+func (c nrfutilChoice) consoleLines() []string {
+	return append(append([]string(nil), c.warnings...), c.hints...)
+}
+
 func choiceProbe(choice nrfutilChoice, probe func(string) toolStatus) func(string) toolStatus {
 	if choice.block != "" {
 		return func(string) toolStatus { return toolStatus{message: choice.block} }
@@ -1981,7 +2017,7 @@ func choiceProbe(choice nrfutilChoice, probe func(string) toolStatus) func(strin
 }
 
 func startupApp(choice nrfutilChoice, probe func(string) toolStatus, out io.Writer) *app {
-	for _, line := range append(append([]string(nil), choice.warnings...), choice.hints...) {
+	for _, line := range choice.consoleLines() {
 		fmt.Fprintln(out, line)
 	}
 	status := choiceProbe(choice, probe)(choice.command)
@@ -2073,7 +2109,7 @@ func main() {
 			fmt.Fprintln(stdout, "[INFO] "+devModeNotice)
 		}
 		choice := resolveStationNRFUtil(*dev)
-		for _, line := range append(append([]string(nil), choice.warnings...), choice.hints...) {
+		for _, line := range choice.consoleLines() {
 			fmt.Fprintln(stdout, "[INFO] "+line)
 		}
 		if choice.block == "" && choice.source != "" {

@@ -50,6 +50,7 @@
 - 「列舉不到 probe」與「列得到但被佔用」是兩種情況。J-Link 切進 VM 之後，Mac 端的 nrfutil 仍列得到它，只是用不了；要在 Mac 上測「沒有 J-Link」得實際拔線，或改用假 nrfutil（第一層）。反過來，probe 留在 Mac 時 VM 裡就是零顆。
 - 預期的停止與強制停止行為（包含燒錄中關閉主控台視窗的結果）見 README.md 的「啟動」一節；Windows 上燒錄中各種停止方式的實測結果見 docs/INSTALL-AND-RUN.md 的「Windows 上各種停止方式」。驗證時以這兩處的描述為準。
 - 本機 VM 和產線工站不同：它是 ARM64、x64 執行檔經模擬，測試帳號是已提權的系統管理員。2026-12-01 的實機紀錄列出尚未驗過的環境：Windows 10、以 conhost 為主控台主機、原生 x64 的 Windows。這些差異要在結論裡寫明。
+- 設定的 nrfutil 在 Windows 上要驗證的項目：以 `-set-nrfutil` 釘選一份內附以外的 nrfutil.exe；不加 `-dev` 正式啟動時採用它，畫面來源為「使用設定的 nrfutil」；替換那個檔之後重開程式，畫面顯示「nrfutil 已被更換（雜湊不符），請工程師重新設定」，燒錄、偵測與安裝 device 命令三個操作都被拒絕；執行 `-unset-nrfutil` 後重開程式回到內附的 nrfutil；`-set-nrfutil` 給沒有副檔名的路徑時被拒絕，印出「Windows 上 nrfutil 的路徑必須是 .exe 檔」。
 - 依 AGENTS.md，這一層的結果在 PR 中要記錄 Windows 版本、裝置型號、燒錄工具與版本、以及觀察到的結果，並註明哪些測試需要接上 nRF 裝置。不要寫入裝置序號或專有韌體。
 
 ## Windows 自動測試中被跳過的範圍
@@ -60,7 +61,8 @@
 |------|----------|------------------|
 | proc_unix_test.go：子行程在獨立行程群組執行、取消與逾時結束整棵行程樹、後代行程佔住輸出管線時仍正常結束 | 檔頭 build tag 排除 Windows | 取消與逾時有只在 Windows 編譯的對應測試；輸出管線的對應測試改測以隱藏 console 啟動時輸出仍經管線送達（以上皆第二層）；獨立行程群組是 Unix 專屬機制，沒有對應 |
 | stop_process_unix_test.go：建置真執行檔，以對整個行程群組送 SIGINT 的方式測試燒錄中按一次與兩次 Ctrl+C、閒置時按 Ctrl+C | 檔頭 build tag 排除 Windows | 無，主控台 Ctrl+C 與關閉主控台視窗屬第三層 |
-| pin_process_unix_test.go：真執行檔的 `-set-nrfutil`、`-unset-nrfutil`、以設定的 nrfutil 啟動服務與內容被改後拒絕執行、`-check` 的來源與失敗輸出、正式模式找不到 nrfutil 時三個 handler 回 409 且 PATH 上的 nrfutil 不執行 | 檔頭 build tag 排除 Windows | config_test.go 的設定檔、`-set-nrfutil` 檢查、來源解析與 handler 拒絕的測試在 Windows 上照常執行；Windows 上實際執行 `-set-nrfutil` 屬第三層 |
+| pin_process_unix_test.go：真執行檔的 `-set-nrfutil`、`-unset-nrfutil`、以設定的 nrfutil 啟動服務與內容被改後拒絕執行、`-check` 的來源與失敗輸出、正式模式找不到 nrfutil 時三個 handler 回 409 且 PATH 上的 nrfutil 不執行 | 檔頭 build tag 排除 Windows | config_test.go 的設定檔、`-set-nrfutil` 檢查（含 Windows 的 .exe 規則，以 goos 參數在各平台測）、來源解析與 handler 拒絕的測試在 Windows 上照常執行；Windows 上實際執行 `-set-nrfutil` 屬第三層 |
+| config_unix_test.go：設定檔無法開啟、釘選檔無法讀取、父目錄無法進入、路徑中間是一般檔案時都 fail closed；probe_unix_test.go：試跑候選檔時留下握著輸出的子行程或不結束，都在逾時附近返回且不留下子行程 | 檔頭 build tag 排除 Windows；以 root 執行時權限類測試跳過 | 無；Windows 上的檔案權限與行程樹收尾屬第三層 |
 | browser_test.go：app 視窗行程結束後服務跟著結束、強制結束 app 視窗行程 | 假瀏覽器是 /bin/sh 腳本，在 Windows 上執行期跳過 | 無，app 視窗生命週期屬第三層；app 視窗的啟動參數與瀏覽器候選清單的測試在 Windows 上仍會執行 |
 | main_test.go：在多個安裝版本中挑最新的 J-Link、以假工具查詢 J-Link 狀態 | 測試用的假執行檔是 Unix 命名或腳本，在 Windows 上執行期跳過 | 無，Windows 上的 J-Link 偵測屬第三層 |
 | main_test.go：J-Link 安裝提示採用 nrfutil 回報的 tested 版本 | 假 nrfutil 是 /bin/sh 腳本，在 Windows 上執行期跳過（隨加入 windows-test 的 PR 一起加入） | 無，屬第三層的工具偵測 |
