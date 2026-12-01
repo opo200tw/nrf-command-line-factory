@@ -2169,7 +2169,11 @@ func main() {
 		if choice.block == "" && choice.source != "" {
 			fmt.Fprintln(stdout, "[INFO] nrfutil 來源："+sourceLabel(choice.source))
 		}
-		if !runCheck(choice.command, choiceProbe(choice, preflight), suggestedJLinkVersion, execCommand, stdout) {
+		inflightDir := ""
+		if dir, err := stateDir(); err == nil {
+			inflightDir = filepath.Join(dir, inflightDirName)
+		}
+		if !runCheck(choice.command, choiceProbe(choice, preflight), suggestedJLinkVersion, execCommand, inflightDir, stdout) {
 			os.Exit(1)
 		}
 		return

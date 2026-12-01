@@ -72,6 +72,31 @@ func TestInflightRewrittenButNotRemovedIsNotReported(t *testing.T) {
 	}
 }
 
+func TestInflightActiveLeavesHeldMarkerToItsHolder(t *testing.T) {
+	dir := t.TempDir()
+	record := testInflightRecord()
+	record.Started = time.Now()
+	marker, err := writeInflightMarker(dir, record, 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inflightActive(dir, time.Now()) {
+		t.Fatal("held young marker does not count as a flash")
+	}
+	if err := markInflightDone(marker.file); err != nil {
+		t.Fatalf("holder cannot rewrite its marker after the check: %v", err)
+	}
+	if err := marker.file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if inflightActive(dir, time.Now()) {
+		t.Error("closed done marker counts as a flash")
+	}
+	if err := os.Remove(marker.path); err != nil {
+		t.Fatalf("holder cannot remove its marker after the check: %v", err)
+	}
+}
+
 // While the holder keeps the marker open the rename fails, so the scan never
 // reads it: neither old content nor the empty file between truncate and write.
 func TestInflightClaimRenameFailsWhileHeld(t *testing.T) {

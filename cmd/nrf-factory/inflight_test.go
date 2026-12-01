@@ -298,6 +298,69 @@ func TestInflightScanRemovesOnlyOldLeftovers(t *testing.T) {
 	}
 }
 
+func TestInflightActive(t *testing.T) {
+	now := time.Now()
+	valid, _ := json.Marshal(testInflightRecord())
+	old := now.Add(-inflightActiveAge - time.Minute)
+	type file struct {
+		name    string
+		content []byte
+		mtime   time.Time
+	}
+	marker := func(started time.Time) string { return inflightName(4321, started) }
+	cases := []struct {
+		name  string
+		files []file
+		want  bool
+	}{
+		{"just started", []file{{marker(now), valid, now}}, true},
+		{"past the flash timeout but within the kill margin", []file{{marker(now.Add(-flashTimeout - time.Second)), valid, old}}, true},
+		{"just under the threshold", []file{{marker(now.Add(-inflightActiveAge + time.Second)), valid, old}}, true},
+		{"past the threshold", []file{{marker(now.Add(-inflightActiveAge - time.Second)), valid, now}}, false},
+		{"slightly in the future", []file{{marker(now.Add(time.Minute)), valid, now}}, true},
+		{"far in the future", []file{{marker(now.Add(inflightActiveAge + time.Minute)), valid, now}}, true},
+		{"done", []file{{marker(now), inflightDoneContent, now}}, false},
+		{"unparsable time uses a young mtime", []file{{"flash-1-99999999999999999999.json", valid, now}}, true},
+		{"unparsable time uses an old mtime", []file{{"flash-1-99999999999999999999.json", valid, old}}, false},
+		{"young non-marker names", []file{
+			{"." + marker(now) + ".tmp", valid, now},
+			{filepath.Base(inflightClaimPath(marker(now), 1, now)), valid, now},
+			{marker(now) + ".bak", valid, now},
+			{"notes.json", valid, now},
+		}, false},
+		{"old and young", []file{{marker(old), valid, old}, {marker(now), valid, now}}, true},
+		{"empty dir", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, f := range tc.files {
+				path := filepath.Join(dir, f.name)
+				if err := os.WriteFile(path, f.content, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, f.mtime, f.mtime); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := inflightActive(dir, now); got != tc.want {
+				t.Errorf("inflightActive = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, marker(now)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if inflightActive(dir, now) {
+		t.Error("a directory under a marker name counts as a flash")
+	}
+	if inflightActive(filepath.Join(t.TempDir(), "absent"), now) || inflightActive("", now) {
+		t.Error("a missing inflight dir counts as a flash")
+	}
+}
+
 func TestInflightScanMissingDir(t *testing.T) {
 	if notices := scanInflight(filepath.Join(t.TempDir(), "absent")); notices != nil {
 		t.Errorf("notices = %q", notices)
