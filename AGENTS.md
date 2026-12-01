@@ -28,4 +28,6 @@ Windows-side checks run against the local Parallels VM named `Windows 11`, drive
 
 Use concise, imperative subjects such as `Add firmware selection validation`, and keep each commit focused on one concern.
 
+Merge pull requests with a merge commit (`gh pr merge --merge`); do not rebase-merge or squash-merge.
+
 Pull requests should explain the user-visible change, list verification commands, and link the relevant issue. Include screenshots for UI changes. For hardware-dependent work, record the Windows version, device model, programming tool, and observed result. Do not commit proprietary firmware, device identifiers, credentials, or machine-specific tool paths.
