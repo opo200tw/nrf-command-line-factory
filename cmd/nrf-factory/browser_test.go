@@ -47,9 +47,9 @@ func fakeBrowser(t *testing.T, script string) {
 func TestBrowserSessionClosesOnExit(t *testing.T) {
 	fakeBrowser(t, "exit 0")
 
-	session, ok := startAppWindow("http://127.0.0.1:0")
-	if !ok {
-		t.Fatal("startAppWindow returned not-ok for the fake browser")
+	session, err := startAppWindow("http://127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("startAppWindow for the fake browser: %v", err)
 	}
 	select {
 	case <-session.done:
@@ -62,9 +62,9 @@ func TestBrowserSessionKillStopsProcess(t *testing.T) {
 	// exec replaces the shell with sleep, so killing the pid kills the sleeper.
 	fakeBrowser(t, "exec sleep 30")
 
-	session, ok := startAppWindow("http://127.0.0.1:0")
-	if !ok {
-		t.Fatal("startAppWindow returned not-ok for the fake browser")
+	session, err := startAppWindow("http://127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("startAppWindow for the fake browser: %v", err)
 	}
 	select {
 	case <-session.done:

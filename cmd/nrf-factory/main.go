@@ -165,6 +165,7 @@ type app struct {
 	inflightDir string
 	notices     []string
 	flashStream *eventWriter
+	pageServed  atomic.Bool
 }
 
 // toolStatus is what a preflight probe reports. deviceReady tracks the nrfutil
@@ -341,6 +342,7 @@ func (a *app) handleIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	a.pageServed.Store(true)
 	_, _ = w.Write(page)
 }
 
@@ -2127,6 +2129,9 @@ func prepareBundled(path string) {
 }
 
 func main() {
+	// ContinueOnError lets the GUI build show a parse error; flagErrorExit keeps
+	// the ExitOnError exit codes.
+	flag.CommandLine.Init(os.Args[0], flag.ContinueOnError)
 	noBrowser := flag.Bool("no-browser", false, "serve only; do not launch a browser")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	// :0 = OS picks a free port. Set e.g. 127.0.0.1:17832 for a fixed factory port.
@@ -2136,16 +2141,22 @@ func main() {
 	dev := flag.Bool("dev", false, "developer mode (not for production): allows NRFUTIL_PATH, nrfutil on PATH, and uploading nrfutil from the page")
 	setNRFUtil := flag.String("set-nrfutil", "", "pin the nrfutil executable at this path (with its SHA-256) in the station config, and exit")
 	unsetNRFUtil := flag.Bool("unset-nrfutil", false, "remove the pinned nrfutil from the station config, and exit")
-	flag.Parse()
+	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
+		os.Exit(flagErrorExit(err))
+	}
 
 	logs := startRunLog(os.Stdout, os.Stderr, time.Now(), os.Getpid())
 	stdout, stderr := logs.stdout, logs.stderr
+	if guiBuild() {
+		redirectCrashOutput(logs)
+	}
 
 	given := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	given["unset-nrfutil"] = *unsetNRFUtil
 	if err := earlyExitConflict(given); err != nil {
 		fmt.Fprintln(stderr, err)
+		commandLineDialog(err.Error())
 		os.Exit(2)
 	}
 
@@ -2155,7 +2166,12 @@ func main() {
 	}
 
 	if given["set-nrfutil"] || *unsetNRFUtil {
-		os.Exit(runPinCommand(given["set-nrfutil"], *setNRFUtil, stdout, stderr))
+		var pinErrors bytes.Buffer
+		code := runPinCommand(given["set-nrfutil"], *setNRFUtil, stdout, teeWriter{stderr, &pinErrors})
+		if code != 0 {
+			commandLineDialog(strings.TrimSpace(pinErrors.String()))
+		}
+		os.Exit(code)
 	}
 
 	if *check {
@@ -2184,8 +2200,8 @@ func main() {
 		listenAddr = "127.0.0.1:0"
 	}
 	if err := validateListenAddr(listenAddr); err != nil {
-		fmt.Fprintln(stderr, err)
-		os.Exit(2)
+		fatal(stderr, 2, err.Error())
+		return
 	}
 
 	if n := removeStaleFirmware(os.TempDir(), staleFirmwareAge, time.Now()); n > 0 {
@@ -2197,23 +2213,24 @@ func main() {
 
 	if !*noBrowser {
 		if dir, err := appProfileDir(); err == nil && profileInUse(dir) {
-			fmt.Fprintln(stderr, profileInUseMessage)
-			os.Exit(1)
+			fatal(stderr, 1, profileInUseMessage)
+			return
 		}
 	}
 
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		if msg, ok := listenErrorMessage(listenAddr, err); ok {
-			fmt.Fprintln(stderr, msg)
-			os.Exit(1)
+			fatal(stderr, 1, msg)
+			return
 		}
-		log.Fatal(err)
+		fatal(stderr, 1, err.Error())
+		return
 	}
 	if err := checkBoundAddr(listener.Addr()); err != nil {
 		listener.Close()
-		fmt.Fprintln(stderr, err)
-		os.Exit(2)
+		fatal(stderr, 2, err.Error())
+		return
 	}
 	authority := listener.Addr().String()
 
@@ -2254,35 +2271,64 @@ func main() {
 	signal.Notify(sigCh, shutdownSignals()...)
 	survivePipeClosedOutput()
 
-	// Default: open a dedicated Chrome/Edge app window whose close ends the
-	// session. Fall back to a normal browser tab when no Chromium is found.
-	var session *browserSession
-	switch {
-	case *noBrowser:
-		fmt.Fprintln(stdout, "未開啟瀏覽器；用上面的網址自行開啟，按 Ctrl+C 停止")
-	default:
-		if s, ok := startAppWindow(url); ok {
-			session = s
-			fmt.Fprintln(stdout, "關閉 app 視窗或按 Ctrl+C 即停止 nRF Factory")
-		} else {
-			if err := openBrowser(url); err != nil {
-				log.Printf("open browser: %v", err)
-			}
-			fmt.Fprintln(stdout, "找不到 Chrome/Edge app 視窗模式，已開一般分頁；按 Ctrl+C 停止")
+	launch := func() (*browserSession, string) { return launchWindow(url, *noBrowser, guiBuild(), stdout) }
+	stop := func(session *browserSession) int {
+		// A nil channel blocks forever, so without an app window only a signal or a
+		// server failure ends the wait.
+		var browserClosed <-chan struct{}
+		if session != nil {
+			browserClosed = session.done
 		}
+		limits := stopLimits{wait: shutdownWaitLimit, grace: closeGrace, termDeadline: termDeadline}
+		return runStop(application, session, server, sigCh, browserClosed, serveErr, limits, stdout)
 	}
-
-	// A nil channel blocks forever, so without an app window only a signal or a
-	// server failure ends the wait.
-	var browserClosed <-chan struct{}
-	if session != nil {
-		browserClosed = session.done
-	}
-
-	limits := stopLimits{wait: shutdownWaitLimit, grace: closeGrace, termDeadline: termDeadline}
-	if code := runStop(application, session, server, sigCh, browserClosed, serveErr, limits, stdout); code != 0 {
+	fail := func(code int, message string, notices ...string) { fatal(stderr, code, message, notices...) }
+	if code := serveWindow(application, guiBuild(), launch, stop, fail); code != 0 {
 		os.Exit(code)
 	}
+}
+
+// launchWindow opens a dedicated Chrome/Edge app window whose close ends the
+// session. The console build falls back to a normal browser tab; the GUI
+// build cannot, since without the app window nothing could stop it, so it
+// returns the problem to report instead.
+func launchWindow(url string, noBrowser, gui bool, out io.Writer) (*browserSession, string) {
+	if noBrowser {
+		if gui {
+			fmt.Fprintln(out, guiNoBrowserWarning)
+			fmt.Fprintln(out, "未開啟瀏覽器；用上面的網址自行開啟")
+			return nil, ""
+		}
+		fmt.Fprintln(out, "未開啟瀏覽器；用上面的網址自行開啟，按 Ctrl+C 停止")
+		return nil, ""
+	}
+	s, err := startAppWindow(url)
+	if err == nil {
+		if gui {
+			fmt.Fprintln(out, guiStopHint)
+		} else {
+			fmt.Fprintln(out, "關閉 app 視窗或按 Ctrl+C 即停止 nRF Factory")
+		}
+		return s, ""
+	}
+	if gui {
+		if errors.Is(err, errNoBrowser) {
+			return nil, guiNoBrowserMessage
+		}
+		return nil, guiWindowFailedPrefix + logSafe(err.Error())
+	}
+	if err := openBrowser(url); err != nil {
+		log.Printf("open browser: %v", err)
+	}
+	fmt.Fprintln(out, "找不到 Chrome/Edge app 視窗模式，已開一般分頁；按 Ctrl+C 停止")
+	return nil, ""
+}
+
+// An app window that ends before it ever requested the page usually handed
+// its URL to an older window still holding the browser profile; that can slip
+// past profileInUse when two starts race through preflight.
+func closedBeforePageLoad(gui bool, session *browserSession, a *app) bool {
+	return gui && session.closedByUser() && !a.pageServed.Load()
 }
 
 type stopSession interface {
