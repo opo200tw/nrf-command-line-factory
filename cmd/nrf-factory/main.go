@@ -2202,7 +2202,11 @@ func main() {
 		if text := choice.rejectedText(); text != "" {
 			fmt.Fprintln(stdout, "[INFO] "+text)
 		}
-		if !runCheck(choice.command, choiceProbe(choice, preflight), suggestedJLinkVersion, execCommand, stdout) {
+		inflightDir := ""
+		if dir, err := stateDir(); err == nil {
+			inflightDir = filepath.Join(dir, inflightDirName)
+		}
+		if !runCheck(choice.command, choiceProbe(choice, preflight), suggestedJLinkVersion, execCommand, inflightDir, stdout) {
 			os.Exit(1)
 		}
 		return

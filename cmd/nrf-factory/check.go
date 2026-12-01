@@ -15,10 +15,11 @@ var checkConnectTimeout = 10 * time.Second
 
 const (
 	checkConnectOK       = "[PASS] J-Link 可連線，目標有回應"
-	checkConnectFailed   = "[FAIL] J-Link 列得到但無法連線：請重新插拔 J-Link 的 USB，並確認沒有其他程式正在使用它"
-	checkConnectTimedOut = "[FAIL] J-Link 連線逾時：請重新插拔 J-Link 的 USB 後再檢查一次"
-	checkConnectNoTarget = "[INFO] J-Link 可連線，但目標沒有回應（沒接板子或板子沒上電時屬正常）"
+	checkConnectFailed   = "[FAIL] J-Link 列得到但無法連線：剛強制停止過燒錄的話，請等約 10 秒再檢查一次；仍然如此再重新插拔 J-Link 的 USB，並確認沒有其他程式正在使用它"
+	checkConnectTimedOut = "[FAIL] J-Link 連線逾時：請確認沒有其他程式或另一個 nRF Factory 正在使用這顆 J-Link，再重新插拔它的 USB 後檢查一次"
+	checkConnectNoTarget = "[INFO] J-Link 可連線，但目標沒有回應（沒接板子、板子沒上電，或 J-Link 正被其他程式使用時會這樣）"
 	checkConnectError    = "[FAIL] J-Link 連線檢查失敗："
+	checkConnectSkipped  = "[INFO] 另一個 nRF Factory 正在燒錄或剛被結束，略過 J-Link 連線檢查；請等燒錄結束後再檢查一次"
 	checkSerialNotFound  = "no devices with requested serial number"
 
 	checkConnectDetailMaxRunes = 200
@@ -27,7 +28,7 @@ const (
 // Phrases nrfutil device device-info printed when the target was not powered (measured 2026-12-02).
 var checkTargetSilentPhrases = []string{"coresight", "low_voltage"}
 
-func runCheck(command string, probe func(string) toolStatus, testedJLink func(string) string, run commandRunner, out io.Writer) bool {
+func runCheck(command string, probe func(string) toolStatus, testedJLink func(string) string, run commandRunner, inflightDir string, out io.Writer) bool {
 	passed := true
 	report := func(ok bool, item, detail string) {
 		level := "PASS"
@@ -78,7 +79,10 @@ func runCheck(command string, probe func(string) toolStatus, testedJLink func(st
 			report(false, "J-Link", "找到多個 J-Link，請只保留一個："+strings.Join(serials, ", "))
 		default:
 			report(true, "J-Link", serials[0])
-			if passed {
+			// Two nrfutil processes on one J-Link made the running flash fail (measured 2026-12-02, 3 of 3).
+			if passed && inflightActive(inflightDir, time.Now()) {
+				_, _ = fmt.Fprintln(out, checkConnectSkipped)
+			} else if passed {
 				ok, line := checkConnectJLink(command, serials[0], run)
 				_, _ = fmt.Fprintln(out, line)
 				passed = ok

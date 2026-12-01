@@ -26,6 +26,9 @@ const (
 // process that died mid-step and holds nothing anyone still needs.
 const inflightLeftoverAge = time.Hour
 
+// Same bound as staleFirmwareAge: a flash and the kill after its timeout end within it.
+const inflightActiveAge = staleFirmwareAge
+
 var (
 	inflightNameRe  = regexp.MustCompile(`^flash-\d+-\d+\.json$`)
 	inflightTempRe  = regexp.MustCompile(`^\.flash-\d+-\d+\.json\.tmp$`)
@@ -146,6 +149,38 @@ func scanInflight(dir string) []string {
 		notices = append(notices, inflightNotice(data))
 	}
 	return notices
+}
+
+// Listing only: opening a marker can fail the Windows holder's delete, and a probing flock makes a concurrent scan skip it.
+func inflightActive(dir string, now time.Time) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !inflightNameRe.MatchString(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		// A real record is always longer than the done content the Windows holder rewrites its marker to.
+		if info.Size() == int64(len(inflightDoneContent)) {
+			continue
+		}
+		stem := strings.TrimSuffix(e.Name(), ".json")
+		ns, err := strconv.ParseInt(stem[strings.LastIndexByte(stem, '-')+1:], 10, 64)
+		if err != nil {
+			continue
+		}
+		// An unheld marker still counts while young: nrfutil keeps writing after the app is hard-stopped.
+		// A start far in the future means the clock was set back, and would otherwise skip every check.
+		if age := now.Sub(time.Unix(0, ns)); age < inflightActiveAge && age > -inflightActiveAge {
+			return true
+		}
+	}
+	return false
 }
 
 func inflightNotice(data []byte) string {
