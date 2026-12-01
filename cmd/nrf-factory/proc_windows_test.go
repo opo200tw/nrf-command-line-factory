@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // The Windows counterpart of proc_unix_test.go. The test binary itself stands
@@ -33,9 +34,10 @@ const (
 // for a process that has not exited.
 const stillActive = 259
 
-// processQueryLimitedInformation is PROCESS_QUERY_LIMITED_INFORMATION, enough
-// for GetExitCodeProcess.
-const processQueryLimitedInformation = 0x1000
+const (
+	processTerminate               = 0x0001 // PROCESS_TERMINATE
+	processQueryLimitedInformation = 0x1000 // PROCESS_QUERY_LIMITED_INFORMATION
+)
 
 // TestWindowsProcessChainHelper is not a test: it only does something when a
 // test below started this binary with the chain environment variables set.
@@ -57,6 +59,13 @@ func TestWindowsProcessChainHelper(t *testing.T) {
 	pidFile := filepath.Join(dir, chainPidFile(depth))
 	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
 		fmt.Fprintf(os.Stderr, "write %s: %v\n", pidFile, err)
+		os.Exit(2)
+	}
+	// Record whether this level has a console window, for the console test.
+	window, _, _ := procGetConsoleWindow.Call()
+	windowFile := filepath.Join(dir, chainWindowFile(depth))
+	if err := os.WriteFile(windowFile, []byte(strconv.FormatUint(uint64(window), 10)), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "write %s: %v\n", windowFile, err)
 		os.Exit(2)
 	}
 	if depth == 1 {
@@ -83,6 +92,27 @@ func chainPidFile(depth int) string {
 	return "level" + strconv.Itoa(depth) + ".pid"
 }
 
+func chainWindowFile(depth int) string {
+	return "level" + strconv.Itoa(depth) + ".window"
+}
+
+var (
+	kernel32                  = syscall.NewLazyDLL("kernel32.dll")
+	procGetConsoleWindow      = kernel32.NewProc("GetConsoleWindow")
+	procGetConsoleProcessList = kernel32.NewProc("GetConsoleProcessList")
+)
+
+// consoleProcessList returns the pids attached to this process's console, or
+// nil when the test runs without one (a service, some CI runners).
+func consoleProcessList() []uint32 {
+	list := make([]uint32, 256)
+	n, _, _ := procGetConsoleProcessList.Call(uintptr(unsafe.Pointer(&list[0])), uintptr(len(list)))
+	if n == 0 || int(n) > len(list) {
+		return nil
+	}
+	return list[:n]
+}
+
 // chainProcess is one recorded level of the chain. The handle is held for the
 // whole test so the pid cannot be reused by an unrelated process while we
 // check it or clean it up.
@@ -103,9 +133,10 @@ func processAlive(h syscall.Handle) bool {
 	return code == stillActive
 }
 
-// startChain points the helper at a fresh directory and returns the command
-// line execCommand should run.
-func startChain(t *testing.T) (name string, args []string, dir string) {
+// The handle cleanup is registered here, before runChain registers its own, so
+// that t.Cleanup (last in, first out) waits for the tree kill before touching
+// the handles.
+func startChain(t *testing.T) (name string, args []string, dir string, procs *[]chainProcess) {
 	t.Helper()
 	dir = t.TempDir()
 	t.Setenv(chainDirEnv, dir)
@@ -114,43 +145,39 @@ func startChain(t *testing.T) (name string, args []string, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return self, []string{"-test.run=" + chainHelper}, dir
-}
-
-// chainProcesses waits until every level of the chain has recorded its pid and
-// opens a query handle to each one.
-func chainProcesses(t *testing.T, dir string) []chainProcess {
-	t.Helper()
-	var procs []chainProcess
+	procs = new([]chainProcess)
 	// Whatever happens, never leave a 60s sleeper behind.
 	t.Cleanup(func() {
-		for _, p := range procs {
-			if processAlive(p.handle) {
-				_ = exec.Command(taskkillPath(), "/F", "/PID", strconv.Itoa(p.pid)).Run()
-			}
+		for _, p := range *procs {
+			_ = syscall.TerminateProcess(p.handle, 1)
 			_ = syscall.CloseHandle(p.handle)
 		}
 	})
+	return self, []string{"-test.run=" + chainHelper}, dir, procs
+}
+
+func chainProcesses(t *testing.T, dir string, procs *[]chainProcess) []chainProcess {
+	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for depth := chainDepth; depth >= 1; {
 		raw, err := os.ReadFile(filepath.Join(dir, chainPidFile(depth)))
 		if err == nil {
 			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
-				h, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
+				h, err := syscall.OpenProcess(processQueryLimitedInformation|processTerminate, false, uint32(pid))
 				if err != nil {
 					t.Fatalf("level %d (pid %d): OpenProcess: %v", depth, pid, err)
 				}
-				procs = append(procs, chainProcess{level: depth, pid: pid, handle: h})
+				*procs = append(*procs, chainProcess{level: depth, pid: pid, handle: h})
 				depth--
 				continue
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("process chain did not come up, have %d of %d levels", len(procs), chainDepth)
+			t.Fatalf("process chain did not come up, have %d of %d levels", len(*procs), chainDepth)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	return procs
+	return *procs
 }
 
 func assertChainAlive(t *testing.T, procs []chainProcess) {
@@ -182,27 +209,35 @@ func assertChainGone(t *testing.T, procs []chainProcess) {
 	}
 }
 
-type chainResult struct {
-	err     error
-	elapsed time.Duration
-}
-
-func runChain(ctx context.Context, name string, args []string) <-chan chainResult {
-	result := make(chan chainResult, 1)
+func runChain(t *testing.T, ctx context.Context, name string, args []string) <-chan error {
+	ctx, cancel := context.WithCancel(ctx)
+	result := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
-		begin := time.Now()
+		defer close(done)
 		var output bytes.Buffer
-		err := execCommand(ctx, name, args, &output)
-		result <- chainResult{err: err, elapsed: time.Since(begin)}
+		result <- execCommand(ctx, name, args, &output)
 	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			t.Errorf("execCommand still running 15s after cleanup cancelled it")
+		}
+	})
 	return result
 }
 
-func waitChain(t *testing.T, result <-chan chainResult, limit time.Duration) chainResult {
+// The kill path can spend up to taskkillTimeout in taskkill before WaitDelay
+// (killWaitDelay) starts counting.
+const killReturnLimit = taskkillTimeout + killWaitDelay + 5*time.Second
+
+func waitChain(t *testing.T, result <-chan error, limit time.Duration) error {
 	t.Helper()
 	select {
-	case r := <-result:
-		return r
+	case err := <-result:
+		return err
 	case <-time.After(limit):
 		t.Fatalf("execCommand did not return within %v after its context ended", limit)
 		panic("unreachable")
@@ -212,16 +247,15 @@ func waitChain(t *testing.T, result <-chan chainResult, limit time.Duration) cha
 // Forced stop: cancelling the context must take down the launcher AND every
 // process it started, through taskkill /T.
 func TestExecCommandCancelKillsWholeTreeWindows(t *testing.T) {
-	name, args, dir := startChain(t)
+	name, args, dir, procList := startChain(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	result := runChain(ctx, name, args)
-	procs := chainProcesses(t, dir)
+	result := runChain(t, ctx, name, args)
+	procs := chainProcesses(t, dir, procList)
 	assertChainAlive(t, procs)
 
 	cancel()
-	r := waitChain(t, result, killWaitDelay+5*time.Second)
-	if r.err == nil {
+	if err := waitChain(t, result, killReturnLimit); err == nil {
 		t.Error("execCommand returned nil for a killed command")
 	}
 	assertChainGone(t, procs)
@@ -229,15 +263,17 @@ func TestExecCommandCancelKillsWholeTreeWindows(t *testing.T) {
 
 // Handler timeout: the same path flashTimeout takes, with a short deadline.
 func TestExecCommandTimeoutKillsWholeTreeWindows(t *testing.T) {
-	name, args, dir := startChain(t)
-	const limit = 3 * time.Second
+	name, args, dir, procList := startChain(t)
+	const limit = 10 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	result := runChain(ctx, name, args)
-	procs := chainProcesses(t, dir)
+	result := runChain(t, ctx, name, args)
+	procs := chainProcesses(t, dir, procList)
+	if ctx.Err() != nil {
+		t.Fatalf("process chain came up only after the %v deadline; raise limit", limit)
+	}
 
-	r := waitChain(t, result, limit+killWaitDelay+5*time.Second)
-	if r.err == nil {
+	if err := waitChain(t, result, limit+killReturnLimit); err == nil {
 		t.Error("execCommand returned nil for a timed-out command")
 	}
 	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -262,4 +298,48 @@ func TestExecCommandSucceedsWindows(t *testing.T) {
 	if !strings.Contains(output.String(), line) {
 		t.Errorf("output = %q, want it to contain %q", output.String(), line)
 	}
+}
+
+// Ctrl+C and closing the console window are delivered to every process on that
+// console. nrfutil and everything it starts must stay off ours, or one Ctrl+C
+// kills a write in progress, and must not open a window of their own.
+func TestExecCommandKeepsChildOffOurConsoleWindows(t *testing.T) {
+	name, args, dir, procList := startChain(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := runChain(t, ctx, name, args)
+	procs := chainProcesses(t, dir, procList)
+
+	for _, p := range procs {
+		// The window file is written right after the pid file; give it a moment.
+		var raw []byte
+		var err error
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			raw, err = os.ReadFile(filepath.Join(dir, chainWindowFile(p.level)))
+			if (err == nil && len(raw) > 0) || time.Now().After(deadline) {
+				break
+			}
+		}
+		if err != nil {
+			t.Fatalf("level %d: %v", p.level, err)
+		}
+		if string(raw) != "0" {
+			t.Errorf("level %d (pid %d) has a console window (handle %s), want none", p.level, p.pid, raw)
+		}
+	}
+	if ours := consoleProcessList(); ours == nil {
+		t.Log("the test has no console; skipped the shared-console check")
+	} else {
+		for _, attached := range ours {
+			for _, p := range procs {
+				if int(attached) == p.pid {
+					t.Errorf("level %d (pid %d) is attached to our console and would receive our Ctrl+C", p.level, p.pid)
+				}
+			}
+		}
+	}
+
+	cancel()
+	waitChain(t, result, killReturnLimit)
+	assertChainGone(t, procs)
 }
