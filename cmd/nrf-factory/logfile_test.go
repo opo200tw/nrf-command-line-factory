@@ -344,6 +344,68 @@ func TestFlashLogKeepsAFileNameOnOneLine(t *testing.T) {
 	}
 }
 
+func TestToolCheckLineFollowsTheStartupStatus(t *testing.T) {
+	const path = "/opt/fake/nrfutil"
+	const jLinkMissing = "找不到 SEGGER J-Link；請安裝 J-Link Software"
+	cases := []struct {
+		name   string
+		choice nrfutilChoice
+		status toolStatus
+		want   string
+	}{
+		{
+			name:   "ready",
+			choice: nrfutilChoice{command: path, source: toolSourceBundled},
+			status: toolStatus{ready: true, deviceReady: true, message: "nrfutil 8.0.0 · nrfutil-device 2.8.0 · SEGGER J-Link V9.24a OK", path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkReady: true, jLinkDetail: "V9.24a"},
+			want:   "工具檢查：nrfutil 來源：內附（3rd/）；nrfutil：/opt/fake/nrfutil · nrfutil 8.0.0；nrfutil device：nrfutil-device 2.8.0；J-Link 軟體：V9.24a；狀態：nrfutil 8.0.0 · nrfutil-device 2.8.0 · SEGGER J-Link V9.24a OK",
+		},
+		{
+			name:   "device command missing",
+			choice: nrfutilChoice{command: path, source: toolSourcePinned},
+			status: toolStatus{message: "缺少 nrfutil device command；請執行 nrfutil install device", path: path, coreVersion: "nrfutil 8.0.0"},
+			want:   "工具檢查：nrfutil 來源：釘選（設定檔）；nrfutil：/opt/fake/nrfutil · nrfutil 8.0.0；J-Link 軟體：無法檢查（nrfutil 未就緒）；狀態：缺少 nrfutil device command；請執行 nrfutil install device",
+		},
+		{
+			name:   "J-Link missing",
+			choice: nrfutilChoice{command: path, source: toolSourceBundled},
+			status: toolStatus{deviceReady: true, message: jLinkMissing, path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkDetail: jLinkMissing},
+			want:   "工具檢查：nrfutil 來源：內附（3rd/）；nrfutil：/opt/fake/nrfutil · nrfutil 8.0.0；nrfutil device：nrfutil-device 2.8.0；J-Link 軟體：未就緒；狀態：" + jLinkMissing,
+		},
+		{
+			name:   "nrfutil not found",
+			choice: nrfutilChoice{command: "nrfutil", source: toolSourcePath},
+			status: toolStatus{message: nrfutilNotFoundText},
+			want:   "工具檢查：nrfutil 來源：PATH；J-Link 軟體：無法檢查（nrfutil 未就緒）；狀態：" + nrfutilNotFoundText,
+		},
+		{
+			name:   "blocked",
+			choice: nrfutilChoice{block: nrfutilReplacedText},
+			want:   "工具檢查：J-Link 軟體：無法檢查（nrfutil 未就緒）；狀態：" + nrfutilReplacedText,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var console bytes.Buffer
+			application := startupApp(tc.choice, func(string) toolStatus { return tc.status }, &console)
+			if got := application.toolCheckLine("工具檢查："); got != tc.want {
+				t.Errorf("line = %q\nwant   %q", got, tc.want)
+			}
+			if strings.Contains(console.String(), "工具檢查") {
+				t.Errorf("console carries the tool check line:\n%s", console.String())
+			}
+		})
+	}
+}
+
+func TestToolCheckLineStaysOnOneLine(t *testing.T) {
+	application := startupApp(nrfutilChoice{command: "/opt/fake/nrfutil", source: toolSourceEnv}, func(string) toolStatus {
+		return toolStatus{message: "nrfutil 無法執行\r\n2026-01-01 00:00:00.000 fake", path: "/opt/fake/nrfutil"}
+	}, io.Discard)
+	if got := application.toolCheckLine("工具檢查："); strings.ContainsAny(got, "\r\n") {
+		t.Errorf("line = %q, want control characters replaced", got)
+	}
+}
+
 func TestLogSafeReplacesControlCharacters(t *testing.T) {
 	if got, want := logSafe("a\nb\r\tc\x00d·e"), "a b  c d·e"; got != want {
 		t.Errorf("logSafe = %q, want %q", got, want)

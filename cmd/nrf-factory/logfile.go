@@ -164,6 +164,31 @@ func (a *app) attachRunLog(logs runLogging) {
 	a.console = logs.stdout
 }
 
+// Callers of toolCheckLine hold a.mu once the server is running.
+func (a *app) toolCheckLine(prefix string) string {
+	s := a.toolProbe
+	var parts []string
+	if a.toolSource != "" {
+		parts = append(parts, "nrfutil 來源："+sourceLabel(a.toolSource))
+	}
+	if s.coreVersion != "" {
+		parts = append(parts, "nrfutil："+s.path+" · "+s.coreVersion)
+	}
+	if s.deviceVersion != "" {
+		parts = append(parts, "nrfutil device："+s.deviceVersion)
+	}
+	switch {
+	case s.jLinkReady:
+		parts = append(parts, "J-Link 軟體："+s.jLinkDetail)
+	case s.jLinkDetail != "":
+		parts = append(parts, "J-Link 軟體：未就緒")
+	default:
+		parts = append(parts, "J-Link 軟體：無法檢查（nrfutil 未就緒）")
+	}
+	parts = append(parts, "狀態："+a.toolMessage)
+	return prefix + logSafe(strings.Join(parts, "；"))
+}
+
 // logSafe keeps an uploaded file name containing a newline from forging a
 // separate line in the run log.
 func logSafe(s string) string {

@@ -156,6 +156,18 @@ func TestStartupWritesTheURLToTheRunLog(t *testing.T) {
 		}
 	}
 
+	toolLine := "工具檢查：nrfutil 來源：NRFUTIL_PATH；nrfutil：" + filepath.Join(app.fakeDir, "nrfutil") +
+		" · nrfutil 0.0.0-fake；nrfutil device：nrfutil-device 0.0.0-fake；J-Link 軟體："
+	if !strings.Contains(string(content), toolLine) {
+		t.Errorf("run log lacks %q:\n%s", toolLine, content)
+	}
+	if strings.Count(string(content), "工具檢查") != 1 {
+		t.Errorf("run log has %d tool check lines, want 1:\n%s", strings.Count(string(content), "工具檢查"), content)
+	}
+	if console := app.console.String(); strings.Contains(console, "工具檢查") {
+		t.Errorf("console carries the tool check line:\n%s", console)
+	}
+
 	app.ctrlC()
 	if code := app.waitExit(10 * time.Second); code != 0 {
 		t.Errorf("exit code = %d, want 0; console:\n%s", code, app.console.String())
