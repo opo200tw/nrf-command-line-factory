@@ -1,4 +1,10 @@
 {
   "schema": 1,
-  "name": "範例專案"
+  "name": "範例專案",
+  "side": {
+    "rules": [
+      { "type": "text", "left": "SIDE=L", "right": "SIDE=R" },
+      { "type": "bytes", "address": "0x1000", "left": "4C", "right": "52" }
+    ]
+  }
 }

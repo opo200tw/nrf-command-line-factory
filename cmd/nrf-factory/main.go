@@ -96,10 +96,11 @@ type projectCounts struct {
 }
 
 type projectState struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	LeftCount  int    `json:"leftCount"`
-	RightCount int    `json:"rightCount"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	LeftCount     int    `json:"leftCount"`
+	RightCount    int    `json:"rightCount"`
+	SideDetection bool   `json:"sideDetection"`
 }
 
 type snapshot struct {
@@ -197,6 +198,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("/api/state", a.handleState)
 	mux.HandleFunc("/api/reset", a.handleReset)
 	mux.HandleFunc("/api/flash", a.handleFlash)
+	mux.HandleFunc("/api/inspect", a.handleInspect)
 	mux.HandleFunc("/api/tool", a.handleTool)
 	mux.HandleFunc("/api/install-device", a.handleInstallDevice)
 	mux.HandleFunc("/api/detect", a.handleDetect)
@@ -329,6 +331,24 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	detected := ""
+	if len(target.side) > 0 {
+		result := inspectSide(firmware, target.side)
+		if result.Status != sideStatusDetected {
+			writeError(w, http.StatusBadRequest, result.Message)
+			return
+		}
+		if result.Side != side {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("韌體內容判定為 %s 側，與選擇的 %s 側不符", result.Side, side))
+			return
+		}
+		if _, err := firmware.Seek(0, io.SeekStart); err != nil {
+			writeError(w, http.StatusInternalServerError, "無法讀取韌體檔案")
+			return
+		}
+		detected = result.Side
+	}
+
 	temp, err := os.CreateTemp("", "nrf-factory-*.hex")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "無法建立暫存韌體")
@@ -362,6 +382,9 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		startMessage = target.name + " · " + startMessage
 	}
 	_ = stream.event("info", startMessage, false, false, nil)
+	if detected != "" {
+		_ = stream.event("info", fmt.Sprintf("韌體內容判定為 %s 側", detected), false, false, nil)
+	}
 
 	// Hardware writes must finish once started. a.busy prevents re-entry,
 	// while the timeout still places an upper bound on the operation.
@@ -385,6 +408,40 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		message = "燒錄已被強制中止，目標可能只寫入一部分，請重新燒錄"
 	}
 	_ = stream.event("error", message, true, false, &state)
+}
+
+// handleInspect never touches busy or the stopping flag: it only reads the
+// upload and never reaches nrfutil.
+func (a *app) handleInspect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+		writeError(w, http.StatusBadRequest, "韌體上傳失敗或檔案過大")
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+
+	target, ok := a.lookupProject(r.FormValue("project"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "未知的專案")
+		return
+	}
+
+	firmware, _, err := r.FormFile("firmware")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "請選擇韌體檔案")
+		return
+	}
+	defer firmware.Close()
+
+	writeJSON(w, http.StatusOK, inspectSide(firmware, target.side))
 }
 
 // handleTool accepts an uploaded nrfutil executable, stores it, points the app
@@ -734,7 +791,7 @@ func (a *app) currentSnapshot() snapshot {
 		Version:     version,
 	}
 	for i, p := range a.projects {
-		state.Projects[i] = projectState{ID: p.id, Name: p.name, LeftCount: p.leftCount, RightCount: p.rightCount}
+		state.Projects[i] = projectState{ID: p.id, Name: p.name, LeftCount: p.leftCount, RightCount: p.rightCount, SideDetection: len(p.side) > 0}
 		state.LeftCount += p.leftCount
 		state.RightCount += p.rightCount
 	}

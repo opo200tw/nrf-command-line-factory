@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -24,6 +27,8 @@ const (
 	projectSchema = 1
 	// projectNameMaxRunes bounds the display name, counted in runes.
 	projectNameMaxRunes = 40
+	sideRulesMax        = 8
+	sidePatternMaxBytes = 64
 )
 
 // projectIDPattern is what a project folder name (the project id) must match.
@@ -34,13 +39,26 @@ var projectIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 type project struct {
 	id   string
 	name string
+	side []sideRule
 }
 
 // projectFile is the on-disk project profile. Unknown fields are ignored so
 // later schema additions do not break older builds.
 type projectFile struct {
-	Schema int    `json:"schema"`
-	Name   string `json:"name"`
+	Schema int             `json:"schema"`
+	Name   string          `json:"name"`
+	Side   json.RawMessage `json:"side"`
+}
+
+type sideFile struct {
+	Rules []sideRuleFile `json:"rules"`
+}
+
+type sideRuleFile struct {
+	Type    string `json:"type"`
+	Address string `json:"address"`
+	Left    string `json:"left"`
+	Right   string `json:"right"`
 }
 
 // loadProjects reads every <root>/<id>/project.json. Folders without a profile
@@ -123,7 +141,75 @@ func loadProject(dir, id string) (project, string, bool) {
 	if strings.IndexFunc(name, isHiddenNameRune) >= 0 {
 		return project{}, projectWarning(id, "name 不可包含控制字元或不可見的格式字元"), false
 	}
-	return project{id: id, name: name}, "", true
+	rules, ok := parseSideRules(profile.Side)
+	if !ok {
+		return project{}, projectWarning(id, "side 規則不合規定"), false
+	}
+	return project{id: id, name: name, side: rules}, "", true
+}
+
+// parseSideRules returns nil rules for an absent or null side; ok is false
+// when side is present but invalid, so the project must not load at all.
+func parseSideRules(raw json.RawMessage) ([]sideRule, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, true
+	}
+	var side sideFile
+	if err := json.Unmarshal(raw, &side); err != nil {
+		return nil, false
+	}
+	if len(side.Rules) < 1 || len(side.Rules) > sideRulesMax {
+		return nil, false
+	}
+	rules := make([]sideRule, 0, len(side.Rules))
+	for _, file := range side.Rules {
+		rule := sideRule{kind: file.Type}
+		var leftOK, rightOK bool
+		switch file.Type {
+		case sideRuleBytes:
+			address, err := strconv.ParseUint(file.Address, 0, 32)
+			if err != nil {
+				return nil, false
+			}
+			rule.address = uint32(address)
+			rule.left, leftOK = decodeSideHex(file.Left)
+			rule.right, rightOK = decodeSideHex(file.Right)
+		case sideRuleText:
+			rule.left, leftOK = decodeSideText(file.Left)
+			rule.right, rightOK = decodeSideText(file.Right)
+		default:
+			return nil, false
+		}
+		if !leftOK || !rightOK || bytes.Equal(rule.left, rule.right) {
+			return nil, false
+		}
+		rules = append(rules, rule)
+	}
+	return rules, true
+}
+
+func decodeSideHex(s string) ([]byte, bool) {
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) < 1 || len(b) > sidePatternMaxBytes {
+		return nil, false
+	}
+	return b, true
+}
+
+// decodeSideText maps each code point to one byte, so \u0000 to ÿ in the
+// JSON string can spell any byte.
+func decodeSideText(s string) ([]byte, bool) {
+	b := make([]byte, 0, len(s))
+	for _, r := range s {
+		if r > 0xFF {
+			return nil, false
+		}
+		b = append(b, byte(r))
+	}
+	if len(b) < 1 || len(b) > sidePatternMaxBytes {
+		return nil, false
+	}
+	return b, true
 }
 
 // isHiddenNameRune reports control characters and Unicode format characters
