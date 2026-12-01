@@ -62,7 +62,18 @@ var (
 var (
 	jlinkSettleWait = 6 * time.Second
 	jlinkSettlePoll = 500 * time.Millisecond
+	// After a forced stop the probe still lists but cannot be opened for about
+	// 5 seconds (measured), then drops off the list for up to about 4 seconds;
+	// a var so tests can shorten it.
+	jlinkOpenRetryWait = 15 * time.Second
 )
+
+const programOutputTail = 64 << 10
+
+var probeOpenFailures = []string{
+	"cannot connect to the probe/programmer",
+	"no emulator with connection info",
+}
 
 //go:embed web/index.html
 var webFiles embed.FS
@@ -558,49 +569,128 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		return parseJLinkSerials(discovery.Bytes())
 	}
 
-	serials, err := listJLinks()
-	if err != nil {
-		return err
-	}
-	if len(serials) == 0 {
-		// Zero probes is a legal transient right after a forced stop: wait a
-		// bounded time for the probe to re-enumerate.
-		_, _ = io.WriteString(output, "找不到 J-Link，等待重新列舉…\n")
-		start := time.Now()
-		timer := time.NewTimer(jlinkSettlePoll)
-		defer timer.Stop()
-		for len(serials) == 0 {
-			select {
-			case <-ctx.Done():
-				return fmt.Errorf("無法列舉 J-Link: %w", ctx.Err())
-			case <-timer.C:
-			}
-			serials, err = listJLinks()
-			if err != nil {
-				return err
-			}
-			if len(serials) == 0 && time.Since(start) >= jlinkSettleWait {
-				return errors.New("找不到 J-Link")
-			}
-			timer.Reset(jlinkSettlePoll)
+	waitForOneJLink := func() (string, error) {
+		serials, err := listJLinks()
+		if err != nil {
+			return "", err
 		}
-	}
-	if len(serials) > 1 {
-		return fmt.Errorf("找到多個 J-Link，請只保留一個：%s", strings.Join(serials, ", "))
+		if len(serials) == 0 {
+			// Zero probes is a legal transient right after a forced stop: wait a
+			// bounded time for the probe to re-enumerate.
+			_, _ = io.WriteString(output, "找不到 J-Link，等待重新列舉…\n")
+			start := time.Now()
+			timer := time.NewTimer(jlinkSettlePoll)
+			defer timer.Stop()
+			for len(serials) == 0 {
+				select {
+				case <-ctx.Done():
+					return "", fmt.Errorf("無法列舉 J-Link: %w", ctx.Err())
+				case <-timer.C:
+				}
+				serials, err = listJLinks()
+				if err != nil {
+					return "", err
+				}
+				if len(serials) == 0 && time.Since(start) >= jlinkSettleWait {
+					return "", errors.New("找不到 J-Link")
+				}
+				timer.Reset(jlinkSettlePoll)
+			}
+		}
+		if len(serials) > 1 {
+			return "", fmt.Errorf("找到多個 J-Link，請只保留一個：%s", strings.Join(serials, ", "))
+		}
+		return serials[0], nil
 	}
 
-	serial := serials[0]
-	_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
-	args := []string{
-		"device", "program",
-		"--serial-number", serial,
-		"--firmware", firmwarePath,
-		"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM",
+	var openFailedSince time.Time
+	var shownSerial string
+	for {
+		serial, err := waitForOneJLink()
+		if err != nil {
+			return err
+		}
+		if serial != shownSerial {
+			_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
+			shownSerial = serial
+		}
+		args := []string{
+			"device", "program",
+			"--serial-number", serial,
+			"--firmware", firmwarePath,
+			"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM",
+		}
+		retrying := !openFailedSince.IsZero()
+		var tail tailBuffer
+		programOutput := io.MultiWriter(&tail, output)
+		if retrying {
+			programOutput = &tail
+		}
+		err = a.run(ctx, command, args, programOutput)
+		showHeld := func() {
+			if retrying {
+				_, _ = output.Write(tail.buf)
+			}
+		}
+		if err == nil {
+			showHeld()
+			return nil
+		}
+		if ctx.Err() != nil || !probeOpenFailed(tail.buf) {
+			showHeld()
+			return fmt.Errorf("nrfutil program: %w", err)
+		}
+		if !retrying {
+			openFailedSince = time.Now()
+			_, _ = io.WriteString(output, "J-Link 尚未就緒，等待後重試…\n")
+		} else if time.Since(openFailedSince) >= jlinkOpenRetryWait {
+			showHeld()
+			return &probeOpenError{err: err}
+		}
+		timer := time.NewTimer(jlinkSettlePoll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("nrfutil program: %w", ctx.Err())
+		case <-timer.C:
+		}
 	}
-	if err := a.run(ctx, command, args, output); err != nil {
-		return fmt.Errorf("nrfutil program: %w", err)
+}
+
+// A retry runs the same program step an operator would rerun by hand, so it
+// stays safe even if nrfutil prints one of these after a write has started.
+func probeOpenFailed(output []byte) bool {
+	text := strings.ToLower(string(output))
+	for _, phrase := range probeOpenFailures {
+		if strings.Contains(text, phrase) {
+			return true
+		}
 	}
-	return nil
+	return false
+}
+
+type probeOpenError struct {
+	err error
+}
+
+func (e *probeOpenError) Error() string {
+	return "J-Link 無法連線，請確認連接後再試一次"
+}
+
+func (e *probeOpenError) Unwrap() error {
+	return e.err
+}
+
+type tailBuffer struct {
+	buf []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - programOutputTail; over > 0 {
+		t.buf = t.buf[:copy(t.buf, t.buf[over:])]
+	}
+	return len(p), nil
 }
 
 func (a *app) beginFlash() bool {
