@@ -14,9 +14,30 @@
 ## 驗收條件
 - [ ] 新增 `-check` 旗標，執行時不開啟服務或瀏覽器
 - [ ] 印出 nrfutil core / device 版本、偵測到的 J-Link，以及 `nrfutil device --version` 回報的 tested 版本（V9.24a 來源）。其中「偵測到的 J-Link」超出現有 preflight 的範圍，會多一個碰 probe 的步驟，需要先決定工站是否允許檢查時碰 probe
-- [ ] 各檢查項目分別顯示 pass/fail
-- [ ] 只要有任一項缺失，程式以非零 exit code 結束
-- [ ] `-check` 模式沿用與 UI 啟動時相同的 preflight 邏輯，不重複實作
+- [x] 各檢查項目分別顯示 pass/fail
+- [x] 只要有任一項缺失，程式以非零 exit code 結束
+- [x] `-check` 模式沿用與 UI 啟動時相同的 preflight 邏輯，不重複實作
+
+## 進度
+
+以下依分支 feat/run/check-mode 的程式（cmd/nrf-factory/check.go、main.go）與 check_test.go 核對。
+
+已完成：
+- 各項目分別顯示 pass/fail：每個項目印一行，開頭為 `[PASS]` 或 `[FAIL]`，項目依序為 `nrfutil`、`nrfutil device`、`J-Link 軟體`、`J-Link`，最後一行是「檢查通過」或「檢查未通過」。nrfutil 或 device 命令未就緒時，後面的項目仍各印一行 `[FAIL]`，說明為「無法檢查（nrfutil 未就緒）」，不會整段省略。涵蓋測試：TestRunCheckAllPass、TestRunCheckNRFUtilMissing、TestRunCheckDeviceMissing、TestRunCheckJLinkSoftwareMissing、TestRunCheckJLinkEnumeration（共用的斷言逐行檢查前綴）。
+- 任一項缺失時非零結束：任一項 `[FAIL]` 時檢查函式回傳失敗，main 以結束碼 1 結束；全部通過時正常返回，結束碼為 0。回傳值由上一條列出的失敗案例測試涵蓋；「回傳失敗即結束碼 1」這一步在 main 內，沒有測試直接驗證，見「待實機確認」。
+- 沿用 preflight 邏輯：main 把 UI 啟動時使用的同一個 preflight 函式傳給 -check；preflight 改為額外帶出 nrfutil 路徑、core / device 版本與 J-Link 軟體的檢查結果，UI 使用的就緒判斷與訊息不變。涵蓋測試：TestPreflightFillsCheckFields（以假的 nrfutil 與假的 J-Link 安裝目錄跑真正的 preflight，再接 -check 的輸出比對）。這個測試在 Windows 上跳過，因為假的 nrfutil 是 shell 腳本。J-Link 列舉不屬於 preflight，-check 另有一份呼叫 `nrfutil device list` 的實作，與 UI 偵測流程中的列舉並存。
+
+未完成：
+- `-check` 旗標不開啟服務或瀏覽器：程式上旗標已加入，main 在 -check 分支完成檢查後直接結束，位置在清除暫存韌體、載入專案設定、開啟連線埠與啟動瀏覽器之前。但沒有任何測試或實機紀錄驗證執行 -check 時確實不開服務、不開瀏覽器，因此維持未勾選。
+- 印出版本與偵測到的 J-Link：輸出內容已實作並有測試（TestRunCheckAllPass、TestRunCheckOmitsUnknownTestedVersion、TestRunCheckJLinkEnumeration）。nrfutil 一行帶路徑與 core 版本，nrfutil device 一行帶 device 版本，J-Link 軟體一行帶安裝版本；`nrfutil device --version` 回報的 tested 版本以 `[INFO] J-Link 建議版本` 一行印出，查不到時省略此行，且只在 device 命令就緒時才查。偵測到的 J-Link 只有恰好一個時為 `[PASS]` 並印出序號；找不到、找到多個或列舉失敗都是 `[FAIL]`。這一條附帶的決策尚未定案，因此維持未勾選，見下一節。
+
+碰 probe 的決策：這個分支採用了「-check 在 nrfutil 與 device 命令就緒時，執行 `nrfutil device list --traits jlink --json` 列舉 J-Link probe，逾時上限 30 秒」的做法；它只列舉 probe，不再往下連到目標 MCU，也不讀寫目標。即使 J-Link 軟體檢查失敗，列舉仍會執行（TestRunCheckJLinkSoftwareMissing）。工站是否允許檢查時碰 probe 仍待確認。
+
+待實機確認：
+- 在 Windows 實際執行 -check 時，不開啟服務與瀏覽器，主控台看得到逐行結果。
+- 有缺失時程序的結束碼為 1，全部通過時為 0。
+- 接上一個 J-Link 時 `J-Link` 一項為 `[PASS]` 並印出序號；沒接、接兩個、probe 被其他程式占用時的輸出。
+- 列舉 probe 是否影響正在使用同一個 probe 的其他程式（與上面的決策有關）。
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go, docs/INSTALL-AND-RUN.md

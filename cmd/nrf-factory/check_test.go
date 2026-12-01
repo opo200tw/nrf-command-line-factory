@@ -1,0 +1,265 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+var readyStatus = toolStatus{
+	ready:         true,
+	deviceReady:   true,
+	message:       "nrfutil 8.0.0 · nrfutil-device 2.8.0 · SEGGER J-Link V9.24a OK",
+	path:          "/opt/nrfutil",
+	coreVersion:   "nrfutil 8.0.0",
+	deviceVersion: "nrfutil-device 2.8.0",
+	jLinkReady:    true,
+	jLinkDetail:   "V9.24a",
+}
+
+type fakeList struct {
+	calls  int
+	output string
+	err    error
+	t      *testing.T
+}
+
+func (f *fakeList) run(ctx context.Context, _ string, args []string, output io.Writer) error {
+	f.calls++
+	want := []string{"device", "list", "--traits", "jlink", "--json"}
+	if !reflect.DeepEqual(args, want) {
+		f.t.Errorf("args = %v, want %v", args, want)
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		f.t.Error("list ran without a deadline")
+	}
+	_, _ = io.WriteString(output, f.output)
+	return f.err
+}
+
+func runCheckWith(t *testing.T, status toolStatus, tested string, list *fakeList) (bool, []string) {
+	t.Helper()
+	list.t = t
+	var out bytes.Buffer
+	ok := runCheck("nrfutil",
+		func(string) toolStatus { return status },
+		func(string) string { return tested },
+		list.run, &out)
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+	return ok, lines
+}
+
+func assertCheckLines(t *testing.T, lines []string, want []string) {
+	t.Helper()
+	if !reflect.DeepEqual(lines, want) {
+		t.Fatalf("output:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+	for _, line := range lines[:len(lines)-1] {
+		if !strings.HasPrefix(line, "[PASS] ") && !strings.HasPrefix(line, "[FAIL] ") && !strings.HasPrefix(line, "[INFO] ") {
+			t.Errorf("line without a level prefix: %q", line)
+		}
+	}
+}
+
+func TestRunCheckAllPass(t *testing.T) {
+	list := &fakeList{output: oneJLink}
+	ok, lines := runCheckWith(t, readyStatus, "V9.24a", list)
+	if !ok {
+		t.Fatal("runCheck = false, want true")
+	}
+	assertCheckLines(t, lines, []string{
+		"[PASS] nrfutil：/opt/nrfutil · nrfutil 8.0.0",
+		"[PASS] nrfutil device：nrfutil-device 2.8.0",
+		"[PASS] J-Link 軟體：V9.24a",
+		"[INFO] J-Link 建議版本：V9.24a",
+		"[PASS] J-Link：000000000123",
+		"檢查通過",
+	})
+	if list.calls != 1 {
+		t.Fatalf("list calls = %d, want 1", list.calls)
+	}
+}
+
+func TestRunCheckOmitsUnknownTestedVersion(t *testing.T) {
+	ok, lines := runCheckWith(t, readyStatus, "", &fakeList{output: oneJLink})
+	if !ok {
+		t.Fatal("runCheck = false, want true")
+	}
+	for _, line := range lines {
+		if strings.Contains(line, "建議版本") {
+			t.Fatalf("unexpected tested-version line %q", line)
+		}
+	}
+}
+
+func TestRunCheckNRFUtilMissing(t *testing.T) {
+	list := &fakeList{output: oneJLink}
+	ok, lines := runCheckWith(t, toolStatus{message: "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command"}, "V9.24a", list)
+	if ok {
+		t.Fatal("runCheck = true, want false")
+	}
+	assertCheckLines(t, lines, []string{
+		"[FAIL] nrfutil：找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command",
+		"[FAIL] nrfutil device：無法檢查（nrfutil 未就緒）",
+		"[FAIL] J-Link 軟體：無法檢查（nrfutil 未就緒）",
+		"[FAIL] J-Link：無法檢查（nrfutil 未就緒）",
+		"檢查未通過",
+	})
+	if list.calls != 0 {
+		t.Fatalf("list ran %d time(s) although nrfutil is not ready", list.calls)
+	}
+}
+
+func TestRunCheckDeviceMissing(t *testing.T) {
+	status := toolStatus{
+		message:     "缺少 nrfutil device command；請執行 nrfutil install device",
+		path:        "/opt/nrfutil",
+		coreVersion: "nrfutil 8.0.0",
+	}
+	list := &fakeList{output: oneJLink}
+	ok, lines := runCheckWith(t, status, "V9.24a", list)
+	if ok {
+		t.Fatal("runCheck = true, want false")
+	}
+	assertCheckLines(t, lines, []string{
+		"[PASS] nrfutil：/opt/nrfutil · nrfutil 8.0.0",
+		"[FAIL] nrfutil device：缺少 nrfutil device command；請執行 nrfutil install device",
+		"[FAIL] J-Link 軟體：無法檢查（nrfutil 未就緒）",
+		"[FAIL] J-Link：無法檢查（nrfutil 未就緒）",
+		"檢查未通過",
+	})
+	if list.calls != 0 {
+		t.Fatalf("list ran %d time(s) although the device command is missing", list.calls)
+	}
+}
+
+func TestRunCheckJLinkSoftwareMissing(t *testing.T) {
+	status := readyStatus
+	status.ready = false
+	status.jLinkReady = false
+	status.jLinkDetail = "找不到 SEGGER J-Link"
+	status.message = status.jLinkDetail
+	list := &fakeList{output: oneJLink}
+	ok, lines := runCheckWith(t, status, "V9.24a", list)
+	if ok {
+		t.Fatal("runCheck = true, want false")
+	}
+	assertCheckLines(t, lines, []string{
+		"[PASS] nrfutil：/opt/nrfutil · nrfutil 8.0.0",
+		"[PASS] nrfutil device：nrfutil-device 2.8.0",
+		"[FAIL] J-Link 軟體：找不到 SEGGER J-Link",
+		"[INFO] J-Link 建議版本：V9.24a",
+		"[PASS] J-Link：000000000123",
+		"檢查未通過",
+	})
+}
+
+func TestRunCheckJLinkEnumeration(t *testing.T) {
+	cases := []struct {
+		name string
+		list fakeList
+		want string
+	}{
+		{"none", fakeList{output: zeroDevices}, "[FAIL] J-Link：找不到 J-Link"},
+		{"several", fakeList{output: twoJLinks}, "[FAIL] J-Link：找到多個 J-Link，請只保留一個：AAA, BBB"},
+		{"list fails with output", fakeList{output: "Error: probe busy\n  caused by: USB\n", err: errors.New("exit status 1")}, "[FAIL] J-Link：無法列舉 J-Link: Error: probe busy caused by: USB"},
+		{"list fails silently", fakeList{err: errors.New("exit status 1")}, "[FAIL] J-Link：無法列舉 J-Link: exit status 1"},
+		{"unparsable output", fakeList{output: "not json\n"}, "[FAIL] J-Link：無法列舉 J-Link: nrfutil 未回傳可解析的 JSON Lines"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			list := tc.list
+			ok, lines := runCheckWith(t, readyStatus, "", &list)
+			if ok {
+				t.Fatal("runCheck = true, want false")
+			}
+			assertCheckLines(t, lines, []string{
+				"[PASS] nrfutil：/opt/nrfutil · nrfutil 8.0.0",
+				"[PASS] nrfutil device：nrfutil-device 2.8.0",
+				"[PASS] J-Link 軟體：V9.24a",
+				tc.want,
+				"檢查未通過",
+			})
+			if list.calls != 1 {
+				t.Fatalf("list calls = %d, want 1", list.calls)
+			}
+		})
+	}
+}
+
+func TestPreflightFillsCheckFields(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake nrfutil is a /bin/sh script, which Windows cannot execute")
+	}
+	pathDir := t.TempDir()
+	installRoot := t.TempDir()
+	t.Setenv("PATH", pathDir)
+	prev := jLinkSearchGlobs
+	jLinkSearchGlobs = []string{filepath.Join(installRoot, "JLink*", "JLinkExe")}
+	t.Cleanup(func() { jLinkSearchGlobs = prev })
+
+	nrfutil := filepath.Join(pathDir, "nrfutil")
+	body := `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "nrfutil 8.0.0"; exit 0; fi
+if [ "$1" = "device" ] && [ "$2" = "--version" ] && [ -z "$3" ]; then echo "nrfutil-device 2.8.0"; exit 0; fi
+exit 1
+`
+	if err := os.WriteFile(nrfutil, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	status := preflight("nrfutil")
+	if status.ready || !status.deviceReady || status.jLinkReady {
+		t.Fatalf("without J-Link: %+v", status)
+	}
+	if status.path != nrfutil || status.coreVersion != "nrfutil 8.0.0" || status.deviceVersion != "nrfutil-device 2.8.0" {
+		t.Fatalf("nrfutil fields: %+v", status)
+	}
+	if status.message != status.jLinkDetail || !strings.Contains(status.message, "找不到") {
+		t.Fatalf("J-Link missing message = %q, detail = %q", status.message, status.jLinkDetail)
+	}
+
+	instDir := filepath.Join(installRoot, "JLink_V794")
+	if err := os.MkdirAll(instDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instDir, "JLinkExe"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	status = preflight("nrfutil")
+	if !status.ready || !status.deviceReady || !status.jLinkReady || status.jLinkDetail != "V7.94" {
+		t.Fatalf("with J-Link: %+v", status)
+	}
+	if want := "nrfutil 8.0.0 · nrfutil-device 2.8.0 · SEGGER J-Link V7.94 OK"; status.message != want {
+		t.Fatalf("message = %q, want %q", status.message, want)
+	}
+
+	var out bytes.Buffer
+	list := &fakeList{output: oneJLink, t: t}
+	if !runCheck("nrfutil", preflight, suggestedJLinkVersion, list.run, &out) {
+		t.Fatalf("runCheck with real preflight failed:\n%s", out.String())
+	}
+	want := "[PASS] nrfutil：" + nrfutil + " · nrfutil 8.0.0\n" +
+		"[PASS] nrfutil device：nrfutil-device 2.8.0\n" +
+		"[PASS] J-Link 軟體：V7.94\n" +
+		"[PASS] J-Link：000000000123\n" +
+		"檢查通過\n"
+	if out.String() != want {
+		t.Fatalf("output:\n%s\nwant:\n%s", out.String(), want)
+	}
+
+	if err := os.Remove(nrfutil); err != nil {
+		t.Fatal(err)
+	}
+	status = preflight("nrfutil")
+	if status.path != "" || status.coreVersion != "" || status.ready || status.deviceReady {
+		t.Fatalf("missing nrfutil: %+v", status)
+	}
+}

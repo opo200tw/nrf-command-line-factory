@@ -110,9 +110,14 @@ type app struct {
 // device command specifically (independent of the J-Link check), so the UI can
 // grey out "安裝 device 命令" once it is already installed.
 type toolStatus struct {
-	ready       bool
-	deviceReady bool
-	message     string
+	ready         bool
+	deviceReady   bool
+	message       string
+	path          string
+	coreVersion   string
+	deviceVersion string
+	jLinkReady    bool
+	jLinkDetail   string
 }
 
 // projectCounts is one project with its own L / R success counters.
@@ -1266,13 +1271,13 @@ func probeNRFUtil(command string) toolStatus {
 	defer cancel()
 	coreVersion, err := firstOutputLine(ctx, path, "--version")
 	if err != nil {
-		return toolStatus{message: "nrfutil 無法執行"}
+		return toolStatus{message: "nrfutil 無法執行", path: path}
 	}
 	deviceVersion, err := firstOutputLine(ctx, path, "device", "--version")
 	if err != nil {
-		return toolStatus{message: "缺少 nrfutil device command；請執行 nrfutil install device"}
+		return toolStatus{message: "缺少 nrfutil device command；請執行 nrfutil install device", path: path, coreVersion: coreVersion}
 	}
-	return toolStatus{ready: true, deviceReady: true, message: coreVersion + " · " + deviceVersion}
+	return toolStatus{ready: true, deviceReady: true, message: coreVersion + " · " + deviceVersion, path: path, coreVersion: coreVersion, deviceVersion: deviceVersion}
 }
 
 // jLinkSearchGlobs lists glob patterns for the SEGGER J-Link executable in its
@@ -1570,10 +1575,15 @@ func preflight(command string) toolStatus {
 		return status
 	}
 	ok, jmsg := probeJLink(command)
+	status.jLinkReady = ok
+	status.jLinkDetail = jmsg
 	if !ok {
-		return toolStatus{ready: false, deviceReady: status.deviceReady, message: jmsg}
+		status.ready = false
+		status.message = jmsg
+		return status
 	}
-	return toolStatus{ready: true, deviceReady: true, message: status.message + " · " + jLinkStatusLabel(jmsg)}
+	status.message += " · " + jLinkStatusLabel(jmsg)
+	return status
 }
 
 func firstOutputLine(ctx context.Context, name string, args ...string) (string, error) {
@@ -1684,11 +1694,19 @@ func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
 	// :0 = OS picks a free port. Set e.g. 127.0.0.1:17832 for a fixed factory port.
 	addr := flag.String("addr", "127.0.0.1:0", "loopback listen address (host:port)")
+	check := flag.Bool("check", false, "check the tool environment and the J-Link, print the result, and exit")
 	projectsFlag := flag.String("projects", "", "directory holding one folder per project, each with a project.json")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("nRF Factory %s (%s, built %s)\n", version, commit, date)
+		return
+	}
+
+	if *check {
+		if !runCheck(resolveNRFUtil(), preflight, suggestedJLinkVersion, execCommand, os.Stdout) {
+			os.Exit(1)
+		}
 		return
 	}
 
