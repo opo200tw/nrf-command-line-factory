@@ -27,12 +27,11 @@ const (
 	// projectSchema is the only project profile schema this build understands.
 	projectSchema = 1
 	// projectNameMaxRunes bounds the display name, counted in runes.
-	projectNameMaxRunes     = 40
-	sideRulesMax            = 8
-	sidePatternMaxBytes     = 64
-	versionPatternsMax      = 4
-	versionPatternMaxBytes  = 200
-	versionPatternMaxRepeat = 32
+	projectNameMaxRunes    = 40
+	sideRulesMax           = 8
+	sidePatternMaxBytes    = 64
+	versionPatternsMax     = 4
+	versionPatternMaxBytes = 200
 	// Go 1.27.1 on an Apple M3 Max, one FindSubmatchIndex over 16 MiB of 0x00 or
 	// 'a': 229 instructions ((?s) chain of .{32}) took 19.6 s, 69 took 5.9 s, and
 	// even 6 took 0.43 s. No cap that still admits a 200-byte literal pattern keeps
@@ -165,6 +164,9 @@ func loadProject(dir, id string) (project, string, bool) {
 		}
 		return project{}, projectWarning(id, "含有未知的欄位"), false
 	}
+	if nestedDuplicateKey(data) {
+		return project{}, projectWarning(id, "含有重複的欄位"), false
+	}
 	name := strings.TrimSpace(profile.Name)
 	if n := utf8.RuneCountInString(name); n < 1 || n > projectNameMaxRunes {
 		return project{}, projectWarning(id, "name 必須是 1 到 40 個字元"), false
@@ -172,9 +174,9 @@ func loadProject(dir, id string) (project, string, bool) {
 	if strings.IndexFunc(name, isHiddenNameRune) >= 0 {
 		return project{}, projectWarning(id, "name 不可包含控制字元或不可見的格式字元"), false
 	}
-	rules, ok := parseSideRules(profile.Side)
-	if !ok {
-		return project{}, projectWarning(id, "side 規則不合規定"), false
+	rules, reason := parseSideRules(profile.Side)
+	if reason != "" {
+		return project{}, projectWarning(id, reason), false
 	}
 	patterns, ok := parseVersionPatterns(profile.Version)
 	if !ok {
@@ -234,27 +236,56 @@ func parseVersionPatterns(raw json.RawMessage) ([]*regexp.Regexp, bool) {
 	return patterns, true
 }
 
-// versionPatternBounded checks the parsed tree because Simplify expands counted
-// repeats away; the instruction count uses the same pipeline as regexp.Compile.
+// versionPatternBounded counts instructions with the same pipeline as
+// regexp.Compile, which does not expose its program.
 func versionPatternBounded(source string) bool {
 	re, err := syntax.Parse(source, syntax.Perl)
-	if err != nil || !repeatsBounded(re) {
+	if err != nil {
 		return false
 	}
 	prog, err := syntax.Compile(re.Simplify())
 	return err == nil && len(prog.Inst) <= versionPatternMaxInsts
 }
 
-func repeatsBounded(re *syntax.Regexp) bool {
-	if re.Op == syntax.OpRepeat && (re.Max > versionPatternMaxRepeat || re.Max == -1 && re.Min > versionPatternMaxRepeat) {
-		return false
+// nestedDuplicateKey reports a key repeated inside any object of data.
+// encoding/json keeps the last of two keys that differ only in case, which
+// would let a second "Rules" silently replace the side rules.
+func nestedDuplicateKey(data []byte) bool {
+	type frame struct {
+		keys    map[string]bool
+		wantKey bool
 	}
-	for _, sub := range re.Sub {
-		if !repeatsBounded(sub) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var stack []frame
+	for {
+		tok, err := dec.Token()
+		if err != nil {
 			return false
 		}
+		if delim, ok := tok.(json.Delim); ok {
+			switch delim {
+			case '{':
+				stack = append(stack, frame{keys: make(map[string]bool), wantKey: true})
+				continue
+			case '[':
+				stack = append(stack, frame{})
+				continue
+			}
+			stack = stack[:len(stack)-1]
+		} else if key, ok := tok.(string); ok && len(stack) > 0 && stack[len(stack)-1].wantKey {
+			top := &stack[len(stack)-1]
+			key = strings.ToLower(key)
+			if top.keys[key] {
+				return true
+			}
+			top.keys[key] = true
+			top.wantKey = false
+			continue
+		}
+		if len(stack) > 0 && stack[len(stack)-1].keys != nil {
+			stack[len(stack)-1].wantKey = true
+		}
 	}
-	return true
 }
 
 // onlyKnownProjectKeys compares keys exactly; encoding/json matches field names
@@ -296,18 +327,23 @@ func onlyKnownProjectKeys(data []byte) (ok, duplicate bool) {
 	return true, false
 }
 
-// ok is false when side is present but invalid, so the project must not load
-// at all.
-func parseSideRules(raw json.RawMessage) ([]sideRule, bool) {
+const (
+	sideRulesInvalid = "side 規則不合規定"
+	sideAddressBad   = "side 規則的 address 必須是 0x 開頭、32 位元以內的十六進位"
+)
+
+// reason is non-empty when side is present but invalid, so the project must
+// not load at all.
+func parseSideRules(raw json.RawMessage) ([]sideRule, string) {
 	if len(raw) == 0 || string(raw) == "null" {
-		return nil, true
+		return nil, ""
 	}
 	var side sideFile
 	if err := json.Unmarshal(raw, &side); err != nil {
-		return nil, false
+		return nil, sideRulesInvalid
 	}
 	if len(side.Rules) < 1 || len(side.Rules) > sideRulesMax {
-		return nil, false
+		return nil, sideRulesInvalid
 	}
 	rules := make([]sideRule, 0, len(side.Rules))
 	for _, file := range side.Rules {
@@ -317,7 +353,7 @@ func parseSideRules(raw json.RawMessage) ([]sideRule, bool) {
 		case sideRuleBytes:
 			address, ok := parseSideAddress(file.Address)
 			if !ok {
-				return nil, false
+				return nil, sideAddressBad
 			}
 			rule.address = address
 			rule.left, leftOK = decodeSideHex(file.Left)
@@ -326,20 +362,20 @@ func parseSideRules(raw json.RawMessage) ([]sideRule, bool) {
 			rule.left, leftOK = decodeSideText(file.Left)
 			rule.right, rightOK = decodeSideText(file.Right)
 		default:
-			return nil, false
+			return nil, sideRulesInvalid
 		}
 		if !leftOK || !rightOK {
-			return nil, false
+			return nil, sideRulesInvalid
 		}
 		if rule.kind == sideRuleBytes && (bytes.HasPrefix(rule.left, rule.right) || bytes.HasPrefix(rule.right, rule.left)) {
-			return nil, false
+			return nil, sideRulesInvalid
 		}
 		if rule.kind == sideRuleText && (bytes.Contains(rule.left, rule.right) || bytes.Contains(rule.right, rule.left)) {
-			return nil, false
+			return nil, sideRulesInvalid
 		}
 		rules = append(rules, rule)
 	}
-	return rules, true
+	return rules, ""
 }
 
 // Base 0 would read a zero-padded address as octal and accept underscores, so

@@ -794,6 +794,11 @@
       } else if (versionStatus === "unknown" || versionStatus === "conflict") {
         fileHint.textContent += " · 讀不到版本";
         appendLog(`${file.name}：讀不到韌體版本`);
+      } else if (versionStatus === "timeout") {
+        fileHint.textContent += " · 版本判定逾時";
+        appendLog(`${file.name}：韌體版本判定逾時（樣式過慢），不影響燒錄`);
+      } else if (failed && !sideDetection) {
+        fileHint.textContent += " · 讀不到版本";
       }
       refreshFlashButton();
     }

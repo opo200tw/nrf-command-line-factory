@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -119,6 +120,9 @@ type projectCounts struct {
 	project
 	leftCount  int
 	rightCount int
+	// versionStalled is shared by every copy so a timeout seen by one request
+	// stops version matching for the project until the program restarts.
+	versionStalled *atomic.Bool
 }
 
 type projectState struct {
@@ -156,7 +160,7 @@ type apiEvent struct {
 func newApp(command string, run commandRunner, ready bool, message string) *app {
 	opCtx, abortOps := context.WithCancel(context.Background())
 	return &app{
-		projects:    []projectCounts{{}},
+		projects:    []projectCounts{{versionStalled: new(atomic.Bool)}},
 		command:     command,
 		run:         run,
 		probe:       preflight,
@@ -178,7 +182,7 @@ func (a *app) setProjects(projects []project, warnings []string) {
 	}
 	a.projects = make([]projectCounts, len(projects))
 	for i, p := range projects {
-		a.projects[i] = projectCounts{project: p}
+		a.projects[i] = projectCounts{project: p, versionStalled: new(atomic.Bool)}
 	}
 }
 
@@ -193,20 +197,20 @@ func (a *app) findProjectLocked(id string) (int, bool) {
 
 // The id may be omitted only while there is a single project; otherwise the
 // request could land on the wrong project's side rules.
-func (a *app) lookupProject(id string) (project, string) {
+func (a *app) lookupProject(id string) (projectCounts, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if id == "" {
 		if len(a.projects) != 1 {
-			return project{}, "請指定專案"
+			return projectCounts{}, "請指定專案"
 		}
-		return a.projects[0].project, ""
+		return a.projects[0], ""
 	}
 	i, ok := a.findProjectLocked(id)
 	if !ok {
-		return project{}, "未知的專案"
+		return projectCounts{}, "未知的專案"
 	}
-	return a.projects[i].project, ""
+	return a.projects[i], ""
 }
 
 // opContext bounds one nrfutil operation. It is detached from the HTTP request
@@ -372,7 +376,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 
 	versionMessage := ""
 	if len(target.side) > 0 || len(target.version) > 0 {
-		result := inspectFirmware(firmware, target)
+		result := inspectFirmware(firmware, target.project, target.versionStalled)
 		if len(target.side) > 0 {
 			if result.Status != sideStatusDetected {
 				writeError(w, http.StatusBadRequest, result.Message)
@@ -386,8 +390,10 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		switch result.VersionStatus {
 		case versionStatusDetected:
 			versionMessage = "韌體版本 " + result.Version
-		case versionStatusUnknown, versionStatusConflict:
+		case versionStatusUnknown, versionStatusConflict, versionStatusInvalid:
 			versionMessage = "讀不到韌體版本"
+		case versionStatusTimeout:
+			versionMessage = "韌體版本判定逾時（樣式過慢），不影響燒錄"
 		}
 		if _, err := firmware.Seek(0, io.SeekStart); err != nil {
 			writeError(w, http.StatusInternalServerError, "無法讀取韌體檔案")
@@ -501,7 +507,7 @@ func (a *app) handleInspect(w http.ResponseWriter, r *http.Request) {
 	}
 	defer firmware.Close()
 
-	writeJSON(w, http.StatusOK, inspectFirmware(firmware, target))
+	writeJSON(w, http.StatusOK, inspectFirmware(firmware, target.project, target.versionStalled))
 }
 
 // handleTool accepts an uploaded nrfutil executable, stores it, points the app
@@ -805,12 +811,12 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 	}
 
 	// The erase runs once and the program step follows on the same probe. Once
-	// an erase attempt got past opening the probe, every failure is reported as
-	// erasedError so the operator is told the target no longer holds complete
-	// firmware.
+	// an erase attempt ends other than by failing to open the probe or being
+	// refused for readback protection, every failure is reported as erasedError
+	// so the operator is told the target no longer holds complete firmware.
 	var openFailedSince time.Time
 	var shownSerial, serial string
-	announced, touched, erased := false, false, false
+	touched, erased := false, false
 	fail := func(err error) error {
 		if touched {
 			return &erasedError{err: err}
@@ -821,7 +827,7 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		if !erased {
 			found, err := waitForOneJLink()
 			if err != nil {
-				return fail(err)
+				return err
 			}
 			serial = found
 		}
@@ -836,15 +842,14 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 			"--firmware", firmwarePath,
 			"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM",
 		}
+		retrying := !openFailedSince.IsZero()
 		if eraseAll && !erased {
 			step = "erase"
 			args = []string{"device", "erase", "--all", "--serial-number", serial}
-			if !announced {
+			if !retrying {
 				_, _ = io.WriteString(output, "整片抹除…\n")
 			}
-			announced = true
 		}
-		retrying := !openFailedSince.IsZero()
 		var tail tailBuffer
 		stepOutput := io.MultiWriter(&tail, output)
 		if retrying {
@@ -856,7 +861,7 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 				_, _ = output.Write(tail.buf)
 			}
 		}
-		if step == "erase" && (err == nil || ctx.Err() != nil || !probeOpenFailed(tail.buf)) {
+		if step == "erase" && (err == nil || ctx.Err() != nil || !probeOpenFailed(tail.buf) && !readbackProtected(tail.buf)) {
 			touched = true
 		}
 		if err == nil {
@@ -871,6 +876,9 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		if ctx.Err() != nil || !probeOpenFailed(tail.buf) {
 			showHeld()
 			err = fmt.Errorf("nrfutil %s: %w", step, err)
+			if ctx.Err() == nil && readbackProtected(tail.buf) {
+				return fail(&readbackProtectedError{err: err})
+			}
 			if !eraseAll && ctx.Err() == nil && strings.Contains(strings.ToLower(string(tail.buf)), "is in a protected") {
 				return &protectedRegionError{err: err}
 			}
@@ -901,6 +909,14 @@ func (e *protectedRegionError) Error() string {
 
 func (e *protectedRegionError) Unwrap() error { return e.err }
 
+type readbackProtectedError struct{ err error }
+
+func (e *readbackProtectedError) Error() string {
+	return "目標已啟用讀取保護，無法抹除或燒錄：請由工程人員執行 nrfutil device recover 解除後再燒錄（recover 會清除晶片上所有內容）"
+}
+
+func (e *readbackProtectedError) Unwrap() error { return e.err }
+
 const protectedNoProfileMessage = "目標的開機區受保護，需要整片抹除：請建立專案設定檔並把 erase 設為 all 後重新燒錄"
 
 const erasedNotice = "；目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄"
@@ -913,9 +929,23 @@ func (e *erasedError) Unwrap() error { return e.err }
 
 // A retry runs the same program step an operator would rerun by hand, so it
 // stays safe even if nrfutil prints one of these after a write has started.
+// This also decides that an erase ending with these phrases never touched the
+// target: on hardware (2026-12-01) a probe lost mid-write made nrfutil report a
+// DebugPort register write failure and a J-Link DLL error, not these phrases.
 func probeOpenFailed(output []byte) bool {
 	text := strings.ToLower(string(output))
 	for _, phrase := range probeOpenFailures {
+		if strings.Contains(text, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// Phrases from nrfutil device output (version per README), measured 2026-12-01.
+func readbackProtected(output []byte) bool {
+	text := strings.ToLower(string(output))
+	for _, phrase := range []string{"notavailablebecauseprotection", "ap-protect might be enabled", "readback protection enabled"} {
 		if strings.Contains(text, phrase) {
 			return true
 		}

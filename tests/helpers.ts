@@ -66,7 +66,7 @@ export type InspectResult = {
   status: "disabled" | "detected" | "unknown" | "conflict" | "invalid";
   side: "" | "L" | "R";
   message: string;
-  versionStatus?: "disabled" | "detected" | "unknown" | "conflict" | "invalid";
+  versionStatus?: "disabled" | "detected" | "unknown" | "conflict" | "invalid" | "timeout";
   version?: string;
 };
 
