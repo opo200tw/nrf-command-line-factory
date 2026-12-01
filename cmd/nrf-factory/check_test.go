@@ -64,12 +64,17 @@ func (f *fakeList) run(ctx context.Context, _ string, args []string, output io.W
 
 func runCheckWith(t *testing.T, status toolStatus, tested string, list *fakeList) (bool, []string) {
 	t.Helper()
+	return runCheckIn(t, status, tested, list, "")
+}
+
+func runCheckIn(t *testing.T, status toolStatus, tested string, list *fakeList, inflightDir string) (bool, []string) {
+	t.Helper()
 	list.t = t
 	var out bytes.Buffer
 	ok := runCheck("nrfutil",
 		func(string) toolStatus { return status },
 		func(string) string { return tested },
-		list.run, &out)
+		list.run, inflightDir, &out)
 	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
 	return ok, lines
 }
@@ -299,6 +304,125 @@ func TestRunCheckJLinkEnumeration(t *testing.T) {
 	}
 }
 
+func readInflightDir(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	for _, name := range inflightFiles(t, dir) {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = string(data)
+	}
+	return files
+}
+
+func TestRunCheckSkipsConnectWhileFlashMayBeRunning(t *testing.T) {
+	now := time.Now()
+	record := func(started time.Time) inflightRecord {
+		r := testInflightRecord()
+		r.Started = started
+		return r
+	}
+	abandoned := func(started time.Time) func(t *testing.T, dir string) *inflightMarker {
+		return func(t *testing.T, dir string) *inflightMarker {
+			marker, err := writeInflightMarker(dir, record(started), 4321)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Closing without removing is what a hard-stopped holder leaves behind.
+			if err := marker.file.Close(); err != nil {
+				t.Fatal(err)
+			}
+			return nil
+		}
+	}
+	cases := []struct {
+		name       string
+		setup      func(t *testing.T, dir string) *inflightMarker
+		wantSkip   bool
+		wantNotice bool
+	}{
+		{"held marker", func(t *testing.T, dir string) *inflightMarker {
+			marker, err := writeInflightMarker(dir, record(now), 4321)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return marker
+		}, true, false},
+		{"young marker without a holder", abandoned(now.Add(-time.Minute)), true, true},
+		{"old marker without a holder", abandoned(now.Add(-inflightActiveAge - time.Minute)), false, true},
+		{"done marker", func(t *testing.T, dir string) *inflightMarker {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, inflightName(4321, now)), inflightDoneContent, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return nil
+		}, false, false},
+		{"no inflight dir", func(*testing.T, string) *inflightMarker { return nil }, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), inflightDirName)
+			marker := tc.setup(t, dir)
+			defer marker.release()
+			var before map[string]string
+			if _, err := os.Stat(dir); err == nil {
+				before = readInflightDir(t, dir)
+			}
+
+			list := &fakeList{output: oneJLink, infoOutput: "{}\n"}
+			ok, lines := runCheckIn(t, readyStatus, "", list, dir)
+			if !ok {
+				t.Fatalf("runCheck = false, want true; output:\n%s", strings.Join(lines, "\n"))
+			}
+			connectLine, wantInfo := checkConnectOK, 1
+			if tc.wantSkip {
+				connectLine, wantInfo = checkConnectSkipped, 0
+			}
+			assertCheckLines(t, lines, []string{
+				"[PASS] nrfutil：/opt/nrfutil · nrfutil 8.0.0",
+				"[PASS] nrfutil device：nrfutil-device 2.8.0",
+				"[PASS] J-Link 軟體：V9.24a",
+				"[PASS] J-Link：000000000123",
+				connectLine,
+				"檢查通過",
+			})
+			if len(list.infoCalls) != wantInfo {
+				t.Fatalf("device-info calls = %d, want %d", len(list.infoCalls), wantInfo)
+			}
+
+			if before == nil {
+				if _, err := os.Stat(dir); !os.IsNotExist(err) {
+					t.Fatalf("check created the inflight dir: %v", err)
+				}
+				return
+			}
+			if after := readInflightDir(t, dir); !reflect.DeepEqual(after, before) {
+				t.Fatalf("check changed the inflight dir:\nbefore %q\nafter  %q", before, after)
+			}
+			if marker != nil {
+				marker.release()
+				if names := inflightFiles(t, dir); len(names) != 0 {
+					t.Fatalf("holder could not remove its marker after the check: %v", names)
+				}
+				return
+			}
+			var want []string
+			if tc.wantNotice {
+				for _, data := range before {
+					want = append(want, inflightNotice([]byte(data)))
+				}
+			}
+			if notices := scanUntilEmpty(t, dir); !reflect.DeepEqual(notices, want) {
+				t.Fatalf("scan after the check = %q, want %q", notices, want)
+			}
+		})
+	}
+}
+
 func TestPreflightFillsCheckFields(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake nrfutil is a /bin/sh script, which Windows cannot execute")
@@ -348,7 +472,7 @@ exit 1
 
 	var out bytes.Buffer
 	list := &fakeList{output: oneJLink, t: t}
-	if !runCheck("nrfutil", preflight, suggestedJLinkVersion, list.run, &out) {
+	if !runCheck("nrfutil", preflight, suggestedJLinkVersion, list.run, "", &out) {
 		t.Fatalf("runCheck with real preflight failed:\n%s", out.String())
 	}
 	want := "[PASS] nrfutil：" + nrfutil + " · nrfutil 8.0.0\n" +

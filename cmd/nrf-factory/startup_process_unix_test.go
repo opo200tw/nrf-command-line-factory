@@ -392,7 +392,7 @@ func TestCheckModeIgnoresNRFUtilPathWithoutDev(t *testing.T) {
 		"[PASS] J-Link 軟體：V9.24a",
 		"[INFO] J-Link 建議版本：V9.24a",
 		"[PASS] J-Link：FAKE0001",
-		"[INFO] J-Link 可連線，但目標沒有回應（沒接板子或板子沒上電時屬正常）",
+		"[INFO] J-Link 可連線，但目標沒有回應（沒接板子、板子沒上電，或 J-Link 正被其他程式使用時會這樣）",
 		"檢查通過",
 	}, "\n") + "\n"
 	if got.stdout != want {
