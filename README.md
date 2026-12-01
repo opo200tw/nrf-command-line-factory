@@ -10,9 +10,6 @@
 
 原始需求（PC Win 10/11 工廠燒錄）：
 
-Vensan Lin · topteam technology taiwan co., ltd  
-tel. 886-4-22312859 · fax. 886-4-22362118
-
 1. 燒錄檔案不嵌入程式，執行時由操作者選取。
 2. 系統：Windows 10、Windows 11。
 3. 佈局：
