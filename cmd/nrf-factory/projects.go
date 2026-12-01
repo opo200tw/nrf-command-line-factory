@@ -247,12 +247,13 @@ func versionPatternBounded(source string) bool {
 	return err == nil && len(prog.Inst) <= versionPatternMaxInsts
 }
 
-// nestedDuplicateKey reports a key repeated inside any object of data.
-// encoding/json keeps the last of two keys that differ only in case, which
-// would let a second "Rules" silently replace the side rules.
+// encoding/json matches field names by Unicode case folding and keeps the last
+// match, which would let a second "Rules" silently replace the side rules, so
+// keys are compared the same way.
 func nestedDuplicateKey(data []byte) bool {
 	type frame struct {
-		keys    map[string]bool
+		object  bool
+		keys    []string
 		wantKey bool
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -265,7 +266,7 @@ func nestedDuplicateKey(data []byte) bool {
 		if delim, ok := tok.(json.Delim); ok {
 			switch delim {
 			case '{':
-				stack = append(stack, frame{keys: make(map[string]bool), wantKey: true})
+				stack = append(stack, frame{object: true, wantKey: true})
 				continue
 			case '[':
 				stack = append(stack, frame{})
@@ -274,15 +275,16 @@ func nestedDuplicateKey(data []byte) bool {
 			stack = stack[:len(stack)-1]
 		} else if key, ok := tok.(string); ok && len(stack) > 0 && stack[len(stack)-1].wantKey {
 			top := &stack[len(stack)-1]
-			key = strings.ToLower(key)
-			if top.keys[key] {
-				return true
+			for _, seen := range top.keys {
+				if strings.EqualFold(seen, key) {
+					return true
+				}
 			}
-			top.keys[key] = true
+			top.keys = append(top.keys, key)
 			top.wantKey = false
 			continue
 		}
-		if len(stack) > 0 && stack[len(stack)-1].keys != nil {
+		if len(stack) > 0 && stack[len(stack)-1].object {
 			stack[len(stack)-1].wantKey = true
 		}
 	}
