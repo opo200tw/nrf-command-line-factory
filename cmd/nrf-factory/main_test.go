@@ -765,8 +765,13 @@ func TestRunningFlashRejectsEveryOtherRequest(t *testing.T) {
 	if command := application.currentCommand(); command != "nrfutil" {
 		t.Errorf("command changed to %q while a flash was in progress", command)
 	}
-	if _, err := os.Stat(filepath.Join(tempDir, "nrf-factory-nrfutil")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("rejected tool upload was still written to disk (stat err = %v)", err)
+	// saveToolBinary appends ".exe" on Windows, so match any saved tool copy.
+	saved, err := filepath.Glob(filepath.Join(tempDir, "nrf-factory-nrfutil*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 0 {
+		t.Errorf("rejected tool upload was still written to disk: %v", saved)
 	}
 
 	stateRecorder := httptest.NewRecorder()
