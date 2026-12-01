@@ -821,7 +821,8 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 	// 2026-12-01 on macOS with an nRF54L target).
 	var openFailedSince time.Time
 	var shownSerial, serial string
-	reset, touched, erased := false, false, false
+	var resetSerial string
+	touched, erased := false, false
 	fail := func(err error) error {
 		if touched {
 			return &erasedError{err: err}
@@ -849,7 +850,7 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		}
 		retrying := !openFailedSince.IsZero()
 		if eraseAll && !erased {
-			if !reset {
+			if resetSerial != serial {
 				step = "reset"
 				args = []string{"device", "reset", "--serial-number", serial}
 			} else {
@@ -868,7 +869,7 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		}
 		err := a.run(ctx, command, args, stepOutput)
 		if step == "reset" && err == nil {
-			reset = true
+			resetSerial = serial
 			openFailedSince = time.Time{}
 			continue
 		}
@@ -894,6 +895,9 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 			err = fmt.Errorf("nrfutil %s: %w", step, err)
 			if ctx.Err() == nil && readbackProtected(tail.buf) {
 				return fail(&readbackProtectedError{err: err})
+			}
+			if ctx.Err() == nil && step == "reset" {
+				return &resetFailedError{err: err}
 			}
 			if !eraseAll && ctx.Err() == nil && strings.Contains(strings.ToLower(string(tail.buf)), "is in a protected") {
 				return &protectedRegionError{err: err}
@@ -942,6 +946,14 @@ type erasedError struct{ err error }
 func (e *erasedError) Error() string { return e.err.Error() + erasedNotice }
 
 func (e *erasedError) Unwrap() error { return e.err }
+
+const resetFailedNotice = "；目標重置失敗，尚未抹除；接線與供電正常仍失敗時，可能需要由工程人員執行 nrfutil device recover"
+
+type resetFailedError struct{ err error }
+
+func (e *resetFailedError) Error() string { return e.err.Error() + resetFailedNotice }
+
+func (e *resetFailedError) Unwrap() error { return e.err }
 
 // A retry runs the same program step an operator would rerun by hand, so it
 // stays safe even if nrfutil prints one of these after a write has started.

@@ -26,6 +26,8 @@ var errFakeProgram = errors.New("fake program failure")
 type eraseRunner struct {
 	mu        sync.Mutex
 	calls     [][]string
+	lists     []string
+	listN     int
 	resets    []programStep
 	erases    []programStep
 	programs  []programStep
@@ -53,8 +55,13 @@ func (r *eraseRunner) run(ctx context.Context, _ string, args []string, output i
 	var step programStep
 	switch args[1] {
 	case "list":
+		listing := eraseTestJLink
+		if len(r.lists) > 0 {
+			listing = r.lists[min(r.listN, len(r.lists)-1)]
+		}
+		r.listN++
 		r.mu.Unlock()
-		_, _ = io.WriteString(output, eraseTestJLink)
+		_, _ = io.WriteString(output, listing)
 		return nil
 	case "reset":
 		step = nthStep(r.resets, r.resetN, programStep{output: fakeResetOutput + "\n"})
@@ -738,8 +745,11 @@ func TestProgramResetFailureStopsBeforeErase(t *testing.T) {
 	var output bytes.Buffer
 	err := eraseApp(t, runner).program(context.Background(), &output, "fw.hex", true)
 
-	if err == nil || !strings.HasPrefix(err.Error(), "nrfutil reset:") || !errors.Is(err, errFakeReset) {
-		t.Fatalf("err = %v, want the nrfutil reset failure", err)
+	if !errors.As(err, new(*resetFailedError)) || !errors.Is(err, errFakeReset) {
+		t.Fatalf("err = %v, want *resetFailedError wrapping the nrfutil reset failure", err)
+	}
+	if got, want := err.Error(), "nrfutil reset: fake reset failure"+resetFailedNotice; got != want {
+		t.Fatalf("err = %q, want %q", got, want)
 	}
 	if errors.As(err, new(*erasedError)) || strings.Contains(err.Error(), erasedNotice) {
 		t.Fatalf("err = %q, must not claim the erase began", err.Error())
@@ -752,9 +762,44 @@ func TestProgramResetFailureStopsBeforeErase(t *testing.T) {
 	}
 }
 
-func TestProgramResetReadbackProtectedIsNotErased(t *testing.T) {
+func TestFlashResetFailureTellsTheOperatorNothingWasErased(t *testing.T) {
+	isolateTemp(t)
+	runner := &eraseRunner{resets: []programStep{{output: "Error: Device error: something\n", err: errors.New("fake reset failure")}}}
+	application := eraseApp(t, runner)
+
+	events := flashEvents(t, application, "wipe")
+
+	if got, want := runner.deviceSteps(), []string{"reset"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("device steps = %q, want %q", got, want)
+	}
+	assertFlashFailed(t, application, events, "燒錄失敗：nrfutil reset: fake reset failure"+resetFailedNotice)
+}
+
+func TestProgramResetsAgainWhenTheProbeChanges(t *testing.T) {
 	shortenOpenRetry(t, 2*time.Second, 2*time.Second, 10*time.Millisecond)
-	runner := &eraseRunner{resets: []programStep{resetReadbackStep(), {}}}
+	const other = "000000000456"
+	runner := &eraseRunner{
+		lists:  []string{eraseTestJLink, eraseTestJLink, strings.ReplaceAll(eraseTestJLink, eraseTestSerial, other)},
+		erases: []programStep{openFailure(probeFailure), {}},
+	}
+
+	if err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true); err != nil {
+		t.Fatalf("program: %v", err)
+	}
+	if got, want := runner.deviceSteps(), []string{"reset", "erase", "reset", "erase", "program"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("device steps = %q, want %q", got, want)
+	}
+	resets := runner.callsOf("reset")
+	if got, want := []string{resets[0][3], resets[1][3]}, []string{eraseTestSerial, other}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("reset serials = %q, want %q", got, want)
+	}
+	if got := runner.callsOf("erase")[1][4]; got != other {
+		t.Fatalf("second erase serial = %q, want %q", got, other)
+	}
+}
+
+func TestProgramResetReadbackProtectedIsNotErased(t *testing.T) {
+	runner := &eraseRunner{resets: []programStep{resetReadbackStep()}}
 
 	err := eraseApp(t, runner).program(context.Background(), io.Discard, "fw.hex", true)
 
