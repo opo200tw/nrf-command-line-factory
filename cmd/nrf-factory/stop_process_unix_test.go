@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -97,12 +98,25 @@ type runningApp struct {
 	fakeDir string
 	tempDir string
 	console *syncBuffer
+	output  *os.File
 	exited  chan error
 }
 
 // startApp launches the binary as the leader of its own process group, the
 // position it has when started from an interactive shell.
 func startApp(t *testing.T, writeSeconds string) *runningApp {
+	t.Helper()
+	return launchApp(t, writeSeconds, false)
+}
+
+// startAppOnPipe is startApp with stdout and stderr both on one pipe, as in
+// `nrf-factory 2>&1 | tee log`; closeOutput then plays the reader dying.
+func startAppOnPipe(t *testing.T, writeSeconds string) *runningApp {
+	t.Helper()
+	return launchApp(t, writeSeconds, true)
+}
+
+func launchApp(t *testing.T, writeSeconds string, sharedPipe bool) *runningApp {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds and runs the real binary; skipped with -short")
@@ -116,7 +130,7 @@ func startApp(t *testing.T, writeSeconds string) *runningApp {
 	}
 
 	cmd := exec.Command(binary, "-no-browser", "-addr", "127.0.0.1:0")
-	cmd.Dir = t.TempDir() // no 3rd/ folder here, so only NRFUTIL_PATH can win
+	cmd.Dir = t.TempDir()
 	cmd.Env = append(os.Environ(),
 		"NRFUTIL_PATH="+script,
 		"FAKE_DIR="+fakeDir,
@@ -124,22 +138,42 @@ func startApp(t *testing.T, writeSeconds string) *runningApp {
 		"TMPDIR="+tempDir,
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
 	console := &syncBuffer{}
-	cmd.Stderr = console
+	var stdout io.Reader
+	var output, outputWriter *os.File
+	if sharedPipe {
+		var err error
+		output, outputWriter, err = os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stdout = outputWriter
+		cmd.Stderr = outputWriter
+		stdout = output
+	} else {
+		pipe, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stderr = console
+		stdout = pipe
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	app := &runningApp{t: t, cmd: cmd, fakeDir: fakeDir, tempDir: tempDir, console: console, exited: make(chan error, 1)}
+	if outputWriter != nil {
+		outputWriter.Close()
+	}
+	app := &runningApp{t: t, cmd: cmd, fakeDir: fakeDir, tempDir: tempDir, console: console, output: output, exited: make(chan error, 1)}
 	t.Cleanup(func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		for _, level := range treeLevels {
 			if pid, ok := app.pid(level); ok && alive(pid) {
 				_ = syscall.Kill(pid, syscall.SIGKILL)
 			}
+		}
+		if output != nil {
+			_ = output.Close()
 		}
 	})
 
@@ -232,6 +266,22 @@ func (a *runningApp) waitForWrite() map[string]int {
 	}
 }
 
+func (a *runningApp) closeOutput() {
+	a.t.Helper()
+	if err := a.output.Close(); err != nil {
+		a.t.Fatalf("close the output pipe: %v", err)
+	}
+}
+
+func (a *runningApp) assertTreeAlive(pids map[string]int, cause string) {
+	a.t.Helper()
+	for _, level := range treeLevels {
+		if !alive(pids[level]) {
+			a.t.Fatalf("%s (pid %d) died from %s; console:\n%s", level, pids[level], cause, a.console.String())
+		}
+	}
+}
+
 // ctrlC does what the terminal does: SIGINT to the app's process group.
 func (a *runningApp) ctrlC() {
 	a.t.Helper()
@@ -277,11 +327,7 @@ func TestCtrlCOnceWaitsForRunningFlash(t *testing.T) {
 
 	app.ctrlC()
 	time.Sleep(500 * time.Millisecond)
-	for _, level := range treeLevels {
-		if !alive(pids[level]) {
-			t.Fatalf("%s (pid %d) died from a single Ctrl+C; console:\n%s", level, pids[level], app.console.String())
-		}
-	}
+	app.assertTreeAlive(pids, "a single Ctrl+C")
 
 	// Shutdown has begun: nothing new may start while the flash finishes.
 	response, err := http.Post(app.url+"/api/detect", "application/json", nil)
@@ -293,24 +339,7 @@ func TestCtrlCOnceWaitsForRunningFlash(t *testing.T) {
 		t.Errorf("detect during shutdown: status = %d, want %d", response.StatusCode, http.StatusConflict)
 	}
 
-	var body string
-	select {
-	case body = <-flash:
-	case <-time.After(15 * time.Second):
-		t.Fatalf("flash did not finish; console:\n%s", app.console.String())
-	}
-	if last := lastLine(body); !strings.Contains(last, `"success":true`) || !strings.Contains(last, `"leftCount":1`) {
-		t.Errorf("last flash event = %s", last)
-	}
-	if code := app.waitExit(10 * time.Second); code != 0 {
-		t.Errorf("exit code = %d, want 0; console:\n%s", code, app.console.String())
-	}
-	if _, err := os.Stat(filepath.Join(app.fakeDir, "finished")); err != nil {
-		t.Errorf("fake write did not run to completion: %v", err)
-	}
-	if left := app.leftoverFirmware(); len(left) != 0 {
-		t.Errorf("temporary firmware left behind: %v", left)
-	}
+	app.assertFlashCompleted(flash)
 }
 
 // A second Ctrl+C forces the stop: every nrfutil process is gone, the client
@@ -348,6 +377,95 @@ func TestCtrlCTwiceKillsRunningFlash(t *testing.T) {
 	}
 	if console := app.console.String(); !strings.Contains(console, "強制停止") {
 		t.Errorf("console does not announce the forced stop:\n%s", console)
+	}
+}
+
+func (a *runningApp) assertFlashCompleted(flash <-chan string) {
+	a.t.Helper()
+	var body string
+	select {
+	case body = <-flash:
+	case <-time.After(15 * time.Second):
+		a.t.Fatalf("flash did not finish; console:\n%s", a.console.String())
+	}
+	if last := lastLine(body); !strings.Contains(last, `"success":true`) || !strings.Contains(last, `"leftCount":1`) {
+		a.t.Errorf("last flash event = %s", last)
+	}
+	if code := a.waitExit(10 * time.Second); code != 0 {
+		a.t.Errorf("exit code = %d, want 0; console:\n%s", code, a.console.String())
+	}
+	if _, err := os.Stat(filepath.Join(a.fakeDir, "finished")); err != nil {
+		a.t.Errorf("fake write did not run to completion: %v", err)
+	}
+	if left := a.leftoverFirmware(); len(left) != 0 {
+		a.t.Errorf("temporary firmware left behind: %v", left)
+	}
+}
+
+// Ctrl+C, then the console window is closed (or the system asks the app to
+// end): the SIGTERM must not count as the second Ctrl+C.
+func TestCtrlCThenSIGTERMWaitsForRunningFlash(t *testing.T) {
+	app := startApp(t, "3")
+	flash := app.startFlash()
+	pids := app.waitForWrite()
+
+	app.ctrlC()
+	time.Sleep(300 * time.Millisecond)
+	if err := app.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	app.assertTreeAlive(pids, "Ctrl+C followed by SIGTERM")
+
+	app.assertFlashCompleted(flash)
+	console := app.console.String()
+	if strings.Contains(console, "強制停止：") {
+		t.Errorf("console announces a forced stop:\n%s", console)
+	}
+	if n := strings.Count(console, stopRequestNotice); n != 1 {
+		t.Errorf("still-waiting notice printed %d times, want 1; console:\n%s", n, console)
+	}
+}
+
+// Closing the terminal sends SIGHUP to the foreground job; it must stop the app
+// the same way as one Ctrl+C, after the write has finished.
+func TestSIGHUPWaitsForRunningFlash(t *testing.T) {
+	skipIfSIGHUPIgnored(t)
+	app := startApp(t, "3")
+	flash := app.startFlash()
+	pids := app.waitForWrite()
+
+	if err := syscall.Kill(-app.cmd.Process.Pid, syscall.SIGHUP); err != nil {
+		t.Fatalf("signal process group: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	app.assertTreeAlive(pids, "SIGHUP")
+
+	app.assertFlashCompleted(flash)
+}
+
+// Output piped to tee, then the terminal is closed: tee dies first, and the
+// app's next console write after the SIGHUP must not kill it mid-flash.
+func TestSIGHUPWithBrokenOutputPipeWaitsForRunningFlash(t *testing.T) {
+	skipIfSIGHUPIgnored(t)
+	app := startAppOnPipe(t, "3")
+	flash := app.startFlash()
+	pids := app.waitForWrite()
+
+	app.closeOutput()
+	if err := syscall.Kill(-app.cmd.Process.Pid, syscall.SIGHUP); err != nil {
+		t.Fatalf("signal process group: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	app.assertTreeAlive(pids, "SIGHUP with a broken output pipe")
+
+	app.assertFlashCompleted(flash)
+}
+
+func skipIfSIGHUPIgnored(t *testing.T) {
+	t.Helper()
+	if signal.Ignored(syscall.SIGHUP) {
+		t.Skip("the test process ignores SIGHUP (e.g. run under nohup), so the app never receives it")
 	}
 }
 

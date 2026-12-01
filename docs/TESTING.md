@@ -23,12 +23,12 @@
 | Windows 上的工具偵測 | 在 VM 安裝 nrfutil（含 `nrfutil install device`）與 J-Link 後啟動程式，看狀態是否就緒 | 3 VM 或實機 | 需要真的安裝流程與 Windows 版工具 |
 | Windows 上的實機燒錄 | 把 J-Link 切進 VM 後偵測、燒 L、燒 R、清除計數，並以 nrfutil 獨立驗證映像；強制停止與恢復也在這裡做 | 3 VM 或實機 | 需要 USB 裝置與 J-Link 驅動 |
 | 真 nrfutil 與 probe 的行為（任一作業系統） | 接上 J-Link 與目標板實際燒錄：強制停止後 probe 重新列舉的空窗、以 nrfutil 獨立驗證映像、probe 被其他程式佔用時的錯誤 | 3 VM 或實機 | 假 nrfutil 重現不了真工具的多層行程、訊號行為與 probe 的 USB 行為 |
-| 專案設定檔對真實韌體與目標板的結果（任一作業系統） | 用 `-projects` 指向放了專案設定檔的資料夾後啟動：`erase` 為 `all` 的專案實際燒錄，確認先整片抹除再燒錄成功；開機區受保護的板子在 `ranges` 下出現受保護區的提示、改成 `all` 後能燒；讀取保護狀態下 `ranges`、`all` 與沒有專案設定檔三種情況都出現讀取保護的提示且計數不變，以 nrfutil 手動 recover 之後能恢復燒錄（2026-12-01 已在 macOS 實測通過，見 tickets/flash-05）；逐一選真實韌體檔，確認側別判定與版本樣式讀出的版本正確；燒錄中按鈕的秒數隨時間增加。各訊息的預期文字見 docs/PROJECT-PROFILES.md | 3 VM 或實機 | 抹除與受保護區需要真的 nrfutil 與目標板；側別與版本的結果取決於真實韌體檔的內容，自動測試只用人工產生的 `.hex` |
+| 專案設定檔對真實韌體與目標板的結果（任一作業系統） | 用 `-projects` 指向放了專案設定檔的資料夾後啟動：`erase` 為 `all` 的專案實際燒錄，確認先重置、再整片抹除、再燒錄成功；`erase` 為 `all` 的專案在寫入途中強制停止後重燒，至少重複 20 次並記錄整片抹除的失敗率（基準：不先重置時 2026-12-01 在 macOS 實測 52 次裡 8 次，見 docs/PROJECT-PROFILES.md 的「實測：寫入被中止之後的整片抹除」）；開機區受保護的板子在 `ranges` 下出現受保護區的提示、改成 `all` 後能燒；讀取保護狀態下 `ranges`、`all` 與沒有專案設定檔三種情況都出現讀取保護的提示且計數不變，以 nrfutil 手動 recover 之後能恢復燒錄（2026-12-01 已在 macOS 實測通過，見 tickets/flash-05）；逐一選真實韌體檔，確認側別判定與版本樣式讀出的版本正確；燒錄中按鈕的秒數隨時間增加。各訊息的預期文字見 docs/PROJECT-PROFILES.md | 3 VM 或實機 | 抹除與受保護區需要真的 nrfutil 與目標板；側別與版本的結果取決於真實韌體檔的內容，自動測試只用人工產生的 `.hex` |
 
 ## 第一層：Mac 上就能做
 
 - 一般開發指令與 make 目標的對應見 README.md 的「開發指令」一節，交叉編譯與版本戳記見 AGENTS.md。CI 的 build-test job 依序跑格式檢查、vet、`go test -race ./...`、`make dist` 與 `make package`，ui-test job 跑 Playwright，兩者都在 Linux runner 上，都不需要 Windows。
-- 暫存目錄要隔離。程式把上傳的工具存成系統暫存目錄下的 nrf-factory-nrfutil 副本，啟動時也會清理暫存目錄裡過期的韌體檔；設定工具的 handler 測試會在系統暫存目錄寫入並刪除同名檔案。多數相關測試已用 main_test.go 的 isolateTemp 把暫存目錄改到測試專屬目錄，但不是全部。同一台機器上若有正在執行、且用過上傳工具的 nRF Factory，跑 go 測試前把 TMPDIR 指向一個臨時目錄。
+- 暫存目錄要隔離。程式把上傳的工具存在系統暫存目錄下、以 nrf-factory-tool 開頭的專用目錄（檔名隨機），啟動時會清理暫存目錄裡過期的韌體檔，以及舊版留下的固定檔名 nrf-factory-nrfutil 副本；設定工具的 handler 測試會在暫存目錄建立這種專用目錄。會建立這種專用目錄的測試都已用 main_test.go 的 isolateTemp 把暫存目錄改到測試專屬目錄；啟動清理與行程層測試仍可能碰到系統暫存目錄，所以同一台機器上若有正在執行的 nRF Factory，跑 go 測試前把 TMPDIR 指向一個臨時目錄。
 - `-short` 會跳過 stop_process_unix_test.go 裡建置並執行真執行檔的 Ctrl+C 測試，這幾項要確認主控台中斷行為時不要加 `-short`。
 - Playwright 固定在 127.0.0.1 的 17832 埠啟動 `-no-browser` 的服務（見 playwright.config.ts）。非 CI 環境下會重用已在該埠監聽的行程，所以本機若已有一個舊版 nRF Factory 或上一輪沒結束的服務佔著這個埠，測到的是那個舊行程，不是剛改的程式。跑之前先確認該埠沒有被佔用。
 - 除了 real-backend.spec.ts，Playwright 的測試都攔截自己用到的 `/api/*`，不會進到 Go 的 handler；handler 行為由 go 測試負責。real-backend.spec.ts 不攔截，經過真的 handler，但只涵蓋初始狀態、清除計數與後端拒絕非 .hex 檔，不走到燒錄。

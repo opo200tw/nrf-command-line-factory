@@ -33,7 +33,7 @@ func assertToolUntouched(t *testing.T, application *app, tempDir string, probeCa
 	if application.isBusy() {
 		t.Error("still busy after the rejected upload returned")
 	}
-	saved, err := filepath.Glob(filepath.Join(tempDir, "nrf-factory-nrfutil*"))
+	saved, err := filepath.Glob(filepath.Join(tempDir, "nrf-factory-tool-*"))
 	if err != nil {
 		t.Fatal(err)
 	}

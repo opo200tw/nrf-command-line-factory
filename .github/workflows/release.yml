@@ -42,8 +42,9 @@ jobs:
           cache: npm
       - name: install deps
         run: npm ci
+      # No --with-deps, for the reason given in ci.yml.
       - name: install Playwright browser
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --only-shell chromium
       - name: playwright test
         run: npx playwright test
 
