@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -167,7 +168,7 @@ func TestSetNRFUtilProcessFailuresWriteNothing(t *testing.T) {
 		want     string
 	}{
 		{"shell script", []string{"-set-nrfutil", script}, 1, "未設定 nrfutil：不是 nrfutil 執行檔"},
-		{"missing file", []string{"-set-nrfutil", filepath.Join(scriptDir, "absent")}, 1, "未設定 nrfutil：找不到檔案"},
+		{"missing file", []string{"-set-nrfutil", filepath.Join(scriptDir, "absent")}, 1, "未設定 nrfutil：找不到檔案：" + filepath.Join(scriptDir, "absent") + "\n"},
 		{"empty path", []string{"-set-nrfutil="}, 1, "未設定 nrfutil：請提供 nrfutil 的路徑"},
 		{"with -check", []string{"-check", "-set-nrfutil", script}, 2, "用法錯誤：-check、-set-nrfutil 不能同時使用"},
 		{"with -version", []string{"-version", "-set-nrfutil", script}, 2, "用法錯誤：-version、-set-nrfutil 不能同時使用"},
@@ -369,9 +370,10 @@ func TestProductionStartsWithPinnedNRFUtilAndRefusesItOnceChanged(t *testing.T) 
 func TestCheckModeFailsClosedOnPinProblems(t *testing.T) {
 	skipProcessTestIfShort(t)
 	cases := []struct {
-		name   string
-		config func(t *testing.T, script string) string
-		want   string
+		name     string
+		config   func(t *testing.T, script string) string
+		want     string
+		rejected func(script string) []string
 	}{
 		{"hash mismatch", func(t *testing.T, script string) string {
 			dir := pinForProcessTest(t, script)
@@ -387,12 +389,14 @@ func TestCheckModeFailsClosedOnPinProblems(t *testing.T) {
 				t.Fatal(err)
 			}
 			return dir
-		}, nrfutilReplacedText},
+		}, nrfutilReplacedText, func(script string) []string {
+			return []string{"[INFO] nrfutil 來源：釘選（設定檔），未採用：" + script}
+		}},
 		{"broken config", func(t *testing.T, _ string) string {
 			dir := t.TempDir()
 			writeConfigFile(t, dir, `{"nrfutil":{"path":"nrfutil","sha256":"x"}}`)
 			return dir
-		}, nrfutilConfigInvalidText},
+		}, nrfutilConfigInvalidText, func(string) []string { return nil }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -406,13 +410,13 @@ func TestCheckModeFailsClosedOnPinProblems(t *testing.T) {
 			if got.code != 1 {
 				t.Errorf("exit code = %d, want 1; stdout:\n%s\nstderr:\n%s", got.code, got.stdout, got.stderr)
 			}
-			want := strings.Join([]string{
-				"[FAIL] nrfutil：" + tc.want,
+			want := strings.Join(append(tc.rejected(script),
+				"[FAIL] nrfutil："+tc.want,
 				"[FAIL] nrfutil device：無法檢查（nrfutil 未就緒）",
 				"[FAIL] J-Link 軟體：無法檢查（nrfutil 未就緒）",
 				"[FAIL] J-Link：無法檢查（nrfutil 未就緒）",
 				"檢查未通過",
-			}, "\n") + "\n"
+			), "\n") + "\n"
 			if got.stdout != want {
 				t.Errorf("stdout:\n%s\nwant:\n%s", got.stdout, want)
 			}
@@ -508,6 +512,9 @@ func TestProductionHandlersNeverRunPathNRFUtil(t *testing.T) {
 			state := application.currentSnapshot()
 			if !state.ToolBlocked || state.ToolReady || state.ToolMessage != nrfutilUnavailableText || state.Command != "" {
 				t.Fatalf("state = %+v, want blocked with %q", state, nrfutilUnavailableText)
+			}
+			if !slices.Contains(state.ToolWarnings, pathNotAdoptedText) || slices.Contains(state.ToolWarnings, pinnedMissingBlockText) != withMissingPin {
+				t.Errorf("toolWarnings = %q, want %q on the page", state.ToolWarnings, pathNotAdoptedText)
 			}
 			for _, tc := range []struct {
 				name    string

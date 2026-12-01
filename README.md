@@ -53,18 +53,18 @@ nrfutil device list --traits jlink --json
 
 正式模式（沒有 `-dev`）依序只找兩個來源：
 
-1. 設定的 nrfutil：工程師執行一次 `-set-nrfutil <路徑>`，程式把那個檔的實際路徑與 SHA-256 記在本帳號的設定檔。每次啟動時，在第一次執行之前先比對雜湊。Windows 上請用主控台版 `nrf-factory-windows-amd64-console.exe` 執行 `-set-nrfutil`、`-unset-nrfutil` 與 `-check` 這些命令，GUI 版看不到輸出。
+1. 設定的 nrfutil：工程師執行一次 `-set-nrfutil <路徑>`，程式把那個檔的實際路徑與 SHA-256 記在本帳號的設定檔。每次啟動時，在第一次執行之前先比對雜湊。驗證的範圍只有入口這一個執行檔，nrfutil 自己再啟動的子命令與元件不在驗證範圍內。Windows 上請用主控台版 `nrf-factory-windows-amd64-console.exe` 執行 `-set-nrfutil`、`-unset-nrfutil` 與 `-check` 這些命令，GUI 版看不到輸出。
 2. 內附的 nrfutil：執行檔旁或上一層的 `3rd`。內附檔目前還不做雜湊驗證。
 
-PATH 上的 nrfutil 在正式模式不採用。沒有設定、也沒有內附時，畫面與主控台顯示「找不到 nrfutil，請聯絡工程人員」，燒錄、偵測與安裝 device 命令都會被拒絕；這時 PATH 上若有 nrfutil，主控台（不在操作員畫面）另印一行「PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev」。
+PATH 上的 nrfutil 在正式模式不採用。沒有設定、也沒有內附時，畫面與主控台顯示「找不到 nrfutil，請聯絡工程人員」，燒錄、偵測與安裝 device 命令都會被拒絕；這時 PATH 上若有 nrfutil，主控台與畫面的燒錄軌跡另顯示一行「PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev」。
 
 取不到使用者設定目錄時（例如帳號的家目錄沒有設定），主控台與畫面的燒錄軌跡顯示「無法取得設定目錄，本次執行不採用釘選的 nrfutil：」加上原因，這次執行當作沒有設定，改找內附的 nrfutil。
 
 設定過的 nrfutil 有三種異常：
 
-- 檔案還在但內容變了（雜湊不符）：不改用其他來源，工具狀態為未就緒，畫面與主控台顯示「nrfutil 已被更換（雜湊不符），請工程師重新設定」，燒錄、偵測與安裝 device 命令都會被拒絕。
+- 檔案還在但內容變了（雜湊不符）：不改用其他來源，工具狀態為未就緒，畫面與主控台顯示「nrfutil 已被更換（雜湊不符），請工程師重新設定」，燒錄、偵測與安裝 device 命令都會被拒絕。不會退回內附的那一份；要由工程師重新執行 `-set-nrfutil`，或執行 `-unset-nrfutil` 清除設定。
 - 設定檔壞掉（不是合法的 JSON、欄位不對、路徑不是絕對路徑或雜湊格式不對）：處理同上，訊息是「nrfutil 設定檔無法讀取，請工程師重新設定」。
-- 檔案不存在（被移走）：改用內附的 nrfutil，主控台與畫面的燒錄軌跡顯示「設定的 nrfutil 不存在，已改用內附的 nrfutil」；沒有內附時視為找不到。
+- 檔案不存在（被移走）：改用內附的 nrfutil，主控台與畫面的燒錄軌跡顯示「設定的 nrfutil 不存在，已改用內附的 nrfutil」；沒有內附時視為找不到，並另顯示「設定的 nrfutil 不存在」。
 
 開發者模式（`-dev`）啟動時依 NRFUTIL_PATH、設定檔、內附、PATH 的順序決定；執行期間上傳成功則改用上傳的那一份，只在本次執行有效，不寫進設定檔。設了 `NRFUTIL_PATH` 時直接採用它、不讀設定檔，所以設定檔壞掉或設定的 nrfutil 雜湊不符都不會擋下它。沒有設 `NRFUTIL_PATH` 時，設定的 nrfutil 雜湊不符或設定檔壞掉，開發者模式同樣未就緒，直到畫面上傳成功為止。設定的檔案不存在、也沒有內附時，改用 PATH 上的 nrfutil，主控台與畫面的燒錄軌跡顯示「設定的 nrfutil 不存在，已改用 PATH 上的 nrfutil」。
 
@@ -281,7 +281,7 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 | 現象 | 可能原因 | 處理 |
 |------|----------|------|
 | 狀態紅：找不到 nrfutil；畫面顯示「找不到 nrfutil，請聯絡工程人員」，燒錄、偵測與安裝 device 命令都被拒絕 | 沒有設定的 nrfutil，內附的 `3rd` 也不在執行檔旁或上一層（正式模式不採用 PATH 上的 nrfutil） | 由工程人員以 `-set-nrfutil` 設定，或把 nrfutil 放回內附的 `3rd`；除錯時可改以 `-dev` 啟動，再設 `NRFUTIL_PATH`、在畫面上傳或使用 PATH 上的 nrfutil |
-| 主控台出現「PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev」 | 升級前靠 PATH 上的 nrfutil 運作的工站 | 工程人員對那個 nrfutil 執行一次 `-set-nrfutil`，或改用內附的 `3rd` |
+| 主控台或畫面的燒錄軌跡出現「PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev」 | 升級前靠 PATH 上的 nrfutil 運作的工站 | 工程人員對那個 nrfutil 執行一次 `-set-nrfutil`，或改用內附的 `3rd` |
 | 狀態紅：「nrfutil 已被更換（雜湊不符），請工程師重新設定」 | 設定的 nrfutil 在設定之後被更新或替換 | 工程人員確認那個檔是可信的 nrfutil 後重新執行 `-set-nrfutil`；在這之前燒錄、偵測與安裝 device 命令都會被拒絕 |
 | 狀態紅：「nrfutil 設定檔無法讀取，請工程師重新設定」 | 設定檔被手動改壞或內容不完整 | 工程人員執行 `-unset-nrfutil` 後重新 `-set-nrfutil`；只要改用內附的 `3rd` 時，執行 `-unset-nrfutil` 即可 |
 | 燒錄軌跡出現「設定的 nrfutil 不存在，已改用內附的 nrfutil」 | 設定的 nrfutil 被移走或解除安裝 | 可以照常燒錄；工程人員之後重新執行 `-set-nrfutil` 或 `-unset-nrfutil` |

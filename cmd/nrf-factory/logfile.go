@@ -170,6 +170,9 @@ func (a *app) attachRunLog(logs runLogging) {
 func (a *app) toolCheckLine(prefix string) string {
 	s := a.toolProbe
 	var parts []string
+	if a.toolBlock != "" && a.toolRejected != "" {
+		parts = append(parts, a.toolRejected)
+	}
 	if a.toolSource != "" {
 		parts = append(parts, "nrfutil 來源："+sourceLabel(a.toolSource))
 	}

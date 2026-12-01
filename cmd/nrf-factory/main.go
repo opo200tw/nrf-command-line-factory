@@ -76,6 +76,7 @@ const (
 	nrfutilUnavailableText   = "找不到 nrfutil，請聯絡工程人員"
 	pinnedMissingText        = "設定的 nrfutil 不存在，已改用內附的 nrfutil"
 	pinnedMissingPathText    = "設定的 nrfutil 不存在，已改用 PATH 上的 nrfutil"
+	pinnedMissingBlockText   = "設定的 nrfutil 不存在"
 	configDirUnavailableText = "無法取得設定目錄，本次執行不採用釘選的 nrfutil："
 	pathNotAdoptedText       = "PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev"
 )
@@ -151,7 +152,8 @@ type app struct {
 	// matches, a config that cannot be read, or production mode with no nrfutil
 	// it may adopt. While it is set no nrfutil may run; only a developer-mode
 	// upload clears it.
-	toolBlock string
+	toolBlock    string
+	toolRejected string
 	// stopping is set once shutdown begins; no new operation may start after.
 	stopping bool
 	// writesHalted is closed once a stop with a system deadline begins: from
@@ -2017,12 +2019,11 @@ func findBundledNRFUtil(dirs []string) (string, bool) {
 
 // An empty command means no nrfutil may run, not "look it up on PATH".
 type nrfutilChoice struct {
-	command string
-	source  string
-	block   string
-	// warnings go to the console and the page; hints only to the console.
-	warnings []string
-	hints    []string
+	command      string
+	source       string
+	block        string
+	rejectedPath string
+	warnings     []string
 }
 
 func resolveNRFUtil(dev bool, configPath string) nrfutilChoice {
@@ -2049,7 +2050,7 @@ func resolveNRFUtil(dev bool, configPath string) nrfutilChoice {
 			case errors.Is(err, fs.ErrNotExist):
 				pinMissing = true
 			default:
-				choice.block = nrfutilReplacedText
+				choice.block, choice.rejectedPath = nrfutilReplacedText, pin.Path
 				return choice
 			}
 		}
@@ -2068,8 +2069,11 @@ func resolveNRFUtil(dev bool, configPath string) nrfutilChoice {
 		choice.command, choice.source = "nrfutil", toolSourcePath
 		return choice
 	}
+	if pinMissing {
+		choice.warnings = append(choice.warnings, pinnedMissingBlockText)
+	}
 	if _, err := exec.LookPath("nrfutil"); err == nil {
-		choice.hints = append(choice.hints, pathNotAdoptedText)
+		choice.warnings = append(choice.warnings, pathNotAdoptedText)
 	}
 	choice.block = nrfutilUnavailableText
 	return choice
@@ -2087,8 +2091,11 @@ func resolveStationNRFUtil(dev bool) nrfutilChoice {
 	return resolveNRFUtil(dev, configPath)
 }
 
-func (c nrfutilChoice) consoleLines() []string {
-	return append(append([]string(nil), c.warnings...), c.hints...)
+func (c nrfutilChoice) rejectedText() string {
+	if c.block == "" || c.rejectedPath == "" {
+		return ""
+	}
+	return "nrfutil 來源：" + sourceLabel(toolSourcePinned) + "，未採用：" + logSafe(c.rejectedPath)
 }
 
 func choiceProbe(choice nrfutilChoice, probe func(string) toolStatus) func(string) toolStatus {
@@ -2099,7 +2106,7 @@ func choiceProbe(choice nrfutilChoice, probe func(string) toolStatus) func(strin
 }
 
 func startupApp(choice nrfutilChoice, probe func(string) toolStatus, out io.Writer) *app {
-	for _, line := range choice.consoleLines() {
+	for _, line := range choice.warnings {
 		fmt.Fprintln(out, line)
 	}
 	status := choiceProbe(choice, probe)(choice.command)
@@ -2107,6 +2114,7 @@ func startupApp(choice nrfutilChoice, probe func(string) toolStatus, out io.Writ
 	if choice.block != "" {
 		fmt.Fprintln(out, choice.block)
 		application.blockToolLocked(choice.block)
+		application.toolRejected = choice.rejectedText()
 	} else {
 		application.setToolStatus(status)
 		application.toolSource = choice.source
@@ -2205,11 +2213,14 @@ func main() {
 			fmt.Fprintln(stdout, "[INFO] "+devModeNotice)
 		}
 		choice := resolveStationNRFUtil(*dev)
-		for _, line := range choice.consoleLines() {
+		for _, line := range choice.warnings {
 			fmt.Fprintln(stdout, "[INFO] "+line)
 		}
 		if choice.block == "" && choice.source != "" {
 			fmt.Fprintln(stdout, "[INFO] nrfutil 來源："+sourceLabel(choice.source))
+		}
+		if text := choice.rejectedText(); text != "" {
+			fmt.Fprintln(stdout, "[INFO] "+text)
 		}
 		inflightDir := ""
 		if dir, err := stateDir(); err == nil {

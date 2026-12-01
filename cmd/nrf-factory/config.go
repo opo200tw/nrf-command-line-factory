@@ -241,6 +241,13 @@ type pinResult struct {
 	version string
 }
 
+func pinStatError(arg string, err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("找不到檔案：%s", logSafe(arg))
+	}
+	return fmt.Errorf("無法讀取檔案：%s", logSafe(err.Error()))
+}
+
 func pinNRFUtil(arg, configPath string, magics [][]byte, probe func(string) toolStatus) (pinResult, error) {
 	if strings.TrimSpace(arg) == "" {
 		return pinResult{}, errors.New("請提供 nrfutil 的路徑")
@@ -250,14 +257,14 @@ func pinNRFUtil(arg, configPath string, magics [][]byte, probe func(string) tool
 	}
 	path, err := filepath.EvalSymlinks(arg)
 	if err != nil {
-		return pinResult{}, fmt.Errorf("找不到檔案：%v", err)
+		return pinResult{}, pinStatError(arg, err)
 	}
 	if err := checkPinPath(runtime.GOOS, path); err != nil {
 		return pinResult{}, fmt.Errorf("%v：%s", err, path)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return pinResult{}, fmt.Errorf("找不到檔案：%v", err)
+		return pinResult{}, pinStatError(arg, err)
 	}
 	if !info.Mode().IsRegular() {
 		return pinResult{}, fmt.Errorf("不是一般檔案：%s", path)
