@@ -53,7 +53,7 @@ nrfutil device list --traits jlink --json
 
 正式模式（沒有 `-dev`）依序只找兩個來源：
 
-1. 設定的 nrfutil：工程師執行一次 `-set-nrfutil <路徑>`，程式把那個檔的實際路徑與 SHA-256 記在本帳號的設定檔。每次啟動時，在第一次執行之前先比對雜湊。
+1. 設定的 nrfutil：工程師執行一次 `-set-nrfutil <路徑>`，程式把那個檔的實際路徑與 SHA-256 記在本帳號的設定檔。每次啟動時，在第一次執行之前先比對雜湊。Windows 上請用主控台版 `nrf-factory-windows-amd64-console.exe` 執行 `-set-nrfutil`、`-unset-nrfutil` 與 `-check` 這些命令，GUI 版看不到輸出。
 2. 內附的 nrfutil：執行檔旁或上一層的 `3rd`。內附檔目前還不做雜湊驗證。
 
 PATH 上的 nrfutil 在正式模式不採用。沒有設定、也沒有內附時，畫面與主控台顯示「找不到 nrfutil，請聯絡工程人員」，燒錄、偵測與安裝 device 命令都會被拒絕；這時 PATH 上若有 nrfutil，主控台（不在操作員畫面）另印一行「PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev」。
@@ -109,25 +109,26 @@ nrfutil 會註明 tested 版**非強制**：裝較新的 J-Link 通常照跑；�
 `dist/` 不進版控（已 gitignore）。權威建置方式是 `Makefile`（在已安裝 Go 的機器上）：
 
 ```bash
-make dist       # 交叉編譯 windows/amd64、darwin/arm64 到 dist/
+make dist       # 交叉編譯 windows/amd64（GUI 版與主控台版）、darwin/arm64 到 dist/
 make package    # 承上，另外把各平台打包成 zip 並寫出 dist/SHA256SUMS
 ```
 
 | 檔名 | 平台 |
 |------|------|
-| `nrf-factory-windows-amd64.exe` | Windows 10/11 x64（主目標） |
+| `nrf-factory-windows-amd64.exe` | Windows 10/11 x64（主目標）GUI 版：沒有主控台視窗，產線雙擊這個 |
+| `nrf-factory-windows-amd64-console.exe` | Windows 10/11 x64 主控台版：除錯與 `-check`、`-version` 等命令列用途 |
 | `nrf-factory-darwin-arm64` | macOS Apple Silicon |
 
-`make package` 會為每個平台產出 `dist/nrf-factory-<version>-<os>-<arch>.zip`（內含 `dist/` 執行檔、`3rd/` 的內附 nrfutil、`CHANGELOG.md`、`docs/INSTALL-AND-RUN.md`、`docs/PROJECT-PROFILES.md`、`examples/project.example.json`），以及對應的 `dist/SHA256SUMS`。
+`make package` 會為每個平台產出 `dist/nrf-factory-<version>-<os>-<arch>.zip`（內含 `dist/` 執行檔、`3rd/` 的內附 nrfutil、`CHANGELOG.md`、`docs/INSTALL-AND-RUN.md`、`docs/PROJECT-PROFILES.md`、`examples/project.example.json`；Windows zip 內有 GUI 版與主控台版兩個執行檔），以及對應的 `dist/SHA256SUMS`。`make check-subsystem` 檢查 `dist/` 裡現有兩個 Windows 執行檔的 PE subsystem（GUI 版為 Windows GUI、主控台版為 Windows CUI），本身不建置，要在 `make dist` 或 `make package` 之後執行；CI 的 build-test 與 Release workflow 都會跑這一步。
 
-建置會用 `-ldflags -X` 把版本注入執行檔（`main.version` / `main.commit` / `main.date`），版本字串取自 `git describe --tags --always --dirty`；執行 `<binary> -version` 會印出目前版本。
+建置會用 `-ldflags -X` 把版本注入執行檔（`main.version` / `main.commit` / `main.date`），版本字串取自 `git describe --tags --always --dirty`；執行 `<binary> -version` 會印出目前版本。Windows GUI 版另外以 `-H windowsgui` 連結，主控台版與 macOS 版不帶這一項。程式在 Windows 上啟動時讀自己執行檔 PE 檔頭的 subsystem 判斷是不是 GUI 版，與 `make check-subsystem` 檢查的是同一個欄位，不另外以連結參數標記。
 
-若不透過 Makefile、手動 `go build` 且未帶上述 `-ldflags`，版本會 fallback 顯示為 `dev`：
+若不透過 Makefile、手動 `go build` 且未帶上述 `-ldflags`，版本會 fallback 顯示為 `dev`，產出的是主控台版：
 
 ```bash
 # 手動單平台建置範例（fallback，非權威方式；正式建置請用 make dist / make package）
 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
-  -o dist/nrf-factory-windows-amd64.exe ./cmd/nrf-factory
+  -o dist/nrf-factory-windows-amd64-console.exe ./cmd/nrf-factory
 ```
 
 推送 `v*` git tag 會觸發 GitHub Actions 的 Release workflow：自動建置、`make package`，並以 `gh release create` 附上各平台 zip 與 `SHA256SUMS`（release notes 由 `--generate-notes` 自動生成；逐版變更以 CHANGELOG 為準）。版本規則與逐版變更見 [CHANGELOG.md](CHANGELOG.md)。
@@ -138,11 +139,18 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 
 執行檔為單一自足程式：啟動後綁定本機 loopback，並自動以獨立 profile 的 Chrome / Edge app 視窗開啟畫面。**關閉該 app 視窗，或在主控台按 Ctrl+C，都會停止服務**（獨立 profile，關窗即結束該 browser process，程式接著自動 graceful shutdown）。
 
+Windows 有兩個執行檔：
+
+- GUI 版 `nrf-factory-windows-amd64.exe`：產線雙擊這個。沒有主控台視窗，雙擊後只看到 app 視窗；關閉 app 視窗即正常停止，燒錄中關視窗會等燒完才結束。不提供強制停止，緊急時用工作管理員結束，下次啟動依提示重燒那一片。啟動失敗（命令列參數錯誤、參數的用法衝突、`-set-nrfutil` 或 `-unset-nrfutil` 失敗、監聽位址不合法、埠被佔用、已經在執行、找不到 Chrome 或 Edge、無法開啟 app 視窗、舊的 app 視窗還開著）時跳出對話框說明原因；監聽位址不合法、參數錯誤與用法衝突的結束碼是 2，其他啟動失敗是 1。`-check` 失敗不跳對話框；標準錯誤輸出（stderr）導向到檔案或管線時、以及在 session 0 裡執行時，都不跳對話框；只導向標準輸出不影響。其他訊息與燒錄結果看記錄檔。GUI 版找不到 Chrome 或 Edge 時不退回一般分頁，直接以對話框報錯結束，因為沒有 app 視窗就沒有方式停止它。已知限制：GUI 版因伺服器錯誤而結束時，或兩次快速啟動讓舊的 app 視窗接手新網址時，未確認燒錄的提示只留在記錄檔。
+- 主控台版 `nrf-factory-windows-amd64-console.exe`：除錯與命令列用途（`-check`、`-version`、`-set-nrfutil`、`-unset-nrfutil`）請用這個。行為與先前的 Windows 執行檔相同：有主控台視窗，可按 Ctrl+C。GUI 版也接受這些參數並照樣寫到 stdout（用 `>` 導向到檔案時拿得到）與記錄檔，但在命令提示字元裡看不到輸出；GUI 版的結束碼在互動式命令列裡通常拿不到，因為命令列不會等 GUI 程式結束，需要結束碼或輸出時請用主控台版。GUI 版加 `-h` 時不跳對話框，也看不到用法說明。
+
+下面提到主控台、Ctrl+C、關閉主控台視窗的內容，在 Windows 上只適用主控台版。
+
 雙擊啟動：
 
 | 平台 | 動作 |
 |------|------|
-| Windows | 進 `dist/` 資料夾，檔案總管雙擊 `nrf-factory-windows-amd64.exe` |
+| Windows | 進 `dist/` 資料夾，檔案總管雙擊 `nrf-factory-windows-amd64.exe`（GUI 版） |
 | macOS | Finder 雙擊 `dist/nrf-factory-darwin-arm64`（Unix 執行檔，Finder 會用終端機執行；首次被 Gatekeeper 擋時見下方） |
 
 > release zip 解壓後的結構與 `make dist` 完全一致：執行檔在 `dist/`，文件在根層。因此本節所有 `dist/…` 路徑在「解壓的 release zip」與「從原始碼建置」兩種情境都適用。
@@ -156,25 +164,25 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 啟動行為：
 
 1. 綁定 `127.0.0.1` 隨機 port（不對外網開放），主控台印出 `nRF Factory: http://127.0.0.1:<port>`。
-2. 找到 Chrome / Edge / Chromium / Brave 其一時，開獨立 app 視窗（專用 profile）；找不到時退回開系統預設瀏覽器分頁。
+2. 找到 Chrome / Edge / Chromium / Brave 其一時，開獨立 app 視窗（專用 profile）；找不到時退回開系統預設瀏覽器分頁（Windows GUI 版不退回，以對話框報錯結束）。
 3. 關閉 app 視窗 → 服務自動停止；Ctrl+C 亦停止服務並關閉該 app 視窗。
 4. 燒錄進行中關窗或按一次 Ctrl+C：等燒完才停止，結束碼 0，期間不再接受新的作業。等待期間關閉主控台視窗或收到系統的結束要求不算強制停止，程式不會中止 nrfutil（Windows 上關閉主控台視窗的後果見第 5 點）；只有再按一次 Ctrl+C（或 Ctrl+Break，Windows 上兩者相同）才會強制停止。再按一次 Ctrl+C 為強制停止：中止 nrfutil 及其子行程、刪除暫存韌體，結束碼 1；目標可能只寫入一部分，需重新燒錄。強制停止後 J-Link 會短暫從列舉中消失（實測 macOS 約 1 秒、Windows 約 4 秒，發生在停止後約 5 秒），不需拔插。燒錄開始時若列舉不到 J-Link，程式會自動重試列舉、最多等約 6 秒再繼續，所以真的沒接 J-Link 時要多等這幾秒才回報「找不到 J-Link」。強制停止後的頭幾秒 J-Link 列舉得到但連不上，這時燒錄會自動重試，畫面顯示「J-Link 尚未就緒，等待後重試…」；約 15 秒後仍連不上就回報錯誤（期間 J-Link 若又重新列舉，會再多等幾秒）。其他種類的燒錄失敗不會自動重試，排除原因後重燒。強制停止之後，`erase` 為 `ranges` 的專案可以直接重燒（2026-12-01 與 2026-12-02 在 macOS 累計實測 30 次都成功）；`erase` 為 `all` 的專案用 recover 等級的抹除，在同一個燒錄步驟內抹除與燒錄、不先重置；寫入被中止之後不先重置時，獨立的整片抹除指令有一定機率失敗，這種抹除在同樣的條件下沒有失敗（2026-12-01 在 macOS 經程式強制停止後重燒 30 次全部成功），見下方「燒錄時程式實際做的事」。萬一仍失敗，依訊息結尾的說明處理，見下方常見問題。另外，燒錄或抹除途中 J-Link 掉線或斷電時，目標可能進入讀取保護：`all` 的專案會直接抹除並燒錄，`ranges` 的專案與沒有專案設定檔時重燒會被拒，處置同樣見下方常見問題。
 5. Windows 上燒錄進行中直接關閉主控台視窗：系統約 5 秒後一定會強制結束程式，無法延長，所以程式最多再等約 3 秒就自行結束，不中止 nrfutil。先按過一次 Ctrl+C、正在等待時才關閉主控台視窗，也是同樣的處理。Windows 上登出或關機也以同樣有時限的結束要求送達，走同一個流程（未實機驗證；這時系統可能連 nrfutil 一起結束）。macOS、Ctrl+C 與關 app 視窗的行為不變。
    - 這 3 秒內燒完：照常得到結果並寫進記錄檔，下次啟動不會提示；程式像按一次 Ctrl+C 一樣正常停止、關閉 app 視窗，結束碼 0（畫面上的結果隨 app 視窗關閉而消失，計數照例隨程式結束歸零）。
    - 收到關閉時還沒開始寫入（還停在列舉 J-Link、等待 J-Link 重新列舉或等待 J-Link 就緒）：這一筆不會開始寫入，以失敗結果「程式即將被系統結束，這一筆沒有開始寫入，目標沒有被改動；請重新啟動程式後再燒錄」收尾，寫進記錄檔、計數不變、下次啟動不提示，程式像按一次 Ctrl+C 一樣正常停止、關閉 app 視窗，結束碼 0。這一點的實機驗證尚未完成（修正後還沒重測）。
-   - 寫入已開始而沒燒完：nrfutil 不會被中止，通常會寫完（2026-12-02 在 Windows 11 虛擬機實測，程式自行結束後 nrfutil 寫完、以 nrfutil 獨立驗證是新映像）。畫面顯示「程式即將被系統結束，這一筆燒錄的結果未確認：nrfutil 可能仍在寫入，請重新啟動程式後重新燒錄這一片確認」，主控台與記錄檔印出同一句，再加一行「燒錄尚未完成，程式先行結束；下次啟動時會提示重新燒錄確認」，結束碼 1。app 視窗會保留，讓操作員看到這則訊息；畫面隨後顯示本機服務已停止。重新啟動前請先關閉留下的 app 視窗，否則程式會以「nRF Factory 已經在執行」拒絕啟動；重新啟動後依下面的提示重燒那一片確認。暫存韌體檔（nrfutil 可能還在讀）與畫面上傳的 nrfutil 所在的暫存目錄會留下；暫存韌體檔等之後某次正常啟動、檔案已超過燒錄逾時上限再加 1 分鐘時才清除。上傳的 nrfutil 所在的暫存目錄不會自動清除，需要時手動刪除系統暫存資料夾下以 nrf-factory-tool- 開頭的資料夾；這只影響開發者模式。
-   - 燒錄中請改關 app 視窗或按一次 Ctrl+C。上述處理在 2026-12-02 以 Windows 11 虛擬機實測過寫入已開始與剩餘時間短於 3 秒兩種情況，結果見 docs/INSTALL-AND-RUN.md 的「Windows 上各種停止方式」；還沒開始寫入時的處理（修正後）、登出或關機與 Windows 10 未驗證。
+   - 寫入已開始而沒燒完：nrfutil 不會被中止，通常會寫完（2026-12-02 在 Windows 11 虛擬機以主控台版實測，程式自行結束後 nrfutil 寫完、以 nrfutil 獨立驗證是新映像）。畫面顯示「程式即將被系統結束，這一筆燒錄的結果未確認：nrfutil 可能仍在寫入，請重新啟動程式後重新燒錄這一片確認」，主控台與記錄檔印出同一句，再加一行「燒錄尚未完成，程式先行結束；下次啟動時會提示重新燒錄確認」，結束碼 1。app 視窗會保留，讓操作員看到這則訊息；畫面隨後顯示本機服務已停止。重新啟動前請先關閉留下的 app 視窗，否則程式會以「nRF Factory 已經在執行」拒絕啟動；重新啟動後依下面的提示重燒那一片確認。暫存韌體檔（nrfutil 可能還在讀）與畫面上傳的 nrfutil 所在的暫存目錄會留下；暫存韌體檔等之後某次正常啟動、檔案已超過燒錄逾時上限再加 1 分鐘時才清除。上傳的 nrfutil 所在的暫存目錄不會自動清除，需要時手動刪除系統暫存資料夾下以 nrf-factory-tool- 開頭的資料夾；這只影響開發者模式。
+   - 燒錄中請改關 app 視窗或按一次 Ctrl+C。上述處理在 2026-12-02 以 Windows 11 虛擬機的主控台版實測過寫入已開始與剩餘時間短於 3 秒兩種情況，結果見 docs/INSTALL-AND-RUN.md 的「Windows 上各種停止方式」；還沒開始寫入時的處理（修正後）、登出或關機與 Windows 10 未驗證。
 
-   程式在燒錄中被結束時（關閉主控台視窗、工作管理員結束、taskkill /F、登出或關機、當機），下次啟動會在主控台、記錄檔與畫面 log 提示「上次有一筆燒錄沒有得到結果」，並列出專案、側別、韌體檔名與開始時間：目標可能已經寫完也可能沒有，請重燒那一片確認。這一筆的計數不會補記。提示不擋任何操作，只在那次啟動期間顯示，重開程式後不再出現。這裡的「當機」指程式本身當掉或被結束；斷電或作業系統當機時，標記可能來不及寫到磁碟，不保證有提示。提示出現時先前的 nrfutil 可能還在寫入，立刻重燒可能遇到 J-Link 被佔用，請稍等再燒。收到關閉時還沒開始寫入的那一筆不留提示（修正後還沒重測）。2026-12-02 實測過的結束方式（Windows 11 虛擬機）：寫入中關閉主控台視窗、taskkill /F、Stop-Process、taskkill /F /T 與工作管理員「處理程序」頁的結束工作，之後啟動都有提示；正常燒完與燒錄中啟動的第二個程式不提示；macOS 實機燒錄中 kill -9 之後也有提示。細節見 docs/INSTALL-AND-RUN.md 的 B.2 節「啟動行為」第 5 點；登出或關機與 Windows 10 未驗證。
+   程式在燒錄中被結束時（關閉主控台視窗、工作管理員結束、taskkill /F、登出或關機、當機），下次啟動會在主控台、記錄檔與畫面 log 提示「上次有一筆燒錄沒有得到結果」，並列出專案、側別、韌體檔名與開始時間：目標可能已經寫完也可能沒有，請重燒那一片確認。這一筆的計數不會補記。提示不擋任何操作，只在那次啟動期間顯示，重開程式後不再出現。這裡的「當機」指程式本身當掉或被結束；斷電或作業系統當機時，標記可能來不及寫到磁碟，不保證有提示。提示出現時先前的 nrfutil 可能還在寫入，立刻重燒可能遇到 J-Link 被佔用，請稍等再燒。收到關閉時還沒開始寫入的那一筆不留提示（修正後還沒重測）。2026-12-02 實測過的結束方式（Windows 11 虛擬機，主控台版；GUI 版尚未實機驗證）：寫入中關閉主控台視窗、taskkill /F、Stop-Process、taskkill /F /T 與工作管理員「處理程序」頁的結束工作，之後啟動都有提示；正常燒完與燒錄中啟動的第二個程式不提示；macOS 實機燒錄中 kill -9 之後也有提示。細節見 docs/INSTALL-AND-RUN.md 的 B.2 節「啟動行為」第 5 點；登出或關機與 Windows 10 未驗證。
 
 | 旗標 / 變數 | 說明 |
 |-------------|------|
 | `-addr` | loopback 監聽位址，預設 `127.0.0.1:0`（隨機 port）；工廠可固定如 `127.0.0.1:17832`；只接受 IP 字面寫法的 loopback 位址或 `localhost`，其他位址會拒絕啟動；不可用埠 80；以 `localhost` 指定時，實際的位址與印出的網址是 `127.0.0.1`（或 `::1`），請用程式印出的網址開啟，手動輸入 `localhost` 的網址會被拒絕 |
-| `-no-browser` | 只起服務、不開瀏覽器；用主控台印的網址自行開啟，Ctrl+C 停止 |
-| `-version` | 印出版本（`nRF Factory <version> (<commit>, built <date>)`）後結束程式，不開瀏覽器 |
-| `-check` | 檢查 nrfutil、device 命令、J-Link 軟體與連接的 J-Link，逐項印出結果後結束；全部通過結束碼 0，否則 1。nrfutil 的來源規則與啟動時相同，並多印一行採用的來源。恰好一顆 J-Link 時經 SWD 實際連一次，結果與處置見安裝文件的 A.4 節。不啟動服務、不開瀏覽器。輸出的格式見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 A.4 節 |
-| `-set-nrfutil <路徑>` | 設定正式模式要用的 nrfutil：解析符號連結取得實際路徑，確認是一般檔案與本平台的執行檔、執行一次取得版本，再把路徑與 SHA-256 寫進本帳號的設定檔，印出路徑、雜湊與版本後結束（結束碼 0）。任何一步失敗都印出原因、不寫設定檔、結束碼 1。路徑要寫絕對路徑，相對路徑的符號連結也不接受；Windows 上路徑必須是 .exe 檔。只執行 nrfutil 的版本查詢，不執行 device 命令。釘選的 nrfutil 請放在操作員帳號無法寫入的位置，因為釘選只在啟動時驗證一次。設定檔由程式維護，不要手動編輯。不啟動服務、不開瀏覽器；與 `-check`、`-version`、`-unset-nrfutil` 併用時視為用法錯誤（結束碼 2） |
-| `-unset-nrfutil` | 清除設定的 nrfutil 後結束（結束碼 0）；本來就沒有設定時也以 0 結束並說明。併用規則同 `-set-nrfutil` |
+| `-no-browser` | 只起服務、不開瀏覽器；用主控台印的網址自行開啟，Ctrl+C 停止。Windows GUI 版也照做，但沒有視窗可以停止程式，只能結束行程，記錄檔會寫一行警告；這是給無畫面測試用的，產線不要加 |
+| `-version` | 印出版本（`nRF Factory <version> (<commit>, built <date>)`）後結束程式，不開瀏覽器。Windows 請用主控台版 |
+| `-check` | 檢查 nrfutil、device 命令、J-Link 軟體與連接的 J-Link，逐項印出結果後結束；全部通過結束碼 0，否則 1。nrfutil 的來源規則與啟動時相同，並多印一行採用的來源。恰好一顆 J-Link 時經 SWD 實際連一次，結果與處置見安裝文件的 A.4 節。不啟動服務、不開瀏覽器。輸出的格式見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 A.4 節。Windows 請用主控台版 |
+| `-set-nrfutil <路徑>` | 設定正式模式要用的 nrfutil：解析符號連結取得實際路徑，確認是一般檔案與本平台的執行檔、執行一次取得版本，再把路徑與 SHA-256 寫進本帳號的設定檔，印出路徑、雜湊與版本後結束（結束碼 0）。任何一步失敗都印出原因、不寫設定檔、結束碼 1。路徑要寫絕對路徑，相對路徑的符號連結也不接受；Windows 上路徑必須是 .exe 檔。只執行 nrfutil 的版本查詢，不執行 device 命令。釘選的 nrfutil 請放在操作員帳號無法寫入的位置，因為釘選只在啟動時驗證一次。設定檔由程式維護，不要手動編輯。不啟動服務、不開瀏覽器；與 `-check`、`-version`、`-unset-nrfutil` 併用時視為用法錯誤（結束碼 2）。Windows 請用主控台版 |
+| `-unset-nrfutil` | 清除設定的 nrfutil 後結束（結束碼 0）；本來就沒有設定時也以 0 結束並說明。併用規則同 `-set-nrfutil`。Windows 請用主控台版 |
 | `-projects` | 專案根目錄；未指定時依序找執行檔旁與上一層的 `sample` 資料夾，見下方「多專案」 |
 | `-dev` | 開發者模式，非生產設定，只給工程人員除錯用：啟動時主控台印「開發者模式：非生產設定」，畫面最上方常駐同一句的紅色橫幅；開放 `NRFUTIL_PATH`、畫面上傳 nrfutil 與 PATH 上的 nrfutil。燒錄照常可用。可與 `-check` 併用 |
 | `NRFUTIL_PATH` | 只在 `-dev` 有效：指向要使用的 `nrfutil` 完整路徑。啟動時依 NRFUTIL_PATH、設定檔、內附、PATH 的順序決定；執行期間上傳成功則改用上傳的那一份，只在本次執行有效。設了這個變數時不讀設定檔，設定檔壞掉或雜湊不符都不會擋下它。沒有 `-dev` 而設了這個變數時，程式忽略它、照設定的 nrfutil、內附的 `3rd` 的順序找，主控台（含 `-check` 的輸出）與畫面的燒錄軌跡都會顯示「已忽略 NRFUTIL_PATH（需 -dev）」 |
@@ -187,7 +195,7 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 ./dist/nrf-factory-darwin-arm64 -addr 127.0.0.1:17832
 ```
 
-需已安裝 Chrome、Edge、Chromium 或 Brave 其一才會走 app 視窗；否則自動退回一般分頁。
+需已安裝 Chrome、Edge、Chromium 或 Brave 其一才會走 app 視窗；否則自動退回一般分頁（Windows GUI 版不退回，以對話框報錯結束）。
 
 #### 記錄檔
 

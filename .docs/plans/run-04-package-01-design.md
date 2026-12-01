@@ -1,6 +1,6 @@
 # run-04 與 package-01 設計方案：Windows 關閉主控台的收尾與 GUI 變體
 
-這是設計方案。記錄檔（PR 70）、未確認燒錄的標記（PR 71）與關閉主控台後的自行收尾（PR5，PR 73）已實作；GUI 變體尚未實作。
+這是設計方案。記錄檔（PR 70）、未確認燒錄的標記（PR 71）與關閉主控台後的自行收尾（PR5，PR 73）已實作，關閉主控台的收尾已做 VM 驗證並有後續修正（見 PR5 的狀態）；GUI 變體（PR6）已合併於 PR 75，VM 驗證尚未進行。
 
 - 對應 ticket：`tickets/run-04-windows-console-close.md`（GitHub issue #10）、`tickets/package-01-windows-gui-subsystem.md`（GitHub issue #3）
 - 日期：2026-12-01
@@ -98,7 +98,7 @@ A' 遇到 SIGTERM 時要不要保留 app 視窗，是一個需要決定的取捨
 
 ### 建置
 
-- 在 `Makefile` 新增 `LDFLAGS_GUI`：在既有的 `LDFLAGS` 之外加上 `-H windowsgui` 與 `-X main.subsystem=gui`。用 `-X` 在建置時標記變體，比在執行時用 `GetConsoleWindow` 判斷更確定，也延用現有的版本戳記做法。
+- 在 `Makefile` 新增 `LDFLAGS_GUI`：在既有的 `LDFLAGS` 之外加上 `-H windowsgui` 與 `-X main.subsystem=gui`。用 `-X` 在建置時標記變體，比在執行時用 `GetConsoleWindow` 判斷更確定，也延用現有的版本戳記做法。（實作改為只加 `-H windowsgui`、程式讀自己的 PE 檔頭，見 PR6 的狀態。）
 - `dist` 目標同時產出兩個執行檔。
 
 ### 檔名與 zip（建議，需要產品負責人決定）
@@ -240,7 +240,7 @@ A' 遇到 SIGTERM 時要不要保留 app 視窗，是一個需要決定的取捨
 ### PR6 `feat(package): build a Windows GUI variant`
 
 - 修改：`Makefile`、`release.yml`、`ci.yml`。
-- 新增 `-X main.subsystem`、`dialog_windows.go`（`MessageBoxW`）、`dialog_unix.go`（不做事）、`fatal()`、「頁面從未被載入」的偵測、GUI 版找不到 Chromium 的處理。
+- 新增 GUI 版的變體判斷（原計畫為 `-X main.subsystem`，實作改讀 PE 檔頭，見下方狀態）、`dialog_windows.go`（`MessageBoxW`）、`dialog_unix.go`（不做事）、`fatal()`、「頁面從未被載入」的偵測、GUI 版找不到 Chromium 的處理。
 - 文件：README、`docs/INSTALL-AND-RUN.md`、`AGENTS.md`、`docs/TESTING.md`、CHANGELOG。
 - 測試：
   - 用 `debug/pe` 檢查 PE subsystem：GUI 版為 2、console 版為 3。在 CI 的 `make dist` 之後執行，避免旗標在測試和 Makefile 各寫一份而漂移。
@@ -256,6 +256,22 @@ A' 遇到 SIGTERM 時要不要保留 app 視窗，是一個需要決定的取捨
   - 留著舊 app 視窗時重新啟動會跳出提示。
   - 沒有主控台時不 panic。
   - 在一般操作員帳號下測。
+- 狀態（2026-12-02）：已合併於 PR 75，VM 驗證尚未進行。實作與上面的差異：
+  - PE subsystem 的檢查是 `tools/pesubsystem` 小工具，由 `make check-subsystem` 執行。這個目標不依賴 `dist`、不自己建置，檢查 `dist/` 裡現有的執行檔：CI 的 build-test 在 `make dist` 之後跑，Release workflow 在 `make package` 之後、上傳之前跑，各只多一次檢查、不多建置。
+  - `fatal` 的參數多了結束碼：監聽位址不合法的兩處維持原本的結束碼 2，其他啟動失敗為 1。原本的 `log.Fatal` 改走 `fatal`，訊息文字相同，但 stderr 上不再有 log 套件加的日期前綴（記錄檔照常有時間）。
+  - `-check` 失敗的結束與 `runStop` 回傳的結束碼不走 `fatal`，不跳對話框，避免以腳本執行 GUI 版時卡住。
+  - 「頁面從未被載入」的判斷只在 app 視窗自己結束時成立（瀏覽器行程不是被程式結束的），在 `runStop` 正常收尾之後才跳對話框。啟動時的設定檔使用中檢查與開 app 視窗之間隔著監聽與工具檢查，兩次快速雙擊都可能通過檢查，所以推論這個判斷仍有作用；這是讀碼推得，尚未在 VM 驗證。限制：舊的瀏覽器行程接手新網址時，可能在新程式關閉監聽前就載入頁面，這時旗標已設、不跳對話框，舊瀏覽器留下一個連不上的視窗。
+  - GUI 版 app 視窗啟動失敗時，找不到瀏覽器以「找不到 Chrome 或 Edge，無法開啟 nRF Factory 視窗」結束；無法建立設定檔目錄或瀏覽器行程無法啟動以「無法開啟 nRF Factory 視窗：」加上原因結束，原因是既有錯誤的文字經記錄檔用的安全化處理，對話框與記錄檔同文。
+  - 掃描未確認燒錄標記之後才發生的致命錯誤（找不到瀏覽器、無法開啟視窗、頁面從未載入），GUI 版的對話框在訊息後面附上這次掃描到的提示，每則一行，因為標記在掃描時已刪除；stderr 與記錄檔只寫訊息本身（提示已在啟動時寫過）。標記與掃描的邏輯不變。
+  - 命令列參數改以 `flag.ContinueOnError` 自行處理：主控台版與 macOS 的輸出與結束碼不變（`-h` 為 0、其他錯誤為 2，錯誤與用法說明寫到 stderr），GUI 版在解析錯誤時另以對話框顯示那一行錯誤與「命令列用途請改用主控台版」，`-h` 不跳對話框。解析在建立記錄檔之前，所以這個錯誤不進記錄檔。
+  - GUI 版啟動時的停止方式提示改為「關閉 nRF Factory 視窗即可停止」；GUI 版加 `-no-browser` 時不寫 Ctrl+C 的提示。訊號處理流程裡的文字不變。
+  - 記錄檔建立失敗時 GUI 版沒有任何提示，不處理（app 視窗照常開啟），只寫在文件。
+  - windows-test 的煙霧測試只以 `-H windowsgui` 建置 GUI 版，檢查 PE subsystem 與記錄檔裡 GUI 版的 `-no-browser` 警告，並以「行程不在測試的主控台上」作為沒有主控台視窗的代理檢查（拿不到主控台行程清單時只在測試記錄註明）；看得到的視窗仍屬第三層。
+  - 變體判斷改為只有一個事實來源，不用上面「建置」一節的 `-X main.subsystem=gui`：`LDFLAGS_GUI` 只加 `-H windowsgui`，程式在 Windows 上讀自己執行檔（`os.Executable`）PE 檔頭的 subsystem，2 為 GUI 版，讀不到時當主控台版；其他平台一律不是 GUI 版。讀檔頭的函式放在 `internal/pesubsystem`，`tools/pesubsystem` 與程式共用，`make check-subsystem` 檢查的欄位就是程式據以判斷的欄位。
+  - 對話框加上 MB_TOPMOST。stderr 被導向到檔案或管線（GetFileType 為 DISK 或 PIPE；主控台 handle 與 NUL 都是 CHAR，不算導向，所以互動命令列與只導向 stdout 時仍跳對話框）或行程在 session 0 時不跳對話框，訊息照樣寫到 stderr 與記錄檔；接管當機輸出用同一個判斷。已知限制：讀自己的 PE 檔頭失敗時退回主控台版的行為（不跳對話框、找不到瀏覽器時退回一般分頁），不另外處理。附在對話框的未確認燒錄提示最多 5 則，超過時加一行「另有 N 則，詳見記錄檔」。
+  - 用法衝突（例如 `-set-nrfutil` 與 `-check` 併用）與 `-set-nrfutil`、`-unset-nrfutil` 失敗時，GUI 版另以對話框顯示那一行錯誤與「命令列用途請改用主控台版」；輸出與結束碼不變，成功時不跳對話框。`-check` 失敗仍不跳對話框。GUI 版加 `-h` 時不跳對話框，用法說明寫到無效的 stderr，看不到。
+  - GUI 版在原本的 stderr 沒有被導向到檔案或管線時，建立記錄檔後以 SetStdHandle 把系統的標準錯誤指到記錄檔，讓 Go runtime 的 panic 輸出留在記錄檔；`os.Stderr` 不變，一般輸出不會重複寫入。失敗時不處理，屬盡力而為，列在 TESTING 第三層待驗。
+  - 已知限制：GUI 版因伺服器錯誤而結束時，或兩次快速啟動讓舊的 app 視窗接手新網址時，未確認燒錄的提示只留在記錄檔。
 
 ### 可選 PR7
 
@@ -293,9 +309,9 @@ A' 遇到 SIGTERM 時要不要保留 app 視窗，是一個需要決定的取捨
 
 產品負責人 2026-12-02 已決定以下第 1 到 8 點全部採建議。
 
-1. 產線預設交付哪個變體：建議 GUI 版當作預設雙擊對象，console 版放在同一個 zip 供除錯與 `-check` 使用。狀態：已決定，GUI 版當預設；GUI 版尚未實作。
-2. 檔名：建議 GUI 版沿用現有檔名，console 版加 `-console`；另一個選項是 GUI 版另取新檔名。狀態：已決定，GUI 版沿用現有檔名、console 版加 `-console`；GUI 版尚未實作。
-3. GUI 版的強制停止：建議不提供。替代選項有畫面上的停止按鈕（必須等 security-01 完成）或系統匣圖示（工作量大）。狀態：已決定，GUI 版不提供強制停止；GUI 版尚未實作。
+1. 產線預設交付哪個變體：建議 GUI 版當作預設雙擊對象，console 版放在同一個 zip 供除錯與 `-check` 使用。狀態：已決定，GUI 版當預設；已合併於 PR 75（PR6），VM 驗證尚未進行。
+2. 檔名：建議 GUI 版沿用現有檔名，console 版加 `-console`；另一個選項是 GUI 版另取新檔名。狀態：已決定，GUI 版沿用現有檔名、console 版加 `-console`；已合併於 PR 75（PR6），VM 驗證尚未進行。
+3. GUI 版的強制停止：建議不提供。替代選項有畫面上的停止按鈕（必須等 security-01 完成）或系統匣圖示（工作量大）。狀態：已決定，GUI 版不提供強制停止；已合併於 PR 75（PR6），VM 驗證尚未進行。
 4. 燒錄被截斷後如何處置：建議只提示「請重燒」，不擋操作。另一個選項是在操作員確認提示之前不允許燒錄。狀態：已決定，只提示不擋操作；實作於 PR 71（未確認燒錄的標記與下次啟動的提示）。
 5. A' 遇到 SIGTERM 時要不要保留 app 視窗：
    - 保留：提示當下就看得到，但重新啟動時可能遇到舊視窗佔用 profile 的問題，需要 PR6 的偵測。
