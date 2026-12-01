@@ -171,7 +171,7 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 | `-addr` | loopback 監聽位址，預設 `127.0.0.1:0`（隨機 port）；工廠可固定如 `127.0.0.1:17832`；只接受 IP 字面寫法的 loopback 位址或 `localhost`，其他位址會拒絕啟動；不可用埠 80；以 `localhost` 指定時，實際的位址與印出的網址是 `127.0.0.1`（或 `::1`），請用程式印出的網址開啟，手動輸入 `localhost` 的網址會被拒絕 |
 | `-no-browser` | 只起服務、不開瀏覽器；用主控台印的網址自行開啟，Ctrl+C 停止 |
 | `-version` | 印出版本（`nRF Factory <version> (<commit>, built <date>)`）後結束程式，不開瀏覽器 |
-| `-check` | 檢查 nrfutil、device 命令、J-Link 軟體與連接的 J-Link，逐項印出結果後結束；全部通過結束碼 0，否則 1。nrfutil 的來源規則與啟動時相同，並多印一行採用的來源。前面各項都通過、而且恰好列到一顆 J-Link 時，再以 `nrfutil device device-info` 實際連一次這顆 J-Link（最多等 10 秒）：這一步會經 SWD 讀取目標的識別資訊，不重置、不停住、不寫入目標。可連線且目標有回應為 `[PASS]`；J-Link 列得到但無法連線、或連線逾時為 `[FAIL]`，請重新插拔 J-Link 的 USB（無法連線時並確認沒有其他程式正在使用它）後再檢查；目標沒有回應只印一行 `[INFO]`，不影響結束碼，沒接板子或板子沒上電時屬正常。列到零顆或多顆時不做這一步。不啟動服務、不開瀏覽器，也不寫入目標。輸出的格式見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 A.4 節 |
+| `-check` | 檢查 nrfutil、device 命令、J-Link 軟體與連接的 J-Link，逐項印出結果後結束；全部通過結束碼 0，否則 1。nrfutil 的來源規則與啟動時相同，並多印一行採用的來源。恰好一顆 J-Link 時經 SWD 實際連一次，結果與處置見安裝文件的 A.4 節。不啟動服務、不開瀏覽器。輸出的格式見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 A.4 節 |
 | `-set-nrfutil <路徑>` | 設定正式模式要用的 nrfutil：解析符號連結取得實際路徑，確認是一般檔案與本平台的執行檔、執行一次取得版本，再把路徑與 SHA-256 寫進本帳號的設定檔，印出路徑、雜湊與版本後結束（結束碼 0）。任何一步失敗都印出原因、不寫設定檔、結束碼 1。路徑要寫絕對路徑，相對路徑的符號連結也不接受；Windows 上路徑必須是 .exe 檔。只執行 nrfutil 的版本查詢，不執行 device 命令。釘選的 nrfutil 請放在操作員帳號無法寫入的位置，因為釘選只在啟動時驗證一次。設定檔由程式維護，不要手動編輯。不啟動服務、不開瀏覽器；與 `-check`、`-version`、`-unset-nrfutil` 併用時視為用法錯誤（結束碼 2） |
 | `-unset-nrfutil` | 清除設定的 nrfutil 後結束（結束碼 0）；本來就沒有設定時也以 0 結束並說明。併用規則同 `-set-nrfutil` |
 | `-projects` | 專案根目錄；未指定時依序找執行檔旁與上一層的 `sample` 資料夾，見下方「多專案」 |

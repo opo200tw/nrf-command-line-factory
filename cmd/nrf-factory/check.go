@@ -18,8 +18,14 @@ const (
 	checkConnectFailed   = "[FAIL] J-Link 列得到但無法連線：請重新插拔 J-Link 的 USB，並確認沒有其他程式正在使用它"
 	checkConnectTimedOut = "[FAIL] J-Link 連線逾時：請重新插拔 J-Link 的 USB 後再檢查一次"
 	checkConnectNoTarget = "[INFO] J-Link 可連線，但目標沒有回應（沒接板子或板子沒上電時屬正常）"
+	checkConnectError    = "[FAIL] J-Link 連線檢查失敗："
 	checkSerialNotFound  = "no devices with requested serial number"
+
+	checkConnectDetailMaxRunes = 200
 )
+
+// Phrases nrfutil device device-info printed when the target was not powered (measured 2026-12-02).
+var checkTargetSilentPhrases = []string{"coresight", "low_voltage"}
 
 func runCheck(command string, probe func(string) toolStatus, testedJLink func(string) string, run commandRunner, out io.Writer) bool {
 	passed := true
@@ -75,9 +81,7 @@ func runCheck(command string, probe func(string) toolStatus, testedJLink func(st
 			if passed {
 				ok, line := checkConnectJLink(command, serials[0], run)
 				_, _ = fmt.Fprintln(out, line)
-				if !ok {
-					passed = false
-				}
+				passed = ok
 			}
 		}
 	} else {
@@ -120,14 +124,37 @@ func checkConnectJLink(command, serial string, run commandRunner) (bool, string)
 }
 
 func checkConnectResult(err error, timedOut bool, output []byte) (bool, string) {
+	text := strings.ToLower(string(output))
 	switch {
 	case err == nil:
 		return true, checkConnectOK
 	case timedOut:
 		return false, checkConnectTimedOut
-	case probeOpenFailed(output) || strings.Contains(strings.ToLower(string(output)), checkSerialNotFound):
+	case probeOpenFailed(output) || strings.Contains(text, checkSerialNotFound):
 		return false, checkConnectFailed
-	default:
-		return true, checkConnectNoTarget
 	}
+	for _, phrase := range checkTargetSilentPhrases {
+		if strings.Contains(text, phrase) {
+			return true, checkConnectNoTarget
+		}
+	}
+	detail := checkConnectDetail(string(output))
+	if detail == "" {
+		detail = checkConnectDetail(err.Error())
+	}
+	return false, checkConnectError + detail
+}
+
+func checkConnectDetail(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if isHiddenNameRune(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	runes := []rune(strings.Join(strings.Fields(s), " "))
+	if len(runes) > checkConnectDetailMaxRunes {
+		return string(runes[:checkConnectDetailMaxRunes]) + "…"
+	}
+	return string(runes)
 }

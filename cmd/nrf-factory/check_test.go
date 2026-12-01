@@ -127,6 +127,8 @@ func TestRunCheckJLinkConnect(t *testing.T) {
 		{"serial gone", fakeList{infoOutput: "Error: No devices with requested serial number(s) or trait(s) found\n", infoErr: exit1}, false, checkConnectFailed},
 		{"timed out", fakeList{infoBlock: true}, false, checkConnectTimedOut},
 		{"target unpowered", fakeList{infoOutput: "Error: Failed to configure Coresight (LOW_VOLTAGE)\n", infoErr: exit1}, true, checkConnectNoTarget},
+		{"start failure", fakeList{infoErr: errors.New("fork/exec /opt/nrfutil: no such file or directory")}, false, checkConnectError + "fork/exec /opt/nrfutil: no such file or directory"},
+		{"unknown message", fakeList{infoOutput: "Error: something new\n  caused by: plugin crashed\n", infoErr: exit1}, false, checkConnectError + "Error: something new caused by: plugin crashed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -165,15 +167,14 @@ func TestCheckConnectResult(t *testing.T) {
 		wantOK   bool
 		want     string
 	}{
-		{"success", nil, false, "", true, checkConnectOK},
 		{"success with warning text", nil, false, "Cannot connect to the probe/programmer\n", true, checkConnectOK},
-		{"cannot connect", exit1, false, "[error] Cannot connect to the probe/programmer", false, checkConnectFailed},
-		{"no emulator", exit1, false, "No emulator with connection info", false, checkConnectFailed},
-		{"serial not found", exit1, false, "No devices with requested serial number(s) or trait(s) found", false, checkConnectFailed},
-		{"timeout", exit1, true, "", false, checkConnectTimedOut},
 		{"timeout after open failure text", exit1, true, "Cannot connect to the probe/programmer", false, checkConnectTimedOut},
-		{"low voltage", exit1, false, "Failed to configure Coresight: LOW_VOLTAGE", true, checkConnectNoTarget},
-		{"silent failure", exit1, false, "", true, checkConnectNoTarget},
+		{"open failure beats target phrase", exit1, false, "Cannot connect to the probe/programmer; coresight", false, checkConnectFailed},
+		{"coresight only", exit1, false, "failed to configure CORESIGHT", true, checkConnectNoTarget},
+		{"low voltage only", exit1, false, "status: low_voltage", true, checkConnectNoTarget},
+		{"silent failure", exit1, false, "", false, checkConnectError + "exit status 1"},
+		{"control characters", exit1, false, "bad\x1b[31m\tline\r\nnext‮", false, checkConnectError + "bad [31m line next"},
+		{"long output", exit1, false, strings.Repeat("x", checkConnectDetailMaxRunes+5), false, checkConnectError + strings.Repeat("x", checkConnectDetailMaxRunes) + "…"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

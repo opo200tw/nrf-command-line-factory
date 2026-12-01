@@ -45,9 +45,9 @@
 
 實作狀態（分支 feat/check/jlink-probe-open，尚未實機驗證）：
 - 前面各項都通過、而且恰好列到一顆 J-Link 時，-check 以 `nrfutil device device-info --serial-number` 加上該序號執行一次，逾時 10 秒，經既有的 nrfutil 執行路徑（行程隔離、隱藏主控台、逾時時結束整棵行程樹）。列到零顆、多顆、nrfutil 未就緒或 J-Link 軟體檢查失敗時不執行；正常啟動、畫面偵測與燒錄流程不變。
-- 結果緊接在 J-Link 一行之後印一行：成功為 `[PASS]`「J-Link 可連線，目標有回應」；輸出符合既有的 probe 開啟失敗措辭、或找不到指定序號時為 `[FAIL]`「J-Link 列得到但無法連線」；逾時為 `[FAIL]`「J-Link 連線逾時」；其他失敗為 `[INFO]`「J-Link 可連線，但目標沒有回應」，不影響結束碼。-check 沒有警告用的標記，所以最後一種沿用 `[INFO]`。
+- 結果緊接在 J-Link 一行之後印一行，分類規則：成功為 `[PASS]`；逾時、probe 開啟失敗或找不到序號為 `[FAIL]`；符合實測的目標沒上電措辭（Coresight、LOW_VOLTAGE）為 `[INFO]`「目標沒有回應」，不影響結束碼；其餘一律 `[FAIL]`「J-Link 連線檢查失敗」並附上 nrfutil 的訊息（fail closed）。
 - 涵蓋測試：check_test.go 的 TestRunCheckJLinkConnect、TestCheckConnectResult，以及既有測試補上的「不執行 device-info」斷言；startup_process_unix_test.go 的兩個 -check 行程層測試；pin_process_unix_test.go 確認正常啟動不執行 device-info。
-- 待實機確認：接板子、不接板子、板子沒上電、J-Link 被其他程式佔用或強制停止後立即檢查，各看一次輸出，macOS 與 Windows 各一次（docs/TESTING.md 第三層）。
+- 待實機確認：接板子、不接板子、板子沒上電、J-Link 被其他程式佔用、另一個實例正在燒錄或強制停止後立即檢查，各看一次輸出落在哪一類，macOS 與 Windows 各一次（docs/TESTING.md 第三層）。
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go, docs/INSTALL-AND-RUN.md

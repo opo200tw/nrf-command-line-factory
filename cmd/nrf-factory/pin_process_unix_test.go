@@ -225,6 +225,7 @@ case "$1 $2" in
       echo "nrfutil-device 2.8.0"
     fi ;;
   "device list") echo '{"type":"info","data":{"devices":[{"serialNumber":"FAKE0001","traits":{"jlink":true}}]}}' ;;
+  "device device-info") echo "Error: Failed to configure Coresight (LOW_VOLTAGE)" >&2; exit 1 ;;
   *) exit 2 ;;
 esac
 `)
