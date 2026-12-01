@@ -919,7 +919,7 @@ func (e *readbackProtectedError) Unwrap() error { return e.err }
 
 const protectedNoProfileMessage = "目標的開機區受保護，需要整片抹除：請建立專案設定檔並把 erase 設為 all 後重新燒錄"
 
-const erasedNotice = "；目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄"
+const erasedNotice = "；目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄；重燒若仍失敗，可能需要由工程人員執行 nrfutil device recover"
 
 type erasedError struct{ err error }
 
