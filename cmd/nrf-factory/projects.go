@@ -39,11 +39,17 @@ var projectIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 // project is one firmware project loaded from its project profile. The zero
 // value is the implicit default project used when no profile is loaded.
 type project struct {
-	id      string
-	name    string
-	side    []sideRule
-	version []*regexp.Regexp
+	id       string
+	name     string
+	side     []sideRule
+	version  []*regexp.Regexp
+	eraseAll bool
 }
+
+const (
+	eraseRanges = "ranges"
+	eraseAll    = "all"
+)
 
 // projectFile is the on-disk project profile. Unknown fields are ignored so
 // later schema additions do not break older builds.
@@ -52,6 +58,7 @@ type projectFile struct {
 	Name    string          `json:"name"`
 	Side    json.RawMessage `json:"side"`
 	Version json.RawMessage `json:"version"`
+	Erase   json.RawMessage `json:"erase"`
 }
 
 type versionFile struct {
@@ -157,7 +164,29 @@ func loadProject(dir, id string) (project, string, bool) {
 	if !ok {
 		return project{}, projectWarning(id, "version 規則不合規定"), false
 	}
-	return project{id: id, name: name, side: rules, version: patterns}, "", true
+	all, ok := parseErasePolicy(profile.Erase)
+	if !ok {
+		return project{}, projectWarning(id, "erase 只能是 ranges 或 all"), false
+	}
+	return project{id: id, name: name, side: rules, version: patterns, eraseAll: all}, "", true
+}
+
+// parseErasePolicy treats an explicit null like any other non-string: invalid.
+func parseErasePolicy(raw json.RawMessage) (all, ok bool) {
+	if len(raw) == 0 {
+		return false, true
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return false, false
+	}
+	switch value {
+	case eraseRanges:
+		return false, true
+	case eraseAll:
+		return true, true
+	}
+	return false, false
 }
 
 // parseVersionPatterns returns nil for an absent or null version; ok is false

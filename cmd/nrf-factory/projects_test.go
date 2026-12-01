@@ -332,6 +332,68 @@ func TestLoadProjectsRejectsInvalidVersion(t *testing.T) {
 	}
 }
 
+func TestLoadProjectsErasePolicy(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "erase-all", `{"schema":1,"name":"All","erase":"all"}`)
+	writeProject(t, root, "erase-ranges", `{"schema":1,"name":"Ranges","erase":"ranges"}`)
+	writeProject(t, root, "no-erase", `{"schema":1,"name":"None"}`)
+
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %q", warnings)
+	}
+	want := []project{
+		{id: "erase-all", name: "All", eraseAll: true},
+		{id: "erase-ranges", name: "Ranges"},
+		{id: "no-erase", name: "None"},
+	}
+	if !reflect.DeepEqual(projects, want) {
+		t.Fatalf("projects = %+v, want %+v", projects, want)
+	}
+}
+
+func TestLoadProjectsRejectsInvalidErase(t *testing.T) {
+	cases := map[string]string{
+		"upper-all":    `"ALL"`,
+		"title-ranges": `"Ranges"`,
+		"empty":        `""`,
+		"spaced":       `" all"`,
+		"unknown":      `"chip"`,
+		"null":         `null`,
+		"number":       `1`,
+		"boolean":      `true`,
+		"array":        `["all"]`,
+		"object":       `{"mode":"all"}`,
+		"nrfutil-args": `"all --serial-number 1"`,
+	}
+
+	root := t.TempDir()
+	writeProject(t, root, "good", `{"schema":1,"name":"Good","erase":"all"}`)
+	for id, erase := range cases {
+		writeProject(t, root, id, `{"schema":1,"name":"N","erase":`+erase+`}`)
+	}
+
+	projects, warnings := loadProjects(root)
+	if want := []project{{id: "good", name: "Good", eraseAll: true}}; !reflect.DeepEqual(projects, want) {
+		t.Fatalf("projects = %+v, want %+v", projects, want)
+	}
+	if len(warnings) != len(cases) {
+		t.Fatalf("got %d warnings, want %d: %q", len(warnings), len(cases), warnings)
+	}
+	for id := range cases {
+		want := projectWarning(id, "erase 只能是 ranges 或 all")
+		found := false
+		for _, warning := range warnings {
+			if warning == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no warning %q in %q", want, warnings)
+		}
+	}
+}
+
 func TestLoadProjectsMissingRoot(t *testing.T) {
 	for _, root := range []string{"", filepath.Join(t.TempDir(), "absent")} {
 		projects, warnings := loadProjects(root)

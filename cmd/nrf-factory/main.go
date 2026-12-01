@@ -102,6 +102,7 @@ type projectState struct {
 	RightCount       int    `json:"rightCount"`
 	SideDetection    bool   `json:"sideDetection"`
 	VersionDetection bool   `json:"versionDetection"`
+	Erase            string `json:"erase"`
 }
 
 type snapshot struct {
@@ -398,12 +399,15 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	if versionMessage != "" {
 		_ = stream.event("info", versionMessage, false, false, nil)
 	}
+	if target.eraseAll {
+		_ = stream.event("info", "此專案燒錄前會整片抹除", false, false, nil)
+	}
 
 	// Hardware writes must finish once started. a.busy prevents re-entry,
 	// while the timeout still places an upper bound on the operation.
 	ctx, cancel := a.opContext(flashTimeout)
 	defer cancel()
-	err = a.program(ctx, stream, tempPath)
+	err = a.program(ctx, stream, tempPath, target.eraseAll)
 	_ = stream.flushPending()
 
 	success := err == nil
@@ -699,7 +703,7 @@ func saveToolBinary(file io.Reader, header *multipart.FileHeader) (string, error
 	return path, nil
 }
 
-func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string) error {
+func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string, eraseAll bool) error {
 	command := a.currentCommand()
 	var discovery bytes.Buffer
 	listArgs := []string{"device", "list", "--traits", "jlink", "--json"}
@@ -724,17 +728,52 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 
 	serial := serials[0]
 	_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
+	if eraseAll {
+		_, _ = io.WriteString(output, "整片抹除…\n")
+		eraseArgs := []string{"device", "erase", "--all", "--serial-number", serial}
+		if err := a.run(ctx, command, eraseArgs, output); err != nil {
+			return fmt.Errorf("nrfutil erase: %w", err)
+		}
+	}
 	args := []string{
 		"device", "program",
 		"--serial-number", serial,
 		"--firmware", firmwarePath,
 		"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM",
 	}
-	if err := a.run(ctx, command, args, output); err != nil {
-		return fmt.Errorf("nrfutil program: %w", err)
+	var tail tailBuffer
+	if err := a.run(ctx, command, args, io.MultiWriter(&tail, output)); err != nil {
+		err = fmt.Errorf("nrfutil program: %w", err)
+		if !eraseAll && strings.Contains(strings.ToLower(tail.String()), "is in a protected") {
+			return protectedRegionError{err: err}
+		}
+		return err
 	}
 	return nil
 }
+
+type protectedRegionError struct{ err error }
+
+func (e protectedRegionError) Error() string {
+	return "目標的開機區受保護，需要整片抹除：請在專案設定檔把 erase 設為 all 後重新燒錄"
+}
+
+func (e protectedRegionError) Unwrap() error { return e.err }
+
+const tailBufferLimit = 64 << 10
+
+// tailBuffer keeps only the last tailBufferLimit bytes written to it.
+type tailBuffer struct{ data []byte }
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.data = append(b.data, p...)
+	if extra := len(b.data) - tailBufferLimit; extra > 0 {
+		b.data = append(b.data[:0], b.data[extra:]...)
+	}
+	return len(p), nil
+}
+
+func (b *tailBuffer) String() string { return string(b.data) }
 
 func (a *app) beginFlash() bool {
 	a.mu.Lock()
@@ -804,7 +843,11 @@ func (a *app) currentSnapshot() snapshot {
 		Version:     version,
 	}
 	for i, p := range a.projects {
-		state.Projects[i] = projectState{ID: p.id, Name: p.name, LeftCount: p.leftCount, RightCount: p.rightCount, SideDetection: len(p.side) > 0, VersionDetection: len(p.version) > 0}
+		erase := eraseRanges
+		if p.eraseAll {
+			erase = eraseAll
+		}
+		state.Projects[i] = projectState{ID: p.id, Name: p.name, LeftCount: p.leftCount, RightCount: p.rightCount, SideDetection: len(p.side) > 0, VersionDetection: len(p.version) > 0, Erase: erase}
 		state.LeftCount += p.leftCount
 		state.RightCount += p.rightCount
 	}

@@ -322,7 +322,7 @@ func TestDefaultProjectWithoutProfiles(t *testing.T) {
 
 	events := flashOK(t, application, projectFlashRequest(t, "", "R", "fw.hex", ":00000001FF\n"))
 	state := *events[len(events)-1].State
-	want := []projectState{{ID: "", Name: "", LeftCount: 0, RightCount: 1}}
+	want := []projectState{{ID: "", Name: "", LeftCount: 0, RightCount: 1, Erase: "ranges"}}
 	if !reflect.DeepEqual(state.Projects, want) {
 		t.Fatalf("projects = %+v, want %+v", state.Projects, want)
 	}
@@ -333,7 +333,7 @@ func TestDefaultProjectWithoutProfiles(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	application.handleState(recorder, httptest.NewRequest(http.MethodGet, "/api/state", nil))
 	body := recorder.Body.String()
-	if !strings.Contains(body, `"projects":[{"id":"","name":"","leftCount":0,"rightCount":1,"sideDetection":false,"versionDetection":false}]`) {
+	if !strings.Contains(body, `"projects":[{"id":"","name":"","leftCount":0,"rightCount":1,"sideDetection":false,"versionDetection":false,"erase":"ranges"}]`) {
 		t.Fatalf("state body = %s", body)
 	}
 	if strings.Contains(body, "projectWarnings") {
