@@ -29,7 +29,7 @@ func TestFlashEndpointReportsJLinkCountErrors(t *testing.T) {
 			shortenJLinkSettle(t, 100*time.Millisecond, 10*time.Millisecond)
 			runner := &scriptedListRunner{lists: []string{tc.list}}
 			application := newApp("nrfutil", runner.run, true, "ready")
-			application.leftCount, application.rightCount = 4, 7
+			application.projects[0].leftCount, application.projects[0].rightCount = 4, 7
 
 			recorder := httptest.NewRecorder()
 			application.handleFlash(recorder, flashRequest(t, "L", "app.hex", ":00000001FF\n"))

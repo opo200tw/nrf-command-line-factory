@@ -21,7 +21,7 @@ func TestHandlersRejectWrongMethod(t *testing.T) {
 		probeCalls.Add(1)
 		return toolStatus{}
 	}
-	application.leftCount, application.rightCount = 2, 3
+	application.projects[0].leftCount, application.projects[0].rightCount = 2, 3
 	handler := application.routes()
 
 	post := []string{http.MethodGet, http.MethodPut, http.MethodDelete, http.MethodPatch}
