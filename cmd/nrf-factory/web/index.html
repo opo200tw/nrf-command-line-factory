@@ -777,7 +777,7 @@
         applyStationState();
         fileHint.textContent = message;
         appendLog(`${file.name}：${message}`, "error");
-      } else if (failed) {
+      } else if (failed && sideDetection) {
         const notice = "無法判定側別，燒錄時仍會檢查";
         fileHint.textContent = `${fileSizeHint(file)} · ${notice}`;
         appendLog(`${file.name}：${notice}`);
