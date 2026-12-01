@@ -6,7 +6,8 @@ import path from "node:path";
 // The Go app serves the embedded web/index.html. We run it with -no-browser on a
 // fixed loopback port and let each test intercept /api/* so no nrfutil / J-Link
 // hardware is required. -dev keeps the tool upload open for real-backend.spec.ts. `exec` replaces the build shell with the binary so
-// Playwright's teardown kills the server process directly.
+// Playwright's teardown kills the server process directly. NRF_FACTORY_CONFIG_DIR
+// keeps the server off the developer's real station config.
 const HOST = "127.0.0.1";
 const PORT = 17832;
 const baseURL = `http://${HOST}:${PORT}`;
@@ -40,6 +41,7 @@ export default defineConfig({
     env: {
       ...process.env,
       NRF_FACTORY_STATE_DIR: STATE_DIR,
+      NRF_FACTORY_CONFIG_DIR: "tests/.bin/config",
     } as Record<string, string>,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

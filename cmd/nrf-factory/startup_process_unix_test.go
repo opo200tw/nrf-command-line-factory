@@ -26,7 +26,7 @@ func runAppToExit(t *testing.T, env []string, limit time.Duration, args ...strin
 	t.Helper()
 	cmd := exec.Command(buildApp(t), args...)
 	cmd.Dir = t.TempDir()
-	cmd.Env = append(append(os.Environ(), "NRF_FACTORY_STATE_DIR="+t.TempDir()), env...)
+	cmd.Env = append(appTestEnv(t), env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout := &syncBuffer{}
 	stderr := &syncBuffer{}
@@ -60,6 +60,31 @@ func runAppToExit(t *testing.T, env []string, limit time.Duration, args ...strin
 		result <- exitedApp{code: code, stdout: stdout.String(), stderr: stderr.String()}
 	}()
 	return cmd, result
+}
+
+// appTestEnv is the environment for a launched app: the test's own, with the
+// station config and the state directory pointed at empty per-test
+// directories so the developer's real config, logs and markers are never read
+// or written. Later entries override it.
+func appTestEnv(t *testing.T) []string {
+	t.Helper()
+	return append(os.Environ(), configDirEnv+"="+t.TempDir(), "NRF_FACTORY_STATE_DIR="+t.TempDir())
+}
+
+// pinForProcessTest writes a station config pinning tool and returns its
+// directory, for NRF_FACTORY_CONFIG_DIR. Writing it directly skips the
+// -set-nrfutil header check, which a shell script cannot pass.
+func pinForProcessTest(t *testing.T, tool string) string {
+	t.Helper()
+	sum, err := hashFile(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := saveStationConfig(filepath.Join(dir, configFileName), stationConfig{NRFUtil: &pinnedNRFUtil{Path: tool, SHA256: sum}}); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func writeScript(t *testing.T, path, body string) {
@@ -159,6 +184,7 @@ func TestCheckModeDoesNotServeOrOpenBrowser(t *testing.T) {
 			wantCode: 0,
 			want: []string{
 				"[INFO] 開發者模式：非生產設定",
+				"[INFO] nrfutil 來源：NRFUTIL_PATH",
 				"[PASS] nrfutil：{script} · nrfutil 8.0.0",
 				"[PASS] nrfutil device：nrfutil-device 2.8.0",
 				"[PASS] J-Link 軟體：V9.24a",
@@ -173,6 +199,7 @@ func TestCheckModeDoesNotServeOrOpenBrowser(t *testing.T) {
 			wantCode: 1,
 			want: []string{
 				"[INFO] 開發者模式：非生產設定",
+				"[INFO] nrfutil 來源：NRFUTIL_PATH",
 				"[PASS] nrfutil：{script} · nrfutil 8.0.0",
 				"[FAIL] nrfutil device：缺少 nrfutil device command；請執行 nrfutil install device",
 				"[FAIL] J-Link 軟體：無法檢查（nrfutil 未就緒）",
@@ -260,11 +287,15 @@ esac
 	}
 }
 
-// ignoredNRFUtilPathEnv puts a working fake nrfutil and JLinkExe on PATH and
-// points NRFUTIL_PATH at a second script that only records that it ran.
+// ignoredNRFUtilPathEnv puts a working fake nrfutil and JLinkExe on PATH, pins
+// that nrfutil in the station config (production mode does not adopt PATH),
+// and points NRFUTIL_PATH at a second script that only records that it ran.
 func ignoredNRFUtilPathEnv(t *testing.T) (env []string, onPath, envMarker string) {
 	t.Helper()
-	binDir := t.TempDir()
+	binDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	onPath = filepath.Join(binDir, "nrfutil")
 	writeScript(t, onPath, `case "$1 $2" in
   "--version "*) echo "nrfutil 8.0.0" ;;
@@ -286,6 +317,7 @@ esac
 exit 2
 `)
 	env = []string{
+		configDirEnv + "=" + pinForProcessTest(t, onPath),
 		"NRFUTIL_PATH=" + envScript,
 		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"NRF_FACTORY_PROFILE=" + filepath.Join(t.TempDir(), "profile"),
@@ -308,6 +340,7 @@ func TestCheckModeIgnoresNRFUtilPathWithoutDev(t *testing.T) {
 	}
 	want := strings.Join([]string{
 		"[INFO] 已忽略 NRFUTIL_PATH（需 -dev）",
+		"[INFO] nrfutil 來源：釘選（設定檔）",
 		"[PASS] nrfutil：" + onPath + " · nrfutil 8.0.0",
 		"[PASS] nrfutil device：nrfutil-device 2.8.0",
 		"[PASS] J-Link 軟體：V9.24a",
@@ -331,7 +364,7 @@ func TestServerWithoutDevIgnoresNRFUtilPathAndRefusesToolUpload(t *testing.T) {
 
 	cmd := exec.Command(buildApp(t), "-no-browser", "-addr", "127.0.0.1:0")
 	cmd.Dir = t.TempDir()
-	cmd.Env = append(append(os.Environ(), "NRF_FACTORY_STATE_DIR="+t.TempDir()), env...)
+	cmd.Env = append(appTestEnv(t), env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout := &syncBuffer{}
 	stderr := &syncBuffer{}
