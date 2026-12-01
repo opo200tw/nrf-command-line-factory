@@ -92,31 +92,39 @@ func (b *syncBuffer) String() string {
 }
 
 type runningApp struct {
-	t       *testing.T
-	cmd     *exec.Cmd
-	url     string
-	fakeDir string
-	tempDir string
-	console *syncBuffer
-	output  *os.File
-	exited  chan error
+	t        *testing.T
+	cmd      *exec.Cmd
+	url      string
+	fakeDir  string
+	tempDir  string
+	stateDir string
+	console  *syncBuffer
+	output   *os.File
+	exited   chan error
 }
 
 // startApp launches the binary as the leader of its own process group, the
 // position it has when started from an interactive shell.
 func startApp(t *testing.T, writeSeconds string) *runningApp {
 	t.Helper()
-	return launchApp(t, writeSeconds, false)
+	return launchApp(t, writeSeconds, false, t.TempDir())
+}
+
+// startAppWithState is startApp with a state directory shared across
+// restarts, so markers left by one run are seen by the next.
+func startAppWithState(t *testing.T, writeSeconds, stateDir string) *runningApp {
+	t.Helper()
+	return launchApp(t, writeSeconds, false, stateDir)
 }
 
 // startAppOnPipe is startApp with stdout and stderr both on one pipe, as in
 // `nrf-factory 2>&1 | tee log`; closeOutput then plays the reader dying.
 func startAppOnPipe(t *testing.T, writeSeconds string) *runningApp {
 	t.Helper()
-	return launchApp(t, writeSeconds, true)
+	return launchApp(t, writeSeconds, true, t.TempDir())
 }
 
-func launchApp(t *testing.T, writeSeconds string, sharedPipe bool) *runningApp {
+func launchApp(t *testing.T, writeSeconds string, sharedPipe bool, stateDir string) *runningApp {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds and runs the real binary; skipped with -short")
@@ -136,6 +144,7 @@ func launchApp(t *testing.T, writeSeconds string, sharedPipe bool) *runningApp {
 		"FAKE_DIR="+fakeDir,
 		"FAKE_SECONDS="+writeSeconds,
 		"TMPDIR="+tempDir,
+		"NRF_FACTORY_STATE_DIR="+stateDir,
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	console := &syncBuffer{}
@@ -164,7 +173,7 @@ func launchApp(t *testing.T, writeSeconds string, sharedPipe bool) *runningApp {
 	if outputWriter != nil {
 		outputWriter.Close()
 	}
-	app := &runningApp{t: t, cmd: cmd, fakeDir: fakeDir, tempDir: tempDir, console: console, output: output, exited: make(chan error, 1)}
+	app := &runningApp{t: t, cmd: cmd, fakeDir: fakeDir, tempDir: tempDir, stateDir: stateDir, console: console, output: output, exited: make(chan error, 1)}
 	t.Cleanup(func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		for _, level := range treeLevels {
@@ -505,6 +514,7 @@ func TestNonLoopbackAddrRefusesToStart(t *testing.T) {
 		"FAKE_DIR="+fakeDir,
 		"FAKE_SECONDS=1",
 		"TMPDIR="+t.TempDir(),
+		"NRF_FACTORY_STATE_DIR="+t.TempDir(),
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout := &syncBuffer{}

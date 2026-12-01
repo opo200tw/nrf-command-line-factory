@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -187,7 +188,7 @@ func TestDetectVersionBoundedTimesOut(t *testing.T) {
 	calls := stallVersionDetector(t, 10*time.Millisecond)
 	img := sideTestImage(t, []byte("SIDE=R FWVER=1.2.3"))
 	stalled := new(atomic.Bool)
-	if status, version := detectVersionBounded(img, project{name: "逾時", version: []*regexp.Regexp{fwverPattern}}, stalled); status != versionStatusTimeout || version != "" {
+	if status, version := detectVersionBounded(img, project{name: "逾時", version: []*regexp.Regexp{fwverPattern}}, stalled, os.Stdout); status != versionStatusTimeout || version != "" {
 		t.Fatalf("got %s/%q, want timeout", status, version)
 	}
 	if calls.Load() != 1 {
@@ -198,7 +199,7 @@ func TestDetectVersionBoundedTimesOut(t *testing.T) {
 	}
 
 	target := project{side: []sideRule{textRule}, version: []*regexp.Regexp{fwverPattern}}
-	got := inspectFirmware(strings.NewReader(sideHex("SIDE=R FWVER=1.2.3")), target, new(atomic.Bool))
+	got := inspectFirmware(strings.NewReader(sideHex("SIDE=R FWVER=1.2.3")), target, new(atomic.Bool), os.Stdout)
 	want := inspectResult{sideResult{Status: sideStatusDetected, Side: "R", Message: "韌體判定為 R 側"}, versionStatusTimeout, ""}
 	if got != want {
 		t.Fatalf("inspect = %+v, want %+v", got, want)
@@ -223,7 +224,7 @@ func TestDetectVersionAbortStopsAfterCurrentSearch(t *testing.T) {
 		t.Fatalf("segments = %d, want 2", len(img.segments))
 	}
 	target := project{name: "中止", version: []*regexp.Regexp{fwverPattern, altVerPattern}}
-	if status, _ := detectVersionBounded(img, target, new(atomic.Bool)); status != versionStatusTimeout {
+	if status, _ := detectVersionBounded(img, target, new(atomic.Bool), os.Stdout); status != versionStatusTimeout {
 		t.Fatalf("status = %s, want timeout", status)
 	}
 	close(release)
@@ -238,11 +239,11 @@ func TestDetectVersionBoundedBreakerSkipsLaterCalls(t *testing.T) {
 	img := sideTestImage(t, []byte("FWVER=1.2.3"))
 	target := project{name: "慢", version: []*regexp.Regexp{fwverPattern}}
 	stalled := new(atomic.Bool)
-	if status, _ := detectVersionBounded(img, target, stalled); status != versionStatusTimeout {
+	if status, _ := detectVersionBounded(img, target, stalled, os.Stdout); status != versionStatusTimeout {
 		t.Fatalf("first: status = %s, want timeout", status)
 	}
 	for i := 0; i < 3; i++ {
-		if status, version := detectVersionBounded(img, target, stalled); status != versionStatusTimeout || version != "" {
+		if status, version := detectVersionBounded(img, target, stalled, os.Stdout); status != versionStatusTimeout || version != "" {
 			t.Fatalf("call %d: got %s/%q, want timeout", i, status, version)
 		}
 	}
@@ -258,7 +259,7 @@ func TestDetectVersionBoundedSkipsWhenSlotsFull(t *testing.T) {
 	}
 	img := sideTestImage(t, []byte("FWVER=1.2.3"))
 	stalled := new(atomic.Bool)
-	status, version := detectVersionBounded(img, project{name: "忙碌", version: []*regexp.Regexp{fwverPattern}}, stalled)
+	status, version := detectVersionBounded(img, project{name: "忙碌", version: []*regexp.Regexp{fwverPattern}}, stalled, os.Stdout)
 	for i := 0; i < cap(versionSlots); i++ {
 		<-versionSlots
 	}
@@ -283,7 +284,7 @@ func TestDetectVersionBoundedRecoversPanic(t *testing.T) {
 	img := sideTestImage(t, []byte("FWVER=1.2.3"))
 	stalled := new(atomic.Bool)
 	for i := 0; i < cap(versionSlots)+2; i++ {
-		if status, version := detectVersionBounded(img, project{name: "崩潰", version: []*regexp.Regexp{fwverPattern}}, stalled); status != versionStatusUnknown || version != "" {
+		if status, version := detectVersionBounded(img, project{name: "崩潰", version: []*regexp.Regexp{fwverPattern}}, stalled, os.Stdout); status != versionStatusUnknown || version != "" {
 			t.Fatalf("call %d: got %s/%q, want unknown", i, status, version)
 		}
 	}
@@ -298,7 +299,7 @@ func TestDetectVersionBoundedRecoversPanic(t *testing.T) {
 func TestDetectVersionBoundedReturnsResult(t *testing.T) {
 	img := sideTestImage(t, []byte("FWVER=1.2.3"))
 	for i := 0; i < cap(versionSlots)+2; i++ {
-		if status, version := detectVersionBounded(img, project{version: []*regexp.Regexp{fwverPattern}}, new(atomic.Bool)); status != versionStatusDetected || version != "1.2.3" {
+		if status, version := detectVersionBounded(img, project{version: []*regexp.Regexp{fwverPattern}}, new(atomic.Bool), os.Stdout); status != versionStatusDetected || version != "1.2.3" {
 			t.Fatalf("call %d: got %s/%q, want detected 1.2.3", i, status, version)
 		}
 	}

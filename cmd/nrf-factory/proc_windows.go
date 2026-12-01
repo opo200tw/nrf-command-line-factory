@@ -39,6 +39,12 @@ func isolateCommand(cmd *exec.Cmd) {
 	}
 }
 
+// hideConsole keeps a console tool from opening a visible console window when
+// our own process has none, as in a GUI build.
+func hideConsole(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow, HideWindow: true}
+}
+
 // killCommandTree kills nrfutil and every process it started. taskkill /T walks
 // the tree; a plain Process.Kill would end only the launcher.
 func killCommandTree(cmd *exec.Cmd) error {
@@ -48,7 +54,7 @@ func killCommandTree(cmd *exec.Cmd) error {
 	ctx, cancel := context.WithTimeout(context.Background(), taskkillTimeout)
 	defer cancel()
 	kill := exec.CommandContext(ctx, taskkillPath(), "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid))
-	kill.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow, HideWindow: true}
+	hideConsole(kill)
 	if err := kill.Run(); err != nil {
 		return cmd.Process.Kill()
 	}

@@ -17,13 +17,13 @@
 | 要送進 VM 的 PowerShell 指令預檢 | 在 Mac 的 pwsh 剖析或執行同一段文字；用 pwsh 解開 `-EncodedCommand` 的字串確認內容 | 1 Mac | 只檢查語法、引用與編碼，不能取代 Windows 上的執行結果 |
 | Windows 上的 go vet 與整套 go 測試 | CI 的 `windows-test` job，在 GitHub 代管的 Windows runner 跑 `go vet ./...` 與 `go test ./...` | 2 CI | 需要真的 Windows 核心，但不需要桌面 session 或裝置 |
 | Windows 行程樹處理 | 同上，包含在 `windows-test` 內 | 2 CI | 只在 Windows 編譯的測試：取消與逾時時結束整棵行程樹、以隱藏 console 啟動時輸出管線仍正常 |
-| 主控台 Ctrl+C 與關閉主控台視窗 | 在 VM 的互動 session 啟動程式，於主控台按 Ctrl+C、或關閉主控台視窗，閒置與燒錄中各做一次 | 3 VM 或實機 | 需要真的主控台視窗；自動測試中 Ctrl+C 的行程層測試只在 Unix 編譯 |
+| 主控台 Ctrl+C、關閉主控台視窗與其他停止方式 | 在 VM 的互動 session 啟動程式，於主控台按 Ctrl+C、或關閉主控台視窗，閒置與燒錄中各做一次；燒錄中另以其他方式停止，事後以 nrfutil 驗證目標。燒錄中已實測的有關 app 視窗、一次與兩次 Ctrl+C、Ctrl+Break、關閉主控台視窗、taskkill /F、taskkill /F /T、Stop-Process；不帶 /F 的 taskkill 只實測過無效；未驗證的有工作管理員「處理程序」頁的「結束工作」、登出或關機，以及下次啟動時「上次有一筆燒錄沒有得到結果」的提示。結果見 docs/INSTALL-AND-RUN.md 的「Windows 上各種停止方式」 | 3 VM 或實機 | 需要真的主控台視窗；自動測試中 Ctrl+C 的行程層測試只在 Unix 編譯 |
 | app 視窗開啟與關閉的生命週期 | 在 VM 的互動 session 雙擊執行檔，確認瀏覽器以 app 模式開啟，關閉 app 視窗後程式結束；畫面以 `prlctl capture` 取得 | 3 VM 或實機 | 需要互動桌面 session 與真的瀏覽器；`prlctl exec` 起的 GUI 落在看不到的 session 0 |
 | 雙擊啟動的視窗表現與 SmartScreen | 從檔案總管雙擊；分別測試經共享資料夾複製、檔案總管解壓、`Expand-Archive` 解壓的檔案 | 3 VM 或實機 | 牽涉 Mark-of-the-Web、SmartScreen 與主控台主機，只有真的桌面看得到 |
 | Windows 上的工具偵測 | 在 VM 安裝 nrfutil（含 `nrfutil install device`）與 J-Link 後啟動程式，看狀態是否就緒 | 3 VM 或實機 | 需要真的安裝流程與 Windows 版工具 |
 | Windows 上的實機燒錄 | 把 J-Link 切進 VM 後偵測、燒 L、燒 R、清除計數，並以 nrfutil 獨立驗證映像；強制停止與恢復也在這裡做 | 3 VM 或實機 | 需要 USB 裝置與 J-Link 驅動 |
 | 真 nrfutil 與 probe 的行為（任一作業系統） | 接上 J-Link 與目標板實際燒錄：強制停止後 probe 重新列舉的空窗、以 nrfutil 獨立驗證映像、probe 被其他程式佔用時的錯誤 | 3 VM 或實機 | 假 nrfutil 重現不了真工具的多層行程、訊號行為與 probe 的 USB 行為 |
-| 專案設定檔對真實韌體與目標板的結果（任一作業系統） | 用 `-projects` 指向放了專案設定檔的資料夾後啟動：`erase` 為 `all` 的專案實際燒錄，確認先重置、再整片抹除、再燒錄成功；`erase` 為 `all` 的專案在寫入途中強制停止後重燒，至少重複 20 次並記錄整片抹除的失敗率（基準：不先重置時 2026-12-01 在 macOS 實測 52 次裡 8 次，見 docs/PROJECT-PROFILES.md 的「實測：寫入被中止之後的整片抹除」）；開機區受保護的板子在 `ranges` 下出現受保護區的提示、改成 `all` 後能燒；讀取保護狀態下 `ranges`、`all` 與沒有專案設定檔三種情況都出現讀取保護的提示且計數不變，以 nrfutil 手動 recover 之後能恢復燒錄（2026-12-01 已在 macOS 實測通過，見 tickets/flash-05）；逐一選真實韌體檔，確認側別判定與版本樣式讀出的版本正確；燒錄中按鈕的秒數隨時間增加。各訊息的預期文字見 docs/PROJECT-PROFILES.md | 3 VM 或實機 | 抹除與受保護區需要真的 nrfutil 與目標板；側別與版本的結果取決於真實韌體檔的內容，自動測試只用人工產生的 `.hex` |
+| 專案設定檔對真實韌體與目標板的結果（任一作業系統） | 用 `-projects` 指向放了專案設定檔的資料夾後啟動：`erase` 為 `all` 的專案實際燒錄，確認燒錄軌跡在 J-Link 那一行之後出現一次「整片抹除…」、單一步驟燒錄成功；`erase` 為 `all` 的專案在寫入途中強制停止後重燒，至少重複 20 次並記錄失敗率，中止的時間點要涵蓋抹除階段與寫入階段（基準與 1.1.0 流程的失敗率見 docs/PROJECT-PROFILES.md 的「實測：recover 等級的抹除」與「實測：寫入被中止之後的整片抹除」）；開機區受保護的板子在 `ranges` 下出現受保護區的提示、改成 `all` 後能燒；讀取保護狀態下，`all` 的專案直接抹除並燒錄成功，`ranges` 的專案與沒有專案設定檔時出現讀取保護的提示且計數不變；逐一選真實韌體檔，確認側別判定與版本樣式讀出的版本正確；燒錄中按鈕的秒數隨時間增加。各訊息的預期文字見 docs/PROJECT-PROFILES.md | 3 VM 或實機 | 抹除與受保護區需要真的 nrfutil 與目標板；側別與版本的結果取決於真實韌體檔的內容，自動測試只用人工產生的 `.hex` |
 
 ## 第一層：Mac 上就能做
 
@@ -31,6 +31,7 @@
 - 暫存目錄要隔離。程式把上傳的工具存在系統暫存目錄下、以 nrf-factory-tool 開頭的專用目錄（檔名隨機），啟動時會清理暫存目錄裡過期的韌體檔，以及舊版留下的固定檔名 nrf-factory-nrfutil 副本；設定工具的 handler 測試會在暫存目錄建立這種專用目錄。會建立這種專用目錄的測試都已用 main_test.go 的 isolateTemp 把暫存目錄改到測試專屬目錄；啟動清理與行程層測試仍可能碰到系統暫存目錄，所以同一台機器上若有正在執行的 nRF Factory，跑 go 測試前把 TMPDIR 指向一個臨時目錄。
 - 設定檔要隔離。程式從使用者設定目錄下 `nrf-factory` 資料夾的 config.json 讀取設定的 nrfutil，環境變數 `NRF_FACTORY_CONFIG_DIR` 非空時改用它指定的目錄。所有會啟動真執行檔的 go 測試都把它指向測試自己的暫存目錄（startup_process_unix_test.go 的 appTestEnv）；Playwright 啟動的服務指向 tests/.bin/config，real-backend-jlink-count.spec.ts 啟動的實例指向它自己的暫存目錄。自己手動跑 go 測試或啟動程式試驗時，也先把它指向臨時目錄，避免讀到或寫到開發機上真正的設定。跑完可以確認使用者設定目錄下沒有多出 nrf-factory 資料夾。
 - 設定 nrfutil 的行程層測試（pin_process_unix_test.go）會用 go build 編出一個假的 nrfutil 執行檔，因為 `-set-nrfutil` 要求本平台的執行檔頭，shell 腳本過不了；以設定的 nrfutil 啟動服務的測試則直接寫 config.json，可以用 shell 腳本。純函式的部分（設定檔讀寫、`-set-nrfutil` 的檢查、來源解析）在 config_test.go，Windows 上也會執行。
+- 記錄檔目錄要隔離。程式每次執行都在狀態目錄（預設為使用者快取目錄下的 nrf-factory）的 logs 子目錄寫一個記錄檔，並在啟動時刪掉過舊的記錄檔；環境變數 NRF_FACTORY_STATE_DIR 非空時改用它當狀態目錄。會啟動程式的 go 行程層測試、Playwright 的 webServer 與 real-backend-jlink-count.spec.ts 都已把它指到測試自己的暫存目錄，新增會啟動程式的測試也要照做，否則測試會把記錄檔寫進開發者真實的快取目錄，還會在啟動時讀走並刪除開發者真實目錄裡 inflight 子目錄的未確認燒錄標記。在 handler 內的 go 測試不會寫記錄檔。
 - `-short` 會跳過 stop_process_unix_test.go 裡建置並執行真執行檔的 Ctrl+C 測試，這幾項要確認主控台中斷行為時不要加 `-short`。
 - Playwright 固定在 127.0.0.1 的 17832 埠啟動 `-dev -no-browser` 的服務（見 playwright.config.ts）；`-dev` 讓 real-backend.spec.ts 能經過真的上傳 handler。非 CI 環境下會重用已在該埠監聽的行程，所以本機若已有一個舊版 nRF Factory 或上一輪沒結束的服務佔著這個埠，測到的是那個舊行程，不是剛改的程式。跑之前先確認該埠沒有被佔用。
 - 除了 real-backend.spec.ts，Playwright 的測試都攔截自己用到的 `/api/*`，不會進到 Go 的 handler；handler 行為由 go 測試負責。real-backend.spec.ts 不攔截，經過 17832 那個服務真的 handler，只涵蓋不需要 nrfutil 的路徑，不走到燒錄。real-backend-jlink-count.spec.ts 也不攔截，但自己另外以 `-dev` 啟動一個服務實例（隨機埠、暫存目錄獨立），以 NRFUTIL_PATH 指向測試產生的假 nrfutil（NRFUTIL_PATH 只在 `-dev` 有效），讓燒錄走到燒錄前的 J-Link 列舉，驗證零顆與多顆 J-Link 的錯誤從後端一路呈現到畫面；假 nrfutil 只回應版本查詢與 J-Link 列舉，其餘指令一律失敗並留下紀錄，所以不會真的燒錄。它的假 nrfutil 是 shell 腳本，在 Windows 上跳過。
@@ -47,7 +48,7 @@
 - VM 的操作方式與已知的坑在 `my-windows-parallels-verify` skill（repo 內的 .claude/skills 目錄），先前的驗證紀錄在 .docs/reviews/windows-parallels-verification.md 與 .docs/reviews/2026-12-01-hardware-test-and-gaps.md。
 - GUI 相關項目要在 VM 的互動 session 執行。`prlctl exec` 在 service context（session 0）啟動的視窗不會出現在可見的桌面上。
 - 「列舉不到 probe」與「列得到但被佔用」是兩種情況。J-Link 切進 VM 之後，Mac 端的 nrfutil 仍列得到它，只是用不了；要在 Mac 上測「沒有 J-Link」得實際拔線，或改用假 nrfutil（第一層）。反過來，probe 留在 Mac 時 VM 裡就是零顆。
-- 預期的停止與強制停止行為（包含燒錄中關閉主控台視窗的結果）見 README.md 的「啟動」一節，驗證時以那裡的描述為準。
+- 預期的停止與強制停止行為（包含燒錄中關閉主控台視窗的結果）見 README.md 的「啟動」一節；Windows 上燒錄中各種停止方式的實測結果見 docs/INSTALL-AND-RUN.md 的「Windows 上各種停止方式」。驗證時以這兩處的描述為準。
 - 本機 VM 和產線工站不同：它是 ARM64、x64 執行檔經模擬，測試帳號是已提權的系統管理員。2026-12-01 的實機紀錄列出尚未驗過的環境：Windows 10、以 conhost 為主控台主機、原生 x64 的 Windows。這些差異要在結論裡寫明。
 - 依 AGENTS.md，這一層的結果在 PR 中要記錄 Windows 版本、裝置型號、燒錄工具與版本、以及觀察到的結果，並註明哪些測試需要接上 nRF 裝置。不要寫入裝置序號或專有韌體。
 

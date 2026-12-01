@@ -648,6 +648,7 @@
     let selectedProject = null;
     let lastState = null;
     const shownWarnings = new Set();
+    const shownNotices = new Set();
     let inspectSeq = 0;
     let inspectPending = false;
     let inspectBlocked = false;
@@ -752,6 +753,15 @@
           appendLog(warning, "error");
         });
       }
+    }
+
+    function renderNotices(state) {
+      if (!Array.isArray(state.notices)) return;
+      state.notices.forEach(notice => {
+        if (shownNotices.has(notice)) return;
+        shownNotices.add(notice);
+        appendLog(notice, "error");
+      });
     }
 
     // Drop the previous project's firmware so it can't be flashed onto this one.
@@ -896,6 +906,7 @@
       serverOnline = true;
       lastState = state;
       renderProjects(state);
+      renderNotices(state);
       renderCounts();
       toolStatus.classList.toggle("ready", state.toolReady);
       toolMessage.textContent = state.toolMessage;

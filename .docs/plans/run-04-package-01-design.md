@@ -165,11 +165,14 @@ A' 遇到 SIGTERM 時要不要保留 app 視窗，是一個需要決定的取捨
 - 先在 VM 實測 taskkill /F、taskkill /F /T、工作管理員兩種結束方式和 Ctrl+Break，再寫文件。
 - 修改：README 的「啟動」一節、`docs/INSTALL-AND-RUN.md` 的 B.2（補上第 5 點，再加一張停止方式表；明寫「不要用 /T」以及登出或關機前要先等燒錄結束）、`docs/TESTING.md` 第三層的表。
 - 完成 run-04 的 AC1。
+- 狀態（2026-12-02）：`docs/INSTALL-AND-RUN.md` B.2 的「Windows 上各種停止方式」與 `docs/TESTING.md` 第三層的表已寫於 `docs/run/stop-methods` 分支。依據是 2026-12-02 在 Windows 11 VM 的實測（關 app 視窗、一次 Ctrl+C、Ctrl+Break、taskkill /F、taskkill /F /T、Stop-Process），關閉主控台視窗與不帶 /F 的 taskkill 沿用 2026-12-01 的實測。工作管理員「處理程序」頁的「結束工作」與登出或關機沒有實測，文件標為未驗證。README 的「啟動」一節沒有在這個分支更新。上方「各結束方式」表是設計當時的推論，保留原樣；實測結果以 `docs/INSTALL-AND-RUN.md` 為準。
 
 ### PR2 `fix(run): only a second Ctrl+C forces a stop`
 
 - 把 `main()` 從等待結束條件到決定結束碼的停止流程抽成 `runStop`，參數為 app、session、server、`interrupts` 與 `terms` 兩個訊號通道及設定，回傳結束碼，由 `main` 呼叫 `os.Exit`。
 - 分成兩個訊號通道：`interrupts` 只收 `os.Interrupt`，`terms` 收 SIGTERM（Unix 再加 SIGHUP）。
+  - 實際做法（PR 67）：維持單一訊號通道，不拆。拆成兩個通道會讓 Ctrl+C 與其他結束訊號的先後順序遺失，或讓待處理的訊號變多，兩者都會改變現有行為；訊號種類仍可在 `runStop` 內判斷。
+- 註：本節的行為規則（等待中只有 Ctrl+C 會強制停止，其他結束訊號只提示一次）在 main 上已是現況；`runStop` 的抽出見 PR 67。
 - `waitUntilIdle` 只把 `interrupts` 當成強制。SIGTERM 在等待中不會觸發中止。
 - Unix 上的行為變更：連送兩次 SIGTERM 不再強制停止，要寫進 CHANGELOG。
 - 測試：

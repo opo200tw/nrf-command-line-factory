@@ -54,7 +54,14 @@ function startInstance(): { instance: Instance; ready: Promise<void> } {
 
   const child = spawn(BINARY, ["-dev", "-no-browser", "-addr", "127.0.0.1:0", "-projects", projectsDir], {
     cwd: root,
-    env: { ...process.env, NRFUTIL_PATH: script, FAKE_DIR: fakeDir, TMPDIR: tempDir, NRF_FACTORY_CONFIG_DIR: configDir },
+    env: {
+      ...process.env,
+      NRFUTIL_PATH: script,
+      FAKE_DIR: fakeDir,
+      TMPDIR: tempDir,
+      NRF_FACTORY_STATE_DIR: path.join(root, "state"),
+      NRF_FACTORY_CONFIG_DIR: configDir,
+    },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const instance: Instance = { process: child, url: "", root, fakeDir, console: [] };

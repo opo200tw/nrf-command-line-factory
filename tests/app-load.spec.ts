@@ -1,5 +1,8 @@
 import { test, expect } from "@playwright/test";
-import { gotoApp, defaultState, STATE_ROUTE } from "./helpers";
+import { gotoApp, defaultState, STATE_ROUTE, RESET_ROUTE } from "./helpers";
+
+const UNCONFIRMED_NOTICE =
+  "上次有一筆燒錄沒有得到結果（Demo Board、L 側、demo-left.hex、2026-03-04 05:06:07）：程式在燒錄中被結束，目標可能已經寫完也可能沒有，請重新燒錄那一片確認";
 
 // Initial render + tool-status wiring. Owned by the harness; also acts as the
 // smoke test that proves the mock contract (gotoApp / defaultState) works.
@@ -76,5 +79,33 @@ test.describe("app load", () => {
     await expect(page.locator("#flashButton")).toHaveText("開始燒錄 L");
     // Sanity: defaultState is the shared baseline the other specs build on.
     expect(defaultState().leftCount).toBe(0);
+  });
+
+  test("shows an unconfirmed-flash notice once", async ({ page }) => {
+    await gotoApp(page, { notices: [UNCONFIRMED_NOTICE] });
+
+    const line = page.locator(".log-line", { hasText: "上次有一筆燒錄沒有得到結果" });
+    await expect(line).toHaveCount(1);
+    await expect(line).toHaveText(UNCONFIRMED_NOTICE);
+    await expect(line).toHaveClass(/error/);
+    await expect(page.locator("#flashButton")).toHaveText("開始燒錄 L");
+
+    // A later render carrying the same notice must not log it again.
+    await page.route(RESET_ROUTE, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(defaultState({ notices: [UNCONFIRMED_NOTICE] })),
+      }),
+    );
+    await page.locator("#resetButton").click();
+    await expect(page.locator("#terminal")).toContainText("L/R 成功計數已清除");
+    await expect(line).toHaveCount(1);
+  });
+
+  test("shows no unconfirmed-flash notice when there is none", async ({ page }) => {
+    await gotoApp(page);
+    await expect(page.locator("#terminal")).toContainText("系統已啟動");
+    await expect(page.locator(".log-line", { hasText: "上次有一筆燒錄沒有得到結果" })).toHaveCount(0);
   });
 });

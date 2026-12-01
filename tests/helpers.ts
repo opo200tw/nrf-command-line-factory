@@ -34,6 +34,8 @@ export type AppState = {
   toolSource?: "pinned" | "bundled" | "env" | "upload" | "path";
   // True when a pinned nrfutil no longer matches or the config is unreadable.
   toolBlocked?: boolean;
+  // Unconfirmed flashes found at startup; absent when there are none.
+  notices?: string[];
   // Only GET /api/state carries the operation limits.
   flashTimeoutSeconds?: number;
   installTimeoutSeconds?: number;
