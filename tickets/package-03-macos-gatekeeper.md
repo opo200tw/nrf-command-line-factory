@@ -2,10 +2,12 @@
 
 - 階段: Package
 - 優先: P3
-- 狀態: todo
+- 狀態: done
 
 ## 背景
-目前的 macOS 執行檔沒有 Developer ID 簽章，也未 notarize。從網路下載的副本帶有 quarantine 屬性，目前只能靠 xattr 指令或右鍵開啟繞過，這個做法已寫在 README 裡，但仍是暫時性的權宜方案。
+目前的 macOS 執行檔沒有 Developer ID 簽章，也未 notarize。從網路下載的副本帶有 quarantine 屬性，靠 xattr 指令或右鍵開啟繞過，這個做法已寫在 README 與 docs/INSTALL-AND-RUN.md 裡。
+
+決策：採方向 (a)，維持未簽章。沒有 Apple Developer ID，而且 macOS 版只供開發與驗證使用，產線平台是 Windows。之後取得 Developer ID 再重開。
 
 2026-12-01 實測：
 - 執行檔不是完全未簽章，已有 linker 自動加上的 ad-hoc 簽章；spctl 的判定是拒絕，沒有 notarization。
@@ -13,9 +15,9 @@
 - 程式已會自動清掉內附 nrfutil 的 quarantine 屬性。
 
 ## 驗收條件
-- [ ] 評估並決策以下三個方向之一：(a) 維持未簽章並在文件中說明 xattr 操作、(b) 採用 ad-hoc codesign、(c) 採用 Developer ID 簽章並送 notarize
-- [ ] 若採用簽章方案，記錄所用憑證與 codesign / notarytool 的操作步驟
-- [ ] 更新 README 與 docs/INSTALL-AND-RUN.md 反映最終決策
+- [x] 評估並決策以下三個方向之一：(a) 維持未簽章並在文件中說明 xattr 操作、(b) 採用 ad-hoc codesign、(c) 採用 Developer ID 簽章並送 notarize
+- 若採用簽章方案，記錄所用憑證與 codesign / notarytool 的操作步驟（未採用簽章方案，不適用）
+- [x] 更新 README 與 docs/INSTALL-AND-RUN.md 反映最終決策
 
 ## 相關
 - 檔案: README.md, docs/INSTALL-AND-RUN.md

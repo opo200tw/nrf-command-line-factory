@@ -97,7 +97,7 @@ func TestFlashCountsPerProject(t *testing.T) {
 	application := twoProjectApp(t, &calls)
 
 	flashOK(t, application, projectFlashRequest(t, "demo-b", "R", "fw.hex", ":00000001FF\n"))
-	events := flashOK(t, application, projectFlashRequest(t, "", "L", "fw.hex", ":00000001FF\n"))
+	events := flashOK(t, application, projectFlashRequest(t, "demo-a", "L", "fw.hex", ":00000001FF\n"))
 	state := *events[len(events)-1].State
 
 	want := map[string][2]int{"demo-a": {1, 0}, "demo-b": {0, 1}}
@@ -156,10 +156,11 @@ func TestResetPerProject(t *testing.T) {
 	calls := 0
 	application := twoProjectApp(t, &calls)
 	for _, id := range []string{"demo-a", "demo-b"} {
-		if !application.beginFlash() {
+		gen, ok := application.beginFlash()
+		if !ok {
 			t.Fatal("could not start flash")
 		}
-		application.finishProjectFlash(id, "L", true)
+		application.finishProjectFlash(gen, id, "L", true)
 	}
 
 	code, state := resetRequest(t, application, url.Values{"project": {"demo-b"}})
@@ -185,11 +186,12 @@ func TestResetPerProject(t *testing.T) {
 		t.Fatalf("query reset: status = %d, body = %s", recorder.Code, recorder.Body.String())
 	}
 
-	if !application.beginFlash() {
+	gen, ok := application.beginFlash()
+	if !ok {
 		t.Fatal("could not start flash")
 	}
-	application.finishProjectFlash("demo-a", "R", true)
-	application.finishProjectFlash("demo-b", "R", true)
+	application.finishProjectFlash(gen, "demo-a", "R", true)
+	application.finishProjectFlash(gen, "demo-b", "R", true)
 	code, state = resetRequest(t, application, url.Values{})
 	if code != http.StatusOK || state.LeftCount != 0 || state.RightCount != 0 {
 		t.Fatalf("reset all: status = %d, state = %+v", code, state)
@@ -239,10 +241,11 @@ func countedTwoProjectApp(t *testing.T) *app {
 	calls := 0
 	application := twoProjectApp(t, &calls)
 	for _, id := range []string{"demo-a", "demo-b"} {
-		if !application.beginFlash() {
+		gen, ok := application.beginFlash()
+		if !ok {
 			t.Fatal("could not start flash")
 		}
-		application.finishProjectFlash(id, "L", true)
+		application.finishProjectFlash(gen, id, "L", true)
 	}
 	return application
 }
@@ -305,10 +308,11 @@ func TestResetWithoutBodyClearsAll(t *testing.T) {
 
 func TestResetBusyUnknownProjectConflict(t *testing.T) {
 	application := countedTwoProjectApp(t)
-	if !application.beginFlash() {
+	gen, ok := application.beginFlash()
+	if !ok {
 		t.Fatal("could not start flash")
 	}
-	defer application.clearBusy()
+	defer application.clearBusy(gen)
 
 	if code, _ := resetRequest(t, application, url.Values{"project": {"missing"}}); code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409", code)
@@ -333,7 +337,7 @@ func TestDefaultProjectWithoutProfiles(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	application.handleState(recorder, httptest.NewRequest(http.MethodGet, "/api/state", nil))
 	body := recorder.Body.String()
-	if !strings.Contains(body, `"projects":[{"id":"","name":"","leftCount":0,"rightCount":1}]`) {
+	if !strings.Contains(body, `"projects":[{"id":"","name":"","leftCount":0,"rightCount":1,"sideDetection":false}]`) {
 		t.Fatalf("state body = %s", body)
 	}
 	if strings.Contains(body, "projectWarnings") {
