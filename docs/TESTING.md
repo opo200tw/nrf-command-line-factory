@@ -28,7 +28,7 @@
 ## 第一層：Mac 上就能做
 
 - 一般開發指令與 make 目標的對應見 README.md 的「開發指令」一節，交叉編譯與版本戳記見 AGENTS.md。CI 的 build-test job 依序跑格式檢查、vet、`go test ./...` 與 `make dist`，ui-test job 跑 Playwright，兩者都在 Linux runner 上，都不需要 Windows。
-- 暫存目錄要隔離。程式把上傳的工具存成系統暫存目錄下的 nrf-factory-nrfutil 副本，啟動時也會清理暫存目錄裡過期的韌體檔；設定工具的 handler 測試會在系統暫存目錄寫入並刪除同名檔案。多數相關測試已用 main_test.go 的 isolateTemp 把暫存目錄改到測試專屬目錄，但不是全部。同一台機器上若有正在執行、且用過上傳工具的 nRF Factory，跑 go 測試前把 TMPDIR 指向一個臨時目錄。
+- 暫存目錄要隔離。程式把上傳的工具存在系統暫存目錄下、以 nrf-factory-tool 開頭的專用目錄（檔名隨機），啟動時會清理暫存目錄裡過期的韌體檔，以及舊版留下的固定檔名 nrf-factory-nrfutil 副本；設定工具的 handler 測試會在暫存目錄建立這種專用目錄。多數相關測試已用 main_test.go 的 isolateTemp 把暫存目錄改到測試專屬目錄，但不是全部。同一台機器上若有正在執行的 nRF Factory，跑 go 測試前把 TMPDIR 指向一個臨時目錄。
 - `-short` 會跳過 stop_process_unix_test.go 裡建置並執行真執行檔的 Ctrl+C 測試，這幾項要確認主控台中斷行為時不要加 `-short`。
 - Playwright 固定在 127.0.0.1 的 17832 埠啟動 `-no-browser` 的服務（見 playwright.config.ts）。非 CI 環境下會重用已在該埠監聽的行程，所以本機若已有一個舊版 nRF Factory 或上一輪沒結束的服務佔著這個埠，測到的是那個舊行程，不是剛改的程式。跑之前先確認該埠沒有被佔用。
 - Playwright 攔截全部 `/api/*`，UI 測試不會進到 Go 的 handler；handler 行為由 go 測試負責。

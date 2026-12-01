@@ -74,7 +74,7 @@ func TestFinishedHandlerDoesNotReleaseLaterOperation(t *testing.T) {
 			name:    "tool",
 			marker:  `"toolReady"`,
 			handler: func(application *app) http.HandlerFunc { return application.handleTool },
-			request: func() *http.Request { return toolRequest(t, "nrfutil", "fake-binary") },
+			request: func() *http.Request { return toolRequest(t, "nrfutil", fakeToolBinary()) },
 		},
 		{
 			name:    "install-device",
@@ -208,7 +208,7 @@ func TestHandlerPanicReleasesBusy(t *testing.T) {
 		}},
 		{"tool", func(application *app) {
 			application.probe = func(string) toolStatus { panic(boom) }
-			application.handleTool(httptest.NewRecorder(), toolRequest(t, "nrfutil", "fake-binary"))
+			application.handleTool(httptest.NewRecorder(), toolRequest(t, "nrfutil", fakeToolBinary()))
 		}},
 		{"install-device", func(application *app) {
 			application.handleInstallDevice(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/install-device", nil))

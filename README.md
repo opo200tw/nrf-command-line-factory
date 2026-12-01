@@ -233,6 +233,7 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 |------|----------|------|
 | 狀態紅：找不到 nrfutil | 未安裝或未進 PATH | 安裝 nRF Util；或設 `NRFUTIL_PATH` |
 | 狀態紅：缺少 device command | 只裝了 core | `nrfutil install device` |
+| 指定 nrfutil 時出現「不是 nrfutil 執行檔」 | 上傳的不是本平台的執行檔，例如腳本、捷徑或另一個平台的 nrfutil | 改選本平台的 nrfutil（Windows 為 nrfutil.exe）；上傳的檔案存放在程式專用的暫存目錄，程式結束時刪除 |
 | 狀態紅：找不到 J-Link | 未裝 J-Link Software | 安裝 SEGGER 套件並確認 PATH |
 | 燒錄失敗：找不到 J-Link | USB 未接或驅動異常 | 重插、檢查 `device list` |
 | 燒錄失敗：找到多個 J-Link | 同時接了兩顆以上 | 只留一顆再燒 |

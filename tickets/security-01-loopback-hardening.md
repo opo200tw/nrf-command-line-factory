@@ -16,12 +16,15 @@
 - [ ] 每次啟動產生高熵 session token;所有變更型 API 驗證 token、精確 Origin 與精確 Host,拒絕 cross-site 與 Origin: null
 - [ ] Host 必須等於實際的 127.0.0.1:<port>,防 DNS rebinding
 - [ ] /api/tool 不再無條件執行上傳檔:改為隨包已驗證工具,或僅接受簽章 / allowlisted SHA-256,驗證通過前不執行
-- [ ] 暫存工具改用 app 私有 0700 隨機目錄 + 隨機檔名 + O_EXCL,執行前確認為 regular file、owner 與 digest
+- [x] 暫存工具改用 app 私有 0700 隨機目錄 + 隨機檔名 + O_EXCL,執行前確認為 regular file、owner 與 digest(Windows 不檢查擁有者,以該帳號 TEMP 目錄只允許本人的 ACL 代替)
 - [ ] NRFUTIL_PATH override 限定 developer mode 並在 UI 顯示非生產警告;正式版預設只接受已驗證 digest 的絕對路徑,找不到即 fail closed
 - [ ] 生產綁定 J-Link fixture serial allowlist;program 前做 identity preflight,不退回「任選唯一裝置」
 - [ ] 背景中 2026-12-01 實測補充的三項(監聽位址、跨站 multipart 表單、工作目錄下的 3rd 資料夾)各自決定處理方式並納入本清單
 - [ ] CSP 補 frame-ancestors none、object-src none、base-uri none
 - [x] 所有外部文字只用 textContent(2026-12-01 確認不成立:前端已只用 textContent 輸出,沒有 HTML 注入點)
+
+## 進度
+- 上傳工具改存私有目錄:上傳的檔案存在程式第一次上傳時建立的私有暫存目錄(Unix 為 0700),檔名隨機、以 O_EXCL 建立,副檔名固定(Windows 為 .exe,其他平台沒有),不再沿用上傳檔的副檔名,也不再無條件 chmod 成 0755。開頭不是本平台執行檔格式(Windows 為 MZ、macOS 為 Mach-O、Linux 為 ELF)的上傳回 400「不是 nrfutil 執行檔」,不執行。執行前確認是 regular file、擁有者是目前帳號(Windows 以 TEMP 的 ACL 代替)且內容雜湊與寫入時相同。採用新工具後刪除前一份上傳;程式結束時刪除整個目錄;啟動時清掉舊版固定檔名 nrf-factory-nrfutil 與 nrf-factory-nrfutil.exe(只刪 regular file)。行程被強制結束(例如被系統殺掉)時目錄會留下,啟動時不清,因為無法確認它不屬於另一個仍在執行的實例。格式檢查只是縱深防護,任何本平台執行檔仍會被執行,「不再無條件執行」那一項仍未完成。
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go

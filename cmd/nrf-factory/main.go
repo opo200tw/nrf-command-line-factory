@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -104,6 +105,10 @@ type app struct {
 	// kills the running nrfutil process tree; main does that on a forced stop.
 	opCtx    context.Context
 	abortOps context.CancelFunc
+	// toolDir and uploadedTool hold only uploads; command may point at
+	// NRFUTIL_PATH or the bundled tool, which must never be deleted.
+	toolDir      string
+	uploadedTool string
 }
 
 // toolStatus is what a preflight probe reports. deviceReady tracks the nrfutil
@@ -534,21 +539,32 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 		defer r.MultipartForm.RemoveAll()
 	}
 
-	file, header, err := r.FormFile("tool")
+	file, _, err := r.FormFile("tool")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "請選擇 nrfutil 執行檔")
 		return
 	}
 	defer file.Close()
 
-	path, err := saveToolBinary(file, header)
+	path, sum, err := a.storeUploadedTool(file)
+	if errors.Is(err, errNotTool) {
+		writeError(w, http.StatusBadRequest, "不是 nrfutil 執行檔")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "無法儲存 nrfutil 執行檔")
+		return
+	}
+	if err := verifyToolFile(path, sum); err != nil {
+		_ = os.Remove(path)
+		writeError(w, http.StatusInternalServerError, "nrfutil 執行檔驗證失敗")
 		return
 	}
 
 	status := a.probe(path)
 	a.mu.Lock()
+	previous := a.uploadedTool
+	a.uploadedTool = path
 	a.command = path
 	a.toolReady = status.ready
 	a.deviceReady = status.deviceReady
@@ -560,6 +576,9 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 	state := a.snapshotLocked()
 	a.mu.Unlock()
 
+	if previous != "" && previous != path {
+		_ = os.Remove(previous)
+	}
 	writeJSON(w, http.StatusOK, state)
 }
 
@@ -739,25 +758,128 @@ func detectStopMessage(ctx context.Context) string {
 	return ""
 }
 
-func saveToolBinary(file io.Reader, header *multipart.FileHeader) (string, error) {
-	ext := strings.ToLower(filepath.Ext(header.Filename))
-	if runtime.GOOS == "windows" && ext == "" {
-		ext = ".exe"
+var errNotTool = errors.New("not an nrfutil executable")
+
+var hostToolMagics = toolMagics(runtime.GOOS)
+
+func toolMagics(goos string) [][]byte {
+	switch goos {
+	case "windows":
+		return [][]byte{[]byte("MZ")}
+	case "darwin":
+		return [][]byte{
+			{0xFE, 0xED, 0xFA, 0xCF},
+			{0xCF, 0xFA, 0xED, 0xFE},
+			{0xCA, 0xFE, 0xBA, 0xBE},
+		}
+	default:
+		return [][]byte{{0x7F, 'E', 'L', 'F'}}
 	}
-	path := filepath.Join(os.TempDir(), "nrf-factory-nrfutil"+ext)
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+}
+
+func hasToolMagic(head []byte, magics [][]byte) bool {
+	if len(head) < 4 {
+		return false
+	}
+	for _, magic := range magics {
+		if bytes.HasPrefix(head, magic) {
+			return true
+		}
+	}
+	return false
+}
+
+func toolExt(goos string) string {
+	if goos == "windows" {
+		return ".exe"
+	}
+	return ""
+}
+
+func (a *app) ensureToolDir() (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.toolDir != "" {
+		return a.toolDir, nil
+	}
+	dir, err := os.MkdirTemp("", "nrf-factory-tool-*")
 	if err != nil {
 		return "", err
 	}
-	if _, err := io.Copy(out, file); err != nil {
-		_ = out.Close()
-		return "", err
+	a.toolDir = dir
+	return dir, nil
+}
+
+func (a *app) storeUploadedTool(file io.Reader) (string, [sha256.Size]byte, error) {
+	var sum [sha256.Size]byte
+	head := make([]byte, 4)
+	n, err := io.ReadFull(file, head)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return "", sum, err
 	}
-	if err := out.Close(); err != nil {
-		return "", err
+	head = head[:n]
+	if !hasToolMagic(head, hostToolMagics) {
+		return "", sum, errNotTool
 	}
-	_ = os.Chmod(path, 0o755)
-	return path, nil
+
+	dir, err := a.ensureToolDir()
+	if err != nil {
+		return "", sum, err
+	}
+	out, err := os.CreateTemp(dir, "nrfutil-*"+toolExt(runtime.GOOS))
+	if err != nil {
+		return "", sum, err
+	}
+	hash := sha256.New()
+	_, err = io.Copy(out, io.TeeReader(io.MultiReader(bytes.NewReader(head), file), hash))
+	if err == nil && runtime.GOOS != "windows" {
+		err = out.Chmod(0o700)
+	}
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(out.Name())
+		return "", sum, err
+	}
+	copy(sum[:], hash.Sum(nil))
+	return out.Name(), sum, nil
+}
+
+func verifyToolFile(path string, want [sha256.Size]byte) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("tool is not a regular file")
+	}
+	if !ownedByCurrentUser(info) {
+		return errors.New("tool is not owned by the current user")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return err
+	}
+	if !bytes.Equal(hash.Sum(nil), want[:]) {
+		return errors.New("tool content changed after upload")
+	}
+	return nil
+}
+
+func (a *app) removeToolDir() {
+	a.mu.Lock()
+	dir := a.toolDir
+	a.toolDir = ""
+	a.mu.Unlock()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
 }
 
 func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string, eraseAll bool) error {
@@ -1661,6 +1783,9 @@ func main() {
 	if n := removeStaleFirmware(os.TempDir(), staleFirmwareAge, time.Now()); n > 0 {
 		fmt.Printf("已清除 %d 個先前殘留的暫存韌體檔\n", n)
 	}
+	if n := removeLegacyToolCopies(os.TempDir()); n > 0 {
+		fmt.Printf("已清除 %d 個舊版殘留的 nrfutil 副本\n", n)
+	}
 
 	command := resolveNRFUtil()
 	status := preflight(command)
@@ -1757,6 +1882,7 @@ func main() {
 		log.Printf("shutdown: %v", err)
 	}
 	cancel()
+	application.removeToolDir()
 	if forced {
 		// A forced stop is not a clean exit; scripts must be able to tell.
 		os.Exit(1)
