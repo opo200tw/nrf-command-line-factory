@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -374,7 +377,7 @@ func TestWaitUntilIdle(t *testing.T) {
 	t.Run("idle returns at once", func(t *testing.T) {
 		application := newApp("nrfutil", nil, true, "ready")
 		begin := time.Now()
-		if reason := waitUntilIdle(application, nil, time.Minute); reason != "" {
+		if reason := waitUntilIdle(application, nil, time.Minute, io.Discard); reason != "" {
 			t.Fatalf("reason = %q, want empty", reason)
 		}
 		if elapsed := time.Since(begin); elapsed > 500*time.Millisecond {
@@ -390,7 +393,7 @@ func TestWaitUntilIdle(t *testing.T) {
 			application.clearBusy(gen)
 		}()
 		begin := time.Now()
-		if reason := waitUntilIdle(application, make(chan os.Signal), time.Minute); reason != "" {
+		if reason := waitUntilIdle(application, make(chan os.Signal), time.Minute, io.Discard); reason != "" {
 			t.Fatalf("reason = %q, want empty", reason)
 		}
 		if elapsed := time.Since(begin); elapsed < 100*time.Millisecond || elapsed > 2*time.Second {
@@ -403,7 +406,7 @@ func TestWaitUntilIdle(t *testing.T) {
 		application.beginFlash()
 		sig := make(chan os.Signal, 1)
 		sig <- os.Interrupt
-		reason := waitUntilIdle(application, sig, time.Minute)
+		reason := waitUntilIdle(application, sig, time.Minute, io.Discard)
 		if want := "收到 " + os.Interrupt.String(); reason != want {
 			t.Fatalf("reason = %q, want %q", reason, want)
 		}
@@ -416,12 +419,72 @@ func TestWaitUntilIdle(t *testing.T) {
 		application := newApp("nrfutil", nil, true, "ready")
 		application.beginFlash()
 		begin := time.Now()
-		reason := waitUntilIdle(application, nil, 150*time.Millisecond)
+		reason := waitUntilIdle(application, nil, 150*time.Millisecond, io.Discard)
 		if reason != "等待逾時" {
 			t.Fatalf("reason = %q, want 等待逾時", reason)
 		}
 		if elapsed := time.Since(begin); elapsed < 150*time.Millisecond || elapsed > 2*time.Second {
 			t.Fatalf("gave up after %v, want about 150ms", elapsed)
+		}
+	})
+}
+
+const stopRequestNoticeText = "收到結束要求，仍在等待進行中的作業完成；要強制停止請按 Ctrl+C"
+
+// Closing the console window, logoff and shutdown arrive as SIGTERM; only an
+// explicit Ctrl+C (os.Interrupt) may force the stop while a write is running.
+func TestWaitUntilIdleOnlyInterruptForces(t *testing.T) {
+	t.Run("SIGTERM keeps waiting until the operation finishes", func(t *testing.T) {
+		application := newApp("nrfutil", nil, true, "ready")
+		gen, _ := application.beginFlash()
+		sig := make(chan os.Signal)
+		go func() {
+			sig <- syscall.SIGTERM
+			time.Sleep(100 * time.Millisecond)
+			application.clearBusy(gen)
+		}()
+		var out bytes.Buffer
+		if reason := waitUntilIdle(application, sig, time.Minute, &out); reason != "" {
+			t.Fatalf("reason = %q, want empty (no forced stop)", reason)
+		}
+		if !strings.Contains(out.String(), stopRequestNoticeText) {
+			t.Fatalf("output = %q, want the still-waiting notice", out.String())
+		}
+	})
+
+	t.Run("SIGTERM then interrupt forces", func(t *testing.T) {
+		application := newApp("nrfutil", nil, true, "ready")
+		application.beginFlash()
+		sig := make(chan os.Signal)
+		go func() {
+			sig <- syscall.SIGTERM
+			sig <- os.Interrupt
+		}()
+		reason := waitUntilIdle(application, sig, time.Minute, io.Discard)
+		if want := "收到 " + os.Interrupt.String(); reason != want {
+			t.Fatalf("reason = %q, want %q", reason, want)
+		}
+		if !application.isBusy() {
+			t.Fatal("waitUntilIdle must not release busy itself")
+		}
+	})
+
+	t.Run("notice is printed once", func(t *testing.T) {
+		application := newApp("nrfutil", nil, true, "ready")
+		gen, _ := application.beginFlash()
+		sig := make(chan os.Signal)
+		go func() {
+			for range 3 {
+				sig <- syscall.SIGTERM
+			}
+			application.clearBusy(gen)
+		}()
+		var out bytes.Buffer
+		if reason := waitUntilIdle(application, sig, time.Minute, &out); reason != "" {
+			t.Fatalf("reason = %q, want empty", reason)
+		}
+		if n := strings.Count(out.String(), stopRequestNoticeText); n != 1 {
+			t.Fatalf("notice printed %d times, want 1; output = %q", n, out.String())
 		}
 	})
 }

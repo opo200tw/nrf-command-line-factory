@@ -3,9 +3,22 @@
 package main
 
 import (
+	"os"
 	"os/exec"
+	"os/signal"
 	"syscall"
 )
+
+// shutdownSignals are the signals that start a normal stop. SIGHUP arrives
+// when the terminal that started us is closed; it is left alone when already
+// ignored, e.g. under nohup.
+func shutdownSignals() []os.Signal {
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	return signals
+}
 
 // isolateCommand puts the child in its own process group. A terminal Ctrl+C is
 // delivered to the whole foreground group; without this nrfutil would receive

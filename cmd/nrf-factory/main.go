@@ -23,7 +23,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -45,6 +44,8 @@ const (
 	// cannot belong to a running flash, since every flash is bounded by flashTimeout.
 	staleFirmwareAge = flashTimeout + time.Minute
 )
+
+const stopRequestNotice = "收到結束要求，仍在等待進行中的作業完成；要強制停止請按 Ctrl+C"
 
 // Build metadata, injected via
 // -ldflags "-X main.version=... -X main.commit=... -X main.date=...".
@@ -1574,7 +1575,7 @@ func main() {
 	go func() { serveErr <- server.Serve(listener) }()
 
 	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sigCh, shutdownSignals()...)
 
 	// Default: open a dedicated Chrome/Edge app window whose close ends the
 	// session. Fall back to a normal browser tab when no Chromium is found.
@@ -1616,7 +1617,7 @@ func main() {
 	forced := false
 	if application.isBusy() {
 		fmt.Println("作業仍在進行，等待完成後才停止（再按一次 Ctrl+C 可強制停止）")
-		if reason := waitUntilIdle(application, sigCh, shutdownWaitLimit); reason != "" {
+		if reason := waitUntilIdle(application, sigCh, shutdownWaitLimit, os.Stdout); reason != "" {
 			forced = true
 			fmt.Println(reason + "，強制停止：中止 nrfutil；若正在燒錄，目標可能只寫入一部分，請重新燒錄")
 			application.abortOperations()
@@ -1624,7 +1625,7 @@ func main() {
 			// nil signal channel means only the grace period ends the wait).
 			// server.Shutdown below then lets that handler send its final
 			// event and run its cleanup, which deletes the temporary firmware.
-			if waitUntilIdle(application, nil, abortGrace) != "" {
+			if waitUntilIdle(application, nil, abortGrace, io.Discard) != "" {
 				log.Print("nrfutil 未在期限內結束")
 			}
 		}
@@ -1643,16 +1644,26 @@ func main() {
 }
 
 // waitUntilIdle blocks until no operation is running and returns "". It gives
-// up early and returns the reason when a signal arrives on sig or limit passes.
-func waitUntilIdle(a *app, sig <-chan os.Signal, limit time.Duration) string {
+// up early and returns the reason when os.Interrupt arrives on sig or limit
+// passes. Other signals only print stopRequestNotice to out, once: closing the
+// console window, logoff and shutdown arrive as SIGTERM and must not leave a
+// partly written target; only an explicit Ctrl+C may force the stop.
+func waitUntilIdle(a *app, sig <-chan os.Signal, limit time.Duration, out io.Writer) string {
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	timeout := time.NewTimer(limit)
 	defer timeout.Stop()
+	noticed := false
 	for a.isBusy() {
 		select {
 		case s := <-sig:
-			return fmt.Sprintf("收到 %s", s)
+			if s == os.Interrupt {
+				return fmt.Sprintf("收到 %s", s)
+			}
+			if !noticed {
+				noticed = true
+				fmt.Fprintln(out, stopRequestNotice)
+			}
 		case <-ticker.C:
 		case <-timeout.C:
 			return "等待逾時"

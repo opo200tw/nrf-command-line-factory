@@ -351,6 +351,77 @@ func TestCtrlCTwiceKillsRunningFlash(t *testing.T) {
 	}
 }
 
+func (a *runningApp) assertFlashCompleted(flash <-chan string) {
+	a.t.Helper()
+	var body string
+	select {
+	case body = <-flash:
+	case <-time.After(15 * time.Second):
+		a.t.Fatalf("flash did not finish; console:\n%s", a.console.String())
+	}
+	if last := lastLine(body); !strings.Contains(last, `"success":true`) || !strings.Contains(last, `"leftCount":1`) {
+		a.t.Errorf("last flash event = %s", last)
+	}
+	if code := a.waitExit(10 * time.Second); code != 0 {
+		a.t.Errorf("exit code = %d, want 0; console:\n%s", code, a.console.String())
+	}
+	if _, err := os.Stat(filepath.Join(a.fakeDir, "finished")); err != nil {
+		a.t.Errorf("fake write did not run to completion: %v", err)
+	}
+	if left := a.leftoverFirmware(); len(left) != 0 {
+		a.t.Errorf("temporary firmware left behind: %v", left)
+	}
+}
+
+// Ctrl+C, then the console window is closed (or the system asks the app to
+// end): the SIGTERM must not count as the second Ctrl+C.
+func TestCtrlCThenSIGTERMWaitsForRunningFlash(t *testing.T) {
+	app := startApp(t, "3")
+	flash := app.startFlash()
+	pids := app.waitForWrite()
+
+	app.ctrlC()
+	time.Sleep(300 * time.Millisecond)
+	if err := app.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	for _, level := range treeLevels {
+		if !alive(pids[level]) {
+			t.Fatalf("%s (pid %d) died from Ctrl+C followed by SIGTERM; console:\n%s", level, pids[level], app.console.String())
+		}
+	}
+
+	app.assertFlashCompleted(flash)
+	console := app.console.String()
+	if strings.Contains(console, "強制停止：") {
+		t.Errorf("console announces a forced stop:\n%s", console)
+	}
+	if n := strings.Count(console, stopRequestNoticeText); n != 1 {
+		t.Errorf("still-waiting notice printed %d times, want 1; console:\n%s", n, console)
+	}
+}
+
+// Closing the terminal sends SIGHUP to the foreground job; it must stop the app
+// the same way as one Ctrl+C, after the write has finished.
+func TestSIGHUPWaitsForRunningFlash(t *testing.T) {
+	app := startApp(t, "3")
+	flash := app.startFlash()
+	pids := app.waitForWrite()
+
+	if err := syscall.Kill(-app.cmd.Process.Pid, syscall.SIGHUP); err != nil {
+		t.Fatalf("signal process group: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	for _, level := range treeLevels {
+		if !alive(pids[level]) {
+			t.Fatalf("%s (pid %d) died from SIGHUP; console:\n%s", level, pids[level], app.console.String())
+		}
+	}
+
+	app.assertFlashCompleted(flash)
+}
+
 func TestCtrlCWhileIdleExitsCleanly(t *testing.T) {
 	app := startApp(t, "1")
 	app.ctrlC()
