@@ -1,60 +1,73 @@
 # Tickets 索引
 
-以下依 Build / Package / Release / Run / Flash / Test / Security 階段列出目前規劃的工作項目，狀態欄位反映各 ticket 檔案內的 `狀態` 欄位。
+以下依 Build / Package / Release / Run / Project / Flash / Test / Security 階段列出目前規劃的工作項目，狀態欄位反映各 ticket 檔案內的 `狀態` 欄位，Issue 與 Milestone 欄位對應 GitHub 上的追蹤 issue。
 
-todo 項目大多已鏡射為 GitHub issues（P1/P2 掛 milestone v1.1.0，P3 為 backlog），flash-03 與 flash-04 尚未建立 issue；驗收條件以本目錄的 ticket 檔為準，issue 僅作追蹤入口。
+todo 項目都已鏡射為 GitHub issues；done 項目沒有對應的 issue。milestone 依主題分，優先度標籤只表示同一個 milestone 內的先後：
+
+- v1.0.1：可靠性修補，停止與收尾（強制停止、殘留暫存韌體、J-Link 重新列舉時自動等待、Windows 自動測試）；其中多數項目沒有對應的 ticket，直接由 PR 追蹤。
+- v1.1.0：專案設定檔與燒錄正確性（依專案分頁與分開計數、從韌體內容分辨 L/R、抹除策略與殘留資料、燒錄後確認、燒錄進度回饋）。
+- v1.2.0：安全強化與站台檢查（loopback 與工具上傳的強化、preflight 檢查模式、固定埠單一實例、測試覆蓋缺口）。
+- v1.3.0：交付與封裝（nrfutil 內附散布的授權處理、Windows GUI 變體、簽章與 SmartScreen、macOS Gatekeeper、nrfutil 路徑持久化）。
+
+驗收條件以本目錄的 ticket 檔為準，issue 僅作追蹤入口。
 
 ## Build
 
-| ID | 標題 | 優先 | 狀態 |
-| --- | --- | --- | --- |
-| [build-01](build-01-reproducible-build.md) | 可重現的多平台建置腳本 | P1 | done |
-| [build-02](build-02-version-stamping.md) | 版本戳記嵌入執行檔 | P1 | done |
+| ID | 標題 | 優先 | 狀態 | Issue | Milestone |
+| --- | --- | --- | --- | --- | --- |
+| [build-01](build-01-reproducible-build.md) | 可重現的多平台建置腳本 | P1 | done | 無 | 無 |
+| [build-02](build-02-version-stamping.md) | 版本戳記嵌入執行檔 | P1 | done | 無 | 無 |
 
 ## Package
 
-| ID | 標題 | 優先 | 狀態 |
-| --- | --- | --- | --- |
-| [package-01](package-01-windows-gui-subsystem.md) | Windows GUI subsystem 消除雙擊黑窗 | P2 | todo |
-| [package-02](package-02-release-bundles.md) | per-platform release bundle 與 checksum | P1 | done |
-| [package-03](package-03-macos-gatekeeper.md) | macOS Gatekeeper / 簽章策略 | P3 | todo |
-| [package-04](package-04-windows-signing.md) | Windows 程式碼簽章 / SmartScreen | P2 | todo |
+| ID | 標題 | 優先 | 狀態 | Issue | Milestone |
+| --- | --- | --- | --- | --- | --- |
+| [package-01](package-01-windows-gui-subsystem.md) | Windows GUI subsystem 消除雙擊黑窗 | P2 | todo | #3 | v1.3.0 |
+| [package-02](package-02-release-bundles.md) | per-platform release bundle 與 checksum | P1 | done | 無 | 無 |
+| [package-03](package-03-macos-gatekeeper.md) | macOS Gatekeeper / 簽章策略 | P3 | done | #7 | v1.3.0 |
+| [package-04](package-04-windows-signing.md) | Windows 程式碼簽章 / SmartScreen | P2 | todo | #4 | v1.3.0 |
 
 ## Release（GitHub / 版號）
 
-| ID | 標題 | 優先 | 狀態 |
-| --- | --- | --- | --- |
-| [release-01](release-01-versioning-policy.md) | 版號策略（SemVer + tag + CHANGELOG） | P1 | done |
-| [release-02](release-02-github-release.md) | GitHub Release 發布流程 | P1 | done |
-| [release-03](release-03-nrfutil-redistribution-license.md) | nrfutil 內附散布的授權確認與供應鏈 manifest | P1 | todo |
+| ID | 標題 | 優先 | 狀態 | Issue | Milestone |
+| --- | --- | --- | --- | --- | --- |
+| [release-01](release-01-versioning-policy.md) | 版號策略（SemVer + tag + CHANGELOG） | P1 | done | 無 | 無 |
+| [release-02](release-02-github-release.md) | GitHub Release 發布流程 | P1 | done | 無 | 無 |
+| [release-03](release-03-nrfutil-redistribution-license.md) | nrfutil 內附散布的授權確認與供應鏈 manifest | P1 | todo | #2 | v1.3.0 |
 
 ## Run
 
-| ID | 標題 | 優先 | 狀態 |
-| --- | --- | --- | --- |
-| [run-01](run-01-preflight-check-mode.md) | 站台 preflight -check 模式 | P2 | todo |
-| [run-02](run-02-fixed-port-single-instance.md) | 固定埠 single-instance 友善處理 | P3 | todo |
-| [run-03](run-03-persist-nrfutil-path.md) | nrfutil 路徑持久化 | P3 | todo |
-| [run-04](run-04-windows-console-close.md) | Windows 關 console 的 graceful shutdown | P3 | todo |
+| ID | 標題 | 優先 | 狀態 | Issue | Milestone |
+| --- | --- | --- | --- | --- | --- |
+| [run-01](run-01-preflight-check-mode.md) | 站台 preflight -check 模式 | P2 | todo | #5 | v1.2.0 |
+| [run-02](run-02-fixed-port-single-instance.md) | 固定埠 single-instance 友善處理 | P3 | todo | #8 | v1.2.0 |
+| [run-03](run-03-persist-nrfutil-path.md) | nrfutil 路徑持久化 | P3 | todo | #9 | v1.3.0 |
+| [run-04](run-04-windows-console-close.md) | Windows 關 console 的 graceful shutdown | P3 | todo | #10 | v1.3.0 |
+
+## Project
+
+| ID | 標題 | 優先 | 狀態 | Issue | Milestone |
+| --- | --- | --- | --- | --- | --- |
+| [project-01](project-01-project-profiles.md) | 專案設定檔與依專案分頁 | P2 | todo | #23 | v1.1.0 |
 
 ## Flash
 
-| ID | 標題 | 優先 | 狀態 |
-| --- | --- | --- | --- |
-| [flash-01](flash-01-side-detection.md) | 從韌體內容分辨 L / R 並自動計數 | P2 | todo |
-| [flash-02](flash-02-ble-identity-after-flash.md) | 燒錄不同韌體後的廣播與連線差異 | P2 | todo |
-| [flash-03](flash-03-erase-and-stale-data.md) | 整片抹除的入口與殘留資料 | P1 | todo |
-| [flash-04](flash-04-flash-progress-feedback.md) | 燒錄期間沒有進度回饋 | P3 | todo |
+| ID | 標題 | 優先 | 狀態 | Issue | Milestone |
+| --- | --- | --- | --- | --- | --- |
+| [flash-01](flash-01-side-detection.md) | 從韌體內容分辨 L / R 並自動計數 | P2 | todo | #11 | v1.1.0 |
+| [flash-02](flash-02-ble-identity-after-flash.md) | 燒錄不同韌體後的廣播與連線差異 | P2 | todo | #12 | v1.1.0 |
+| [flash-03](flash-03-erase-and-stale-data.md) | 整片抹除的入口與殘留資料 | P1 | todo | #24 | v1.1.0 |
+| [flash-04](flash-04-flash-progress-feedback.md) | 燒錄期間沒有進度回饋 | P3 | todo | #25 | v1.1.0 |
 
 ## Test
 
-| ID | 標題 | 優先 | 狀態 |
-| --- | --- | --- | --- |
-| [test-01](test-01-playwright-functional.md) | Playwright UI 功能測試套件 | P1 | done |
-| [test-02](test-02-coverage-gaps.md) | 測試覆蓋缺口 | P2 | todo |
+| ID | 標題 | 優先 | 狀態 | Issue | Milestone |
+| --- | --- | --- | --- | --- | --- |
+| [test-01](test-01-playwright-functional.md) | Playwright UI 功能測試套件 | P1 | done | 無 | 無 |
+| [test-02](test-02-coverage-gaps.md) | 測試覆蓋缺口 | P2 | todo | #6 | v1.2.0 |
 
 ## Security
 
-| ID | 標題 | 優先 | 狀態 |
-| --- | --- | --- | --- |
-| [security-01](security-01-loopback-hardening.md) | loopback server 與工具上傳的安全強化 | P1 | todo |
+| ID | 標題 | 優先 | 狀態 | Issue | Milestone |
+| --- | --- | --- | --- | --- | --- |
+| [security-01](security-01-loopback-hardening.md) | loopback server 與工具上傳的安全強化 | P1 | todo | #1 | v1.2.0 |

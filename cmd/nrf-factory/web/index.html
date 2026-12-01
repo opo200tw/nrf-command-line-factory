@@ -647,9 +647,13 @@
     }
 
     function renderProjects(state) {
+      const previous = currentProject();
       projects = Array.isArray(state.projects) ? state.projects : [];
       let forcedProject = null;
-      if (projects.length > 0 && !currentProject()) {
+      const current = currentProject();
+      if (previous && current && (previous.sideDetection === true) !== (current.sideDetection === true)) {
+        forcedProject = current;
+      } else if (projects.length > 0 && !current) {
         // A non-null selection means the list was loaded before; losing it here
         // is a forced switch, not the initial pick.
         const hadSelection = selectedProject !== null;
@@ -660,7 +664,7 @@
         selectedProject = null;
       }
 
-      const signature = JSON.stringify(projects.map(project => [project.id, project.name]));
+      const signature = JSON.stringify(projects.map(project => [project.id, project.name, project.sideDetection === true]));
       if (signature !== projectSignature) {
         projectSignature = signature;
         const hadFocus = projectTabs.contains(document.activeElement);
@@ -718,7 +722,7 @@
     }
 
     function applyStationState() {
-      stations.forEach(button => button.disabled = busy || button.dataset.side === lockedSide);
+      stations.forEach(button => button.disabled = busy || inspectBlocked || button.dataset.side === lockedSide);
     }
 
     function selectSide(side) {
@@ -748,14 +752,17 @@
       }
 
       let result = null;
+      let failed = false;
       try {
         const form = new FormData();
         form.append("firmware", file, file.name);
         if (project.id) form.append("project", project.id);
-        const response = await fetch("/api/inspect", { method: "POST", body: form });
+        const response = await fetch("/api/inspect", { method: "POST", body: form, signal: AbortSignal.timeout(10000) });
         if (response.ok) result = await response.json();
+        else failed = true;
       } catch (_) {
         result = null;
+        failed = true;
       }
       if (seq !== inspectSeq) return;
 
@@ -770,8 +777,13 @@
         appendLog(`${file.name}：${message}`);
       } else if (status === "unknown" || status === "conflict" || status === "invalid") {
         inspectBlocked = true;
+        applyStationState();
         fileHint.textContent = message;
         appendLog(`${file.name}：${message}`, "error");
+      } else if (failed && sideDetection) {
+        const notice = "無法判定側別，燒錄時仍會檢查";
+        fileHint.textContent = `${fileSizeHint(file)} · ${notice}`;
+        appendLog(`${file.name}：${notice}`);
       } else {
         fileHint.textContent = fileSizeHint(file);
       }
@@ -927,6 +939,14 @@
       button.addEventListener("click", () => selectSide(button.dataset.side));
     });
 
+    // Picking the same file name again must re-inspect: the build may have
+    // changed the content. Clearing up front also keeps a cancelled dialog from
+    // showing a file that is no longer selected.
+    firmwareInput.addEventListener("click", () => {
+      clearFirmware();
+      refreshFlashButton();
+    });
+
     firmwareInput.addEventListener("change", () => {
       resetSideDetection();
       const file = firmwareInput.files[0];
@@ -937,8 +957,10 @@
     });
 
     flashButton.addEventListener("click", async () => {
-      const file = firmwareInput.files[0];
-      if (!file || busy || inspectPending || inspectBlocked) return;
+      if (firmwareInput.files.length === 0 || busy || inspectPending || inspectBlocked) return;
+      // A version-only inspect may still be in flight; the flash events report
+      // the version, so its late answer must not rewrite the hint or the log.
+      inspectSeq += 1;
 
       setBusy(true);
       try {
@@ -946,6 +968,13 @@
       } catch (error) {
         markOffline("本機服務已停止");
         appendLog(networkHint(error), "error");
+        setBusy(false);
+        return;
+      }
+
+      // The ping may have forced a project switch that dropped the firmware.
+      const file = firmwareInput.files[0];
+      if (!file || inspectPending || inspectBlocked) {
         setBusy(false);
         return;
       }

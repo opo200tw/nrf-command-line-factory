@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func versionApp(t *testing.T, runner commandRunner) *app {
@@ -20,32 +21,6 @@ func versionApp(t *testing.T, runner commandRunner) *app {
 		{id: "both", name: "兩者", side: []sideRule{textRule}, version: []*regexp.Regexp{fwverPattern}},
 	}, nil)
 	return application
-}
-
-func inspectFull(t *testing.T, handler http.Handler, projectID, firmware string) inspectResult {
-	t.Helper()
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, inspectRequest(t, projectID, &firmware))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("%s: status = %d, body = %s", projectID, recorder.Code, recorder.Body.String())
-	}
-	var fields map[string]any
-	if err := json.Unmarshal(recorder.Body.Bytes(), &fields); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"status", "side", "message", "versionStatus", "version"} {
-		if _, ok := fields[key]; !ok {
-			t.Fatalf("%s: field %q missing in %s", projectID, key, recorder.Body.String())
-		}
-	}
-	if len(fields) != 5 {
-		t.Fatalf("%s: inspect fields = %v", projectID, fields)
-	}
-	var result inspectResult
-	if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	return result
 }
 
 func TestStateReportsVersionDetection(t *testing.T) {
@@ -101,8 +76,8 @@ func TestInspectVersionFields(t *testing.T) {
 		{"both invalid", "both", "not a hex file", inspectResult{invalidSide, "invalid", ""}},
 	}
 	for _, c := range cases {
-		if got := inspectFull(t, handler, c.project, c.firmware); got != c.want {
-			t.Errorf("%s: result = %+v, want %+v", c.name, got, c.want)
+		if code, got, body := inspect(t, handler, c.project, c.firmware); code != http.StatusOK || got != c.want {
+			t.Errorf("%s: status = %d, result = %+v, want %+v (body %s)", c.name, code, got, c.want, body)
 		}
 	}
 }
@@ -176,6 +151,59 @@ func TestFlashVersionOnlyIgnoresNonHexContent(t *testing.T) {
 	}
 	if got := projectCountsOf(*events[len(events)-1].State)["versioned"]; got != [2]int{1, 0} {
 		t.Fatalf("counts = %v", got)
+	}
+}
+
+func TestFlashContinuesWhenVersionTimesOut(t *testing.T) {
+	stallVersionDetector(t, 10*time.Millisecond)
+	for _, c := range []struct {
+		project string
+		want    []string
+	}{
+		{"versioned", []string{"版本 · L 側：準備燒錄 fw.hex", "讀不到韌體版本"}},
+		{"both", []string{"兩者 · L 側：準備燒錄 fw.hex", "韌體內容判定為 L 側", "讀不到韌體版本"}},
+	} {
+		calls := 0
+		var programmed string
+		application := versionApp(t, firmwareCapturingRunner(&calls, &programmed))
+		firmware := sideHex("SIDE=L FWVER=1.2.3")
+
+		events := flashOK(t, application, projectFlashRequest(t, c.project, "L", "fw.hex", firmware))
+		got := flashMessages(events)
+		if len(got) < len(c.want) || !reflect.DeepEqual(got[:len(c.want)], c.want) {
+			t.Errorf("%s: messages = %q, want prefix %q", c.project, got, c.want)
+		}
+		if calls == 0 || programmed != firmware {
+			t.Errorf("%s: runner calls = %d, programmed = %q", c.project, calls, programmed)
+		}
+	}
+}
+
+func TestRejectedVersionCaptureNeverReachesOutput(t *testing.T) {
+	for _, captured := range []string{"1.2\x013", strings.Repeat("9", versionMaxLength+1)} {
+		calls := 0
+		var programmed string
+		application := newApp("nrfutil", firmwareCapturingRunner(&calls, &programmed), true, "ready")
+		application.setProjects([]project{{id: "loose", name: "寬鬆", version: []*regexp.Regexp{loosePattern}}}, nil)
+		firmware := sideHex("FWVER=" + captured + ";")
+
+		code, result, body := inspect(t, application.routes(), "loose", firmware)
+		if code != http.StatusOK || result.VersionStatus != versionStatusUnknown || result.Version != "" {
+			t.Errorf("%q: inspect status = %d, result = %+v", captured, code, result)
+		}
+		if strings.Contains(body, "1.2") || strings.Contains(body, captured) {
+			t.Errorf("%q: inspect body leaks the capture: %s", captured, body)
+		}
+
+		events := flashOK(t, application, projectFlashRequest(t, "loose", "R", "fw.hex", firmware))
+		for _, message := range flashMessages(events) {
+			if strings.Contains(message, captured) {
+				t.Errorf("%q: flash event leaks the capture: %q", captured, message)
+			}
+		}
+		if !reflect.DeepEqual(flashMessages(events)[:2], []string{"寬鬆 · R 側：準備燒錄 fw.hex", "讀不到韌體版本"}) {
+			t.Errorf("%q: events = %q", captured, flashMessages(events))
+		}
 	}
 }
 

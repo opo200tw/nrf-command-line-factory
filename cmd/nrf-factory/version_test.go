@@ -3,7 +3,9 @@ package main
 import (
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 var (
@@ -109,5 +111,110 @@ func TestDetectVersionMatchLimitPerSegment(t *testing.T) {
 	otherSegment := mustParseHex(t, hexRecord(0x00, 0x1000, []byte(same+"FWVER=9.9.9;"))+hexRecord(0x00, 0x3000, []byte("FWVER=9.9.9;"))+hexEOF())
 	if status, _ := detectVersion(otherSegment, patterns); status != versionStatusConflict {
 		t.Fatalf("limit is per segment: got %s, want conflict", status)
+	}
+}
+
+func contiguousImage(t *testing.T, data []byte) *hexImage {
+	t.Helper()
+	var text strings.Builder
+	for offset := 0; offset < len(data); offset += 16 {
+		text.WriteString(hexRecord(0x00, uint16(0x1000+offset), data[offset:min(offset+16, len(data))]))
+	}
+	text.WriteString(hexEOF())
+	img := mustParseHex(t, text.String())
+	if len(img.segments) != 1 {
+		t.Fatalf("segments = %d, want 1", len(img.segments))
+	}
+	return img
+}
+
+func TestDetectVersionInvalidMatchesDoNotUseQuota(t *testing.T) {
+	invalid := strings.Repeat("FWVER=bad one;", versionMatchesPerSegment+4)
+	img := contiguousImage(t, []byte(invalid+"FWVER=1.2.3;"))
+	if status, version := detectVersion(img, []*regexp.Regexp{loosePattern}); status != versionStatusDetected || version != "1.2.3" {
+		t.Fatalf("got %s/%q, want detected 1.2.3", status, version)
+	}
+}
+
+func TestDetectVersionExaminedLimitPerSegment(t *testing.T) {
+	patterns := []*regexp.Regexp{loosePattern}
+	within := contiguousImage(t, []byte(strings.Repeat("FWVER=;", versionExaminedPerSegment-1)+"FWVER=1.2.3;"))
+	if status, version := detectVersion(within, patterns); status != versionStatusDetected || version != "1.2.3" {
+		t.Fatalf("last examined match: got %s/%q, want detected 1.2.3", status, version)
+	}
+	beyond := contiguousImage(t, []byte(strings.Repeat("FWVER=;", versionExaminedPerSegment)+"FWVER=1.2.3;"))
+	if status, version := detectVersion(beyond, patterns); status != versionStatusUnknown || version != "" {
+		t.Fatalf("match beyond the examined limit: got %s/%q, want unknown", status, version)
+	}
+}
+
+// stallVersionDetector makes every version match block until the test ends,
+// so a timeout is reached without depending on machine speed.
+func stallVersionDetector(t *testing.T, timeout time.Duration) *atomic.Int32 {
+	t.Helper()
+	release := make(chan struct{})
+	calls := new(atomic.Int32)
+	oldDetector, oldTimeout := versionDetector, versionDetectTimeout
+	versionDetector = func(*hexImage, []*regexp.Regexp) (string, string) {
+		calls.Add(1)
+		<-release
+		return versionStatusDetected, "9.9.9"
+	}
+	versionDetectTimeout = timeout
+	t.Cleanup(func() {
+		close(release)
+		for i := 0; i < cap(versionSlots); i++ {
+			versionSlots <- struct{}{}
+		}
+		for i := 0; i < cap(versionSlots); i++ {
+			<-versionSlots
+		}
+		versionDetector, versionDetectTimeout = oldDetector, oldTimeout
+	})
+	return calls
+}
+
+func TestDetectVersionBoundedTimesOut(t *testing.T) {
+	calls := stallVersionDetector(t, 10*time.Millisecond)
+	img := sideTestImage(t, []byte("SIDE=R FWVER=1.2.3"))
+	if status, version := detectVersionBounded(img, []*regexp.Regexp{fwverPattern}); status != versionStatusUnknown || version != "" {
+		t.Fatalf("got %s/%q, want unknown", status, version)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("detector calls = %d, want 1", calls.Load())
+	}
+
+	target := project{side: []sideRule{textRule}, version: []*regexp.Regexp{fwverPattern}}
+	got := inspectFirmware(strings.NewReader(sideHex("SIDE=R FWVER=1.2.3")), target)
+	want := inspectResult{sideResult{Status: sideStatusDetected, Side: "R", Message: "韌體判定為 R 側"}, versionStatusUnknown, ""}
+	if got != want {
+		t.Fatalf("inspect = %+v, want %+v", got, want)
+	}
+}
+
+func TestDetectVersionBoundedSkipsWhenSlotsFull(t *testing.T) {
+	calls := stallVersionDetector(t, time.Hour)
+	for i := 0; i < cap(versionSlots); i++ {
+		versionSlots <- struct{}{}
+	}
+	img := sideTestImage(t, []byte("FWVER=1.2.3"))
+	status, version := detectVersionBounded(img, []*regexp.Regexp{fwverPattern})
+	for i := 0; i < cap(versionSlots); i++ {
+		<-versionSlots
+	}
+	if status != versionStatusUnknown || version != "" {
+		t.Fatalf("got %s/%q, want unknown", status, version)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("detector ran %d times with no free slot", calls.Load())
+	}
+}
+
+func TestDetectVersionBoundedReturnsResult(t *testing.T) {
+	img := sideTestImage(t, []byte("FWVER=1.2.3"))
+	for i := 0; i < cap(versionSlots)+2; i++ {
+		if status, version := detectVersionBounded(img, []*regexp.Regexp{fwverPattern}); status != versionStatusDetected || version != "1.2.3" {
+			t.Fatalf("call %d: got %s/%q, want detected 1.2.3", i, status, version)
+		}
 	}
 }

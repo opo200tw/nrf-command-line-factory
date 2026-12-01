@@ -35,6 +35,8 @@ export type ProjectState = {
   name: string;
   leftCount: number;
   rightCount: number;
+  sideDetection?: boolean;
+  versionDetection?: boolean;
 };
 
 // One entry of AppState.projects; counters default to zero.
@@ -43,13 +45,13 @@ export function projectState(
   name: string,
   leftCount = 0,
   rightCount = 0,
+  flags: { sideDetection?: boolean; versionDetection?: boolean } = {},
 ): ProjectState {
-  return { id, name, leftCount, rightCount };
+  return { id, name, leftCount, rightCount, ...flags };
 }
 
 export const INSPECT_ROUTE = "**/api/inspect";
 
-// A project entry carrying the optional sideDetection flag.
 export function detectProjectState(
   id: string,
   name: string,
@@ -60,25 +62,10 @@ export function detectProjectState(
   return project;
 }
 
-// Mirror of the /api/inspect response body.
 export type InspectResult = {
   status: "disabled" | "detected" | "unknown" | "conflict" | "invalid";
   side: "" | "L" | "R";
   message: string;
-};
-
-// A project entry carrying the optional sideDetection and versionDetection flags.
-export function versionProjectState(
-  id: string,
-  name: string,
-  flags: { sideDetection?: boolean; versionDetection?: boolean } = {},
-): ProjectState & { sideDetection?: boolean; versionDetection?: boolean } {
-  return { ...projectState(id, name), ...flags };
-}
-
-// Mirror of the /api/inspect response body including the version fields; they
-// are optional so a response from an older backend can be simulated.
-export type VersionInspectResult = InspectResult & {
   versionStatus?: "disabled" | "detected" | "unknown" | "conflict" | "invalid";
   version?: string;
 };

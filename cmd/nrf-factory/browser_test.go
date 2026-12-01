@@ -26,9 +26,8 @@ func TestBrowserCandidatesNonEmpty(t *testing.T) {
 	}
 }
 
-// fakeBrowser writes an executable /bin/sh stub that runs script, then points
-// the session's browser finder at it. The launch/wait/kill machinery is the
-// same for the stub as for a real Chrome, so we never bind a real browser.
+// The launch/wait/kill machinery is the same for the stub as for a real Chrome,
+// so we never bind a real browser.
 func fakeBrowser(t *testing.T, script string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
