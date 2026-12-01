@@ -204,7 +204,7 @@ xattr -d com.apple.quarantine nrf-factory-darwin-arm64
 | 拔掉 probe 再燒 | 否（應失敗） | 紅字、計數不變 |
 | 清除計數 | 否 | L/R 皆 0 |
 
-樣本韌體放在 `sample/<專案名>/`（例如 `sample/odi-neurotek-ble-system-fw/LEFT.hex`），該目錄已被 git 忽略；勿把專有韌體 commit 進版控。
+樣本韌體放在 `sample/<專案名>/`（例如 `sample/example-project/LEFT.hex`），該目錄已被 git 忽略；勿把專有韌體 commit 進版控。
 
 ### 常見問題
 
