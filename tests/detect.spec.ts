@@ -21,16 +21,16 @@ test.describe("detect device", () => {
     await page.route(DETECT_ROUTE, (route) =>
       route.fulfill(
         detectResponse(
-          { found: true, message: "J-Link 已連接：000802009570" },
+          { found: true, message: "J-Link 已連接：000000000123" },
           { found: true, message: "MCU 已連接" },
-          ["000802009570"],
+          ["000000000123"],
         ),
       ),
     );
 
     await page.locator("#detectButton").click();
 
-    await expect(page.locator("#detectJLink")).toHaveText("J-Link 已連接：000802009570");
+    await expect(page.locator("#detectJLink")).toHaveText("J-Link 已連接：000000000123");
     await expect(page.locator("#detectJLink")).toHaveClass(/found/);
     await expect(page.locator("#detectMCU")).toHaveText("MCU 已連接");
     await expect(page.locator("#detectMCU")).toHaveClass(/found/);
@@ -43,9 +43,9 @@ test.describe("detect device", () => {
     await page.route(DETECT_ROUTE, (route) =>
       route.fulfill(
         detectResponse(
-          { found: true, message: "J-Link 已連接：000802009570" },
+          { found: true, message: "J-Link 已連接：000000000123" },
           { found: false, message: "讀不到 MCU（晶片未連接或未供電）" },
-          ["000802009570"],
+          ["000000000123"],
         ),
       ),
     );
@@ -107,9 +107,9 @@ test.describe("detect device", () => {
       await gate.opened;
       await route.fulfill(
         detectResponse(
-          { found: true, message: "J-Link 已連接：000802009570" },
+          { found: true, message: "J-Link 已連接：000000000123" },
           { found: true, message: "MCU 已連接" },
-          ["000802009570"],
+          ["000000000123"],
         ),
       );
     });
