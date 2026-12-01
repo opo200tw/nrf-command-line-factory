@@ -154,10 +154,10 @@ type app struct {
 	toolBlock string
 	// stopping is set once shutdown begins; no new operation may start after.
 	stopping bool
-	// writesHalted is closed, under a.mu and only once, when a stop with a
-	// system deadline begins: from then on no flash may start changing the target.
-	writesHalted       chan struct{}
-	writesHaltedClosed bool
+	// writesHalted is closed once a stop with a system deadline begins: from
+	// then on no flash may start changing the target.
+	writesHalted   chan struct{}
+	haltWritesOnce sync.Once
 	// opCtx is the parent of every nrfutil run. abortOps cancels it, which
 	// kills the running nrfutil process tree; main does that on a forced stop.
 	opCtx    context.Context
@@ -1048,6 +1048,10 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		return parseJLinkSerials(discovery.Bytes())
 	}
 
+	// Once any device program has run, however it failed, a halt no longer
+	// stops this flash: we cannot be sure that attempt left the target
+	// untouched, so the flash goes on and an unfinished one stays unconfirmed.
+	halted := a.writesHalted
 	waitForOneJLink := func() (string, error) {
 		serials, err := listJLinks()
 		if err != nil {
@@ -1064,7 +1068,7 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 				select {
 				case <-ctx.Done():
 					return "", fmt.Errorf("無法列舉 J-Link: %w", ctx.Err())
-				case <-a.writesHalted:
+				case <-halted:
 					return "", errNoWriteBeforeClose
 				case <-timer.C:
 				}
@@ -1106,10 +1110,10 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		if err != nil {
 			return err
 		}
-		// On a retry the previous attempt failed to open the probe, which
-		// probeOpenFailed already treats as not having touched the target.
-		if a.newWritesHalted() {
+		select {
+		case <-halted:
 			return errNoWriteBeforeClose
+		default:
 		}
 		if serial != shownSerial {
 			_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
@@ -1132,6 +1136,7 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 			stepOutput = &tail
 		}
 		err = a.run(ctx, command, args, stepOutput)
+		halted = nil
 		showHeld := func() {
 			if retrying {
 				_, _ = output.Write(tail.buf)
@@ -1167,9 +1172,6 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		case <-ctx.Done():
 			timer.Stop()
 			return fmt.Errorf("nrfutil program: %w", ctx.Err())
-		case <-a.writesHalted:
-			timer.Stop()
-			return errNoWriteBeforeClose
 		case <-timer.C:
 		}
 	}
@@ -1274,21 +1276,7 @@ func (a *app) stopAccepting() {
 }
 
 func (a *app) haltNewWrites() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if !a.writesHaltedClosed {
-		a.writesHaltedClosed = true
-		close(a.writesHalted)
-	}
-}
-
-func (a *app) newWritesHalted() bool {
-	select {
-	case <-a.writesHalted:
-		return true
-	default:
-		return false
-	}
+	a.haltWritesOnce.Do(func() { close(a.writesHalted) })
 }
 
 // finishProjectFlash credits a success to the given project's side and
@@ -2390,8 +2378,13 @@ func runStop(a *app, session stopSession, server stopServer, sig <-chan os.Signa
 	case <-browserClosed:
 		fmt.Fprintln(out, "app 視窗已關閉，停止服務")
 	case s := <-sig:
-		fmt.Fprintf(out, "收到 %s，停止服務\n", s)
+		// Halt before printing: on a Windows VM the write nrfutil started only
+		// 112 to 126 ms after the close arrived (2026-12-02).
 		deadline = limits.termDeadline(s)
+		if deadline {
+			a.haltNewWrites()
+		}
+		fmt.Fprintf(out, "收到 %s，停止服務\n", s)
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Print(err)

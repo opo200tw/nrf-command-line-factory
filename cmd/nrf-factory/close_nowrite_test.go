@@ -16,17 +16,19 @@ import (
 )
 
 // noWriteRunner answers `device list` with list after listGate opens (nil
-// gate: at once) and fails every `device program` with programOutput.
+// gate: at once) and fails every `device program` with programOutput; with
+// blockRetry, every program after the first runs until it is aborted.
 type noWriteRunner struct {
 	list          string
 	listStarted   chan struct{}
 	listGate      <-chan struct{}
 	programOutput string
+	blockRetry    bool
 	programN      atomic.Int32
 	programDone   chan struct{}
 }
 
-func (n *noWriteRunner) run(_ context.Context, _ string, args []string, output io.Writer) error {
+func (n *noWriteRunner) run(ctx context.Context, _ string, args []string, output io.Writer) error {
 	if args[1] == "list" {
 		select {
 		case n.listStarted <- struct{}{}:
@@ -38,7 +40,10 @@ func (n *noWriteRunner) run(_ context.Context, _ string, args []string, output i
 		_, _ = io.WriteString(output, n.list)
 		return nil
 	}
-	n.programN.Add(1)
+	if n.programN.Add(1) > 1 && n.blockRetry {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	_, _ = io.WriteString(output, n.programOutput)
 	select {
 	case n.programDone <- struct{}{}:
@@ -57,6 +62,11 @@ type noWriteFlash struct {
 
 func startNoWriteFlash(t *testing.T, runner *noWriteRunner) (*noWriteFlash, *stopRun) {
 	t.Helper()
+	return startNoWriteFlashWith(t, runner, 5*time.Second, false)
+}
+
+func startNoWriteFlashWith(t *testing.T, runner *noWriteRunner, grace time.Duration, eraseAll bool) (*noWriteFlash, *stopRun) {
+	t.Helper()
 	runner.listStarted = make(chan struct{}, 1)
 	runner.programDone = make(chan struct{}, 1)
 	application := newApp("nrfutil", runner.run, true, "ready")
@@ -69,8 +79,12 @@ func startNoWriteFlash(t *testing.T, runner *noWriteRunner) (*noWriteFlash, *sto
 		done:        make(chan struct{}),
 	}
 	application.runLog = f.runLog
-	r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(5*time.Second))
+	r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(grace))
 	request := flashRequest(t, "L", "app.hex", ":00000001FF\n")
+	if eraseAll {
+		application.setProjects([]project{{id: "wipe", name: "整片", eraseAll: true}}, nil)
+		request = projectFlashRequest(t, "wipe", "L", "app.hex", ":00000001FF\n")
+	}
 	go func() {
 		application.handleFlash(f.rec, request)
 		close(f.done)
@@ -80,6 +94,15 @@ func startNoWriteFlash(t *testing.T, runner *noWriteRunner) (*noWriteFlash, *sto
 		<-f.done
 	})
 	return f, r
+}
+
+func newWritesHalted(application *app) bool {
+	select {
+	case <-application.writesHalted:
+		return true
+	default:
+		return false
+	}
 }
 
 func waitHalted(t *testing.T, application *app) {
@@ -150,19 +173,53 @@ func TestCloseDuringJLinkWaitEndsWaitAtOnce(t *testing.T) {
 	checkNoWriteResult(t, f, 0)
 }
 
-// A failed probe open did not touch the target, so its retry is held back.
-func TestCloseDuringProbeOpenRetryStopsRetry(t *testing.T) {
-	shortenJLinkSettle(t, time.Minute, 30*time.Second)
-	f, r := startNoWriteFlash(t, &noWriteRunner{list: oneJLink, programOutput: probeFailure + "\n"})
-	waitFor(t, f.runner.programDone, "first program attempt")
-	sent := time.Now()
-	r.send(t, syscall.SIGTERM)
-	r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
-	waitFor(t, f.done, "flash handler to return")
-	if elapsed := time.Since(sent); elapsed > time.Second {
-		t.Errorf("flash ended %v after the signal, want well under the 5s grace", elapsed)
+// After a program attempt, even one that failed to open the probe, the halt
+// no longer applies: the retry runs and an unfinished flash stays unconfirmed.
+func TestCloseAfterProbeOpenFailureKeepsRetrying(t *testing.T) {
+	for _, eraseAll := range []bool{false, true} {
+		name := "erase touched"
+		if eraseAll {
+			name = "erase all"
+		}
+		t.Run(name, func(t *testing.T) {
+			// The poll outlasts the halt, so the halt lands during the retry wait.
+			shortenJLinkSettle(t, time.Minute, 300*time.Millisecond)
+			f, r := startNoWriteFlashWith(t, &noWriteRunner{list: oneJLink, programOutput: probeFailure + "\n", blockRetry: true}, time.Second, eraseAll)
+			waitFor(t, f.runner.programDone, "first program attempt")
+			r.send(t, syscall.SIGTERM)
+			waitHalted(t, f.application)
+			want := "收到 " + syscall.SIGTERM.String() + "，停止服務\n" + closeUnconfirmedEvent + "\n" + closeExitNotice + "\n"
+			if code := waitFor(t, r.code, "runStop to return"); code != 1 {
+				t.Errorf("exit code = %d, want 1", code)
+			}
+			if got := r.out.String(); got != want {
+				t.Errorf("output = %q, want %q", got, want)
+			}
+			if len(r.fakes.calls) != 0 {
+				t.Errorf("calls = %v, want no session kill and no Shutdown", r.fakes.calls)
+			}
+			if got := f.runner.programN.Load(); got != 2 {
+				t.Errorf("program calls = %d, want 2", got)
+			}
+			if aborted(f.application) {
+				t.Error("abortOperations called although the retry must keep running")
+			}
+			if markers := inflightMarkers(t, f.application); len(markers) != 1 {
+				t.Errorf("unconfirmed-flash markers = %v, want one", markers)
+			}
+			events := decodeEvents(t, f.rec.bytes())
+			last := events[len(events)-1]
+			if last.Level != "error" || !last.Done || last.Success || last.Message != closeUnconfirmedEvent {
+				t.Errorf("last event = %+v, want the unconfirmed-result error", last)
+			}
+			if n := countMessage(events, closeNoWriteMessage); n != 0 {
+				t.Errorf("no-write result sent %d time(s)", n)
+			}
+			if strings.Contains(f.runLog.String(), closeNoWriteMessage) {
+				t.Errorf("run log = %q, want no no-write result", f.runLog.String())
+			}
+		})
 	}
-	checkNoWriteResult(t, f, 1)
 }
 
 func TestProgramHaltedBeforeEraseAll(t *testing.T) {
@@ -190,7 +247,7 @@ func TestOnlyDeadlineStopHaltsWrites(t *testing.T) {
 		r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(time.Second))
 		r.send(t, os.Interrupt)
 		r.finish(t, 0, "收到 "+os.Interrupt.String()+"，停止服務\n")
-		if application.newWritesHalted() {
+		if newWritesHalted(application) {
 			t.Error("Ctrl+C halted new writes")
 		}
 	})
@@ -200,7 +257,7 @@ func TestOnlyDeadlineStopHaltsWrites(t *testing.T) {
 		r := startRunStop(t, application, nil, nil, time.Minute)
 		r.send(t, syscall.SIGTERM)
 		r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
-		if application.newWritesHalted() {
+		if newWritesHalted(application) {
 			t.Error("SIGTERM without a deadline halted new writes")
 		}
 	})
@@ -211,7 +268,7 @@ func TestOnlyDeadlineStopHaltsWrites(t *testing.T) {
 		close(closed)
 		r := startRunStopLimits(t, application, closed, nil, closeGraceLimits(time.Second))
 		r.finish(t, 0, "app 視窗已關閉，停止服務\n")
-		if application.newWritesHalted() {
+		if newWritesHalted(application) {
 			t.Error("closing the app window halted new writes")
 		}
 	})
@@ -224,7 +281,7 @@ func TestOnlyDeadlineStopHaltsWrites(t *testing.T) {
 		r.waitForOutput(t, stopWaitingLine)
 		r.send(t, os.Interrupt)
 		r.finish(t, 1, "收到 "+os.Interrupt.String()+"，停止服務\n"+stopWaitingLine+"收到 "+os.Interrupt.String()+stopForcedTail)
-		if application.newWritesHalted() {
+		if newWritesHalted(application) {
 			t.Error("a forced stop halted new writes")
 		}
 	})
@@ -234,7 +291,7 @@ func TestOnlyDeadlineStopHaltsWrites(t *testing.T) {
 		r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(time.Second))
 		r.send(t, syscall.SIGTERM)
 		r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
-		if !application.newWritesHalted() {
+		if !newWritesHalted(application) {
 			t.Error("the deadline stop did not halt new writes")
 		}
 	})
@@ -245,7 +302,7 @@ func TestOnlyDeadlineStopHaltsWrites(t *testing.T) {
 		r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(time.Second))
 		r.send(t, os.Interrupt)
 		r.waitForOutput(t, stopWaitingLine)
-		if application.newWritesHalted() {
+		if newWritesHalted(application) {
 			t.Error("Ctrl+C alone halted new writes")
 		}
 		r.send(t, syscall.SIGTERM)
