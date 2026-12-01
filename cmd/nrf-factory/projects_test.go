@@ -23,7 +23,7 @@ func writeProject(t *testing.T, root, id, content string) {
 func TestLoadProjectsSortsAndIgnoresFoldersWithoutProfile(t *testing.T) {
 	root := t.TempDir()
 	writeProject(t, root, "zeta-board", `{"schema":1,"name":"  Zeta 測試板  "}`)
-	writeProject(t, root, "alpha_1.0", `{"schema":1,"name":"Alpha","future":{"x":[1,2]}}`)
+	writeProject(t, root, "alpha_1.0", `{"schema":1,"name":"Alpha"}`)
 	if err := os.Mkdir(filepath.Join(root, "no-profile"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +57,9 @@ func TestLoadProjectsWarnsAndSkipsInvalidProfiles(t *testing.T) {
 		{"too-big", `{"schema":1,"name":"Big","pad":"` + strings.Repeat("x", projectFileLimit) + `"}`, "64 KiB"},
 		{"-leading-dash", `{"schema":1,"name":"Dash"}`, "資料夾名稱"},
 		{strings.Repeat("a", 65), `{"schema":1,"name":"Long id"}`, "資料夾名稱"},
+		{"future-field", `{"schema":1,"name":"Future","future":{"x":[1,2]}}`, "含有未知的欄位"},
+		{"misspelled-side", `{"schema":1,"name":"Typo","sides":{"rules":[{"type":"text","left":"L","right":"R"}]}}`, "含有未知的欄位"},
+		{"capital-side", `{"schema":1,"name":"Caps","side":{"rules":[{"type":"text","left":"L","right":"R"}]},"Side":null}`, "含有未知的欄位"},
 	}
 
 	root := t.TempDir()
@@ -162,7 +165,7 @@ func TestLoadProjectsSkipsSymlinkedFolder(t *testing.T) {
 	if want := []project{{id: "good", name: "Good"}}; !reflect.DeepEqual(projects, want) {
 		t.Fatalf("projects = %+v, want %+v", projects, want)
 	}
-	want := projectWarning("linked-folder", "資料夾是符號連結，已略過")
+	want := projectWarning("linked-folder", "資料夾是連結（符號連結或 junction），已略過")
 	if !reflect.DeepEqual(warnings, []string{want}) {
 		t.Fatalf("warnings = %q, want %q", warnings, want)
 	}
@@ -228,6 +231,10 @@ func TestLoadProjectsRejectsInvalidSideRules(t *testing.T) {
 		"side-string":   `"L"`,
 		"rules-object":  `{"rules":{"type":"text"}}`,
 		"second-broken": `{"rules":[` + rule + `,{"type":"text","left":"a","right":"a"}]}`,
+		"bytes-prefix":  `{"rules":[{"type":"bytes","address":"0x10","left":"4c","right":"4c52"}]}`,
+		"bytes-prefix2": `{"rules":[{"type":"bytes","address":"0x10","left":"4C5200","right":"4c52"}]}`,
+		"text-contains": `{"rules":[{"type":"text","left":"SIDE=L","right":"XSIDE=LX"}]}`,
+		"text-inside":   `{"rules":[{"type":"text","left":"ABSIDE","right":"SIDE"}]}`,
 	}
 
 	root := t.TempDir()
@@ -329,6 +336,28 @@ func TestLoadProjectsRejectsInvalidVersion(t *testing.T) {
 		if !found {
 			t.Errorf("no warning %q in %q", want, warnings)
 		}
+	}
+}
+
+func TestLoadProjectsAcceptsUTF8BOM(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "bom", "\xEF\xBB\xBF"+`{"schema":1,"name":"BOM","side":{"rules":[{"type":"text","left":"SIDE=L","right":"SIDE=R"}]}}`)
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 || len(projects) != 1 || projects[0].name != "BOM" || len(projects[0].side) != 1 {
+		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
+	}
+}
+
+func TestLoadProjectsExampleProfile(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "examples", "project.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeProject(t, root, "example", string(data))
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 || len(projects) != 1 || len(projects[0].side) != 2 {
+		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
 	}
 }
 

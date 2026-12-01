@@ -45,8 +45,9 @@ type project struct {
 	version []*regexp.Regexp
 }
 
-// projectFile is the on-disk project profile. Unknown fields are ignored so
-// later schema additions do not break older builds.
+// projectFile is the on-disk project profile. A profile with any other
+// top-level key is rejected: a misspelled side, or one this build does not know,
+// would otherwise load the project with no side protection.
 type projectFile struct {
 	Schema  int             `json:"schema"`
 	Name    string          `json:"name"`
@@ -85,7 +86,7 @@ func loadProjects(root string) (projects []project, warnings []string) {
 		id := entry.Name()
 		// Symlinks are never followed, whether they point at a folder or not.
 		if entry.Type()&fs.ModeSymlink != 0 {
-			warnings = append(warnings, projectWarning(displayProjectID(id), "資料夾是符號連結，已略過"))
+			warnings = append(warnings, projectWarning(displayProjectID(id), "資料夾是連結（符號連結或 junction），已略過"))
 			continue
 		}
 		if !entry.IsDir() {
@@ -134,6 +135,8 @@ func loadProject(dir, id string) (project, string, bool) {
 	if len(data) > projectFileLimit {
 		return project{}, projectWarning(id, projectFileName+" 超過 64 KiB"), false
 	}
+	// Notepad and Windows PowerShell 5.1 save UTF-8 with a BOM.
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 
 	var profile projectFile
 	if err := json.Unmarshal(data, &profile); err != nil {
@@ -141,6 +144,9 @@ func loadProject(dir, id string) (project, string, bool) {
 	}
 	if profile.Schema != projectSchema {
 		return project{}, projectWarning(id, "不支援的 schema（必須為 1）"), false
+	}
+	if !onlyKnownProjectKeys(data) {
+		return project{}, projectWarning(id, "含有未知的欄位"), false
 	}
 	name := strings.TrimSpace(profile.Name)
 	if n := utf8.RuneCountInString(name); n < 1 || n > projectNameMaxRunes {
@@ -187,8 +193,25 @@ func parseVersionPatterns(raw json.RawMessage) ([]*regexp.Regexp, bool) {
 	return patterns, true
 }
 
-// parseSideRules returns nil rules for an absent or null side; ok is false
-// when side is present but invalid, so the project must not load at all.
+// onlyKnownProjectKeys compares keys exactly; encoding/json matches field names
+// case-insensitively, so a stray "Side" would otherwise pass as known.
+func onlyKnownProjectKeys(data []byte) bool {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return false
+	}
+	for key := range fields {
+		switch key {
+		case "schema", "name", "side", "version":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// ok is false when side is present but invalid, so the project must not load
+// at all.
 func parseSideRules(raw json.RawMessage) ([]sideRule, bool) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, true
@@ -219,7 +242,13 @@ func parseSideRules(raw json.RawMessage) ([]sideRule, bool) {
 		default:
 			return nil, false
 		}
-		if !leftOK || !rightOK || bytes.Equal(rule.left, rule.right) {
+		if !leftOK || !rightOK {
+			return nil, false
+		}
+		if rule.kind == sideRuleBytes && (bytes.HasPrefix(rule.left, rule.right) || bytes.HasPrefix(rule.right, rule.left)) {
+			return nil, false
+		}
+		if rule.kind == sideRuleText && (bytes.Contains(rule.left, rule.right) || bytes.Contains(rule.right, rule.left)) {
 			return nil, false
 		}
 		rules = append(rules, rule)

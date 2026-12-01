@@ -3,6 +3,7 @@
 - 階段: Flash
 - 優先: P1
 - 狀態: todo
+- 專案設定檔: 相關，依賴 project-01
 
 ## 背景
 2026-12-01 實測發現兩個與抹除有關的問題：
@@ -17,6 +18,7 @@
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go
-- 依賴: -
+- 依賴: project-01
+- GitHub issue: 24
 - 關聯: flash-01、flash-02
 - 實測紀錄: .docs/reviews/2026-12-01-hardware-test-and-gaps.md

@@ -46,7 +46,6 @@ export function projectState(
 
 export const INSPECT_ROUTE = "**/api/inspect";
 
-// A project entry carrying the optional sideDetection flag.
 export function detectProjectState(
   id: string,
   name: string,
@@ -57,7 +56,6 @@ export function detectProjectState(
   return project;
 }
 
-// Mirror of the /api/inspect response body.
 export type InspectResult = {
   status: "disabled" | "detected" | "unknown" | "conflict" | "invalid";
   side: "" | "L" | "R";

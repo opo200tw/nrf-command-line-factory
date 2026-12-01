@@ -137,8 +137,8 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 1. 綁定 `127.0.0.1` 隨機 port（不對外網開放），主控台印出 `nRF Factory: http://127.0.0.1:<port>`。
 2. 找到 Chrome / Edge / Chromium / Brave 其一時，開獨立 app 視窗（專用 profile）；找不到時退回開系統預設瀏覽器分頁。
 3. 關閉 app 視窗 → 服務自動停止；Ctrl+C 亦停止服務並關閉該 app 視窗。
-4. 燒錄進行中關窗或按一次 Ctrl+C：等燒完才停止，結束碼 0，期間不再接受新的作業。再按一次 Ctrl+C 為強制停止：中止 nrfutil 及其子行程、刪除暫存韌體，結束碼 1；目標可能只寫入一部分，需重新燒錄。強制停止後 J-Link 會短暫從列舉中消失（實測 macOS 約 1 秒、Windows 約 4 秒，發生在停止後約 5 秒），這時重燒會回「找不到 J-Link」，等約 10 秒再燒即可，不需拔插。
-5. Windows 上燒錄進行中直接關閉主控台視窗：系統約 5 秒後強制結束程式，nrfutil 會把這次燒錄寫完，但畫面收不到結果、計數不會增加、暫存韌體檔會留在暫存目錄。燒錄中請改關 app 視窗或按 Ctrl+C。
+4. 燒錄進行中關窗或按一次 Ctrl+C：等燒完才停止，結束碼 0，期間不再接受新的作業。再按一次 Ctrl+C 為強制停止：中止 nrfutil 及其子行程、刪除暫存韌體，結束碼 1；目標可能只寫入一部分，需重新燒錄。強制停止後 J-Link 會短暫從列舉中消失（實測 macOS 約 1 秒、Windows 約 4 秒，發生在停止後約 5 秒），不需拔插。燒錄開始時若列舉不到 J-Link，程式會自動重試列舉、最多等約 6 秒再繼續，所以真的沒接 J-Link 時要多等這幾秒才回報「找不到 J-Link」。自動等待只涵蓋列舉這一步：J-Link 若在燒錄途中消失，這次燒錄仍會失敗，重燒即可；強制停止後等約 10 秒再燒可以避開。
+5. Windows 上燒錄進行中直接關閉主控台視窗：系統約 5 秒後強制結束程式，nrfutil 會把這次燒錄寫完，但畫面收不到結果、計數不會增加、暫存韌體檔會留在暫存目錄，下次啟動程式時才清除（只清超過燒錄逾時上限的舊檔）。燒錄中請改關 app 視窗或按 Ctrl+C。
 
 | 旗標 / 變數 | 說明 |
 |-------------|------|
@@ -165,6 +165,16 @@ xattr -d com.apple.quarantine nrf-factory-darwin-arm64
 ```
 
 或在 Finder 右鍵 → 開啟。執行檔未簽章、未 notarize。
+
+#### Windows 下載後解除封鎖
+
+執行檔未簽章。從網路下載的 zip 帶有網路來源標記（Mark-of-the-Web），Windows 可能在啟動時攔下。**解壓之前**先對 zip 解除封鎖：檔案總管對 zip 右鍵 → 內容 → 勾選「解除封鎖」→ 套用，或在 PowerShell 用 `Unblock-File` 指定該 zip：
+
+```powershell
+Unblock-File .\nrf-factory-<version>-windows-amd64.zip
+```
+
+檔案總管內建的解壓會把 zip 的標記傳給裡面每個檔案（包含內附的 nrfutil.exe），所以要先處理 zip 再解壓；已經先解壓的話，刪掉解壓出來的資料夾，對 zip 解除封鎖後重新解壓。仍出現 SmartScreen 提示時選「其他資訊」→「仍要執行」；這個提示在一般操作員帳號上是否出現、長什麼樣子，尚未用真正下載的檔案驗證，以現場為準。經內部共享資料夾複製的檔案不帶標記，不需此步驟。完整說明見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 B.2 節。
 
 ### 畫面操作（正常燒錄）
 
@@ -204,7 +214,7 @@ xattr -d com.apple.quarantine nrf-factory-darwin-arm64
 | 拔掉 probe 再燒 | 否（應失敗） | 紅字、計數不變 |
 | 清除計數 | 否 | L/R 皆 0 |
 
-樣本韌體放在 `sample/<專案名>/`（例如 `sample/odi-neurotek-ble-system-fw/LEFT.hex`），該目錄已被 git 忽略；勿把專有韌體 commit 進版控。
+樣本韌體放在 `sample/<專案名>/`（例如 `sample/example-project/LEFT.hex`），該目錄已被 git 忽略；勿把專有韌體 commit 進版控。
 
 ### 常見問題
 
@@ -218,6 +228,7 @@ xattr -d com.apple.quarantine nrf-factory-darwin-arm64
 | 開始燒錄按鈕灰的 | 尚未選 `.hex`，或正在燒錄 | 先選檔；等 busy 結束 |
 | 非 `.hex` 被拒 | 第一版只收 hex | 換成 `.hex` |
 | macOS 打不開 | Gatekeeper quarantine | 見上方 `xattr` / 右鍵開啟 |
+| Windows 被攔下或雙擊沒有反應 | 下載的 zip 帶網路來源標記（Mark-of-the-Web） | 見上方「Windows 下載後解除封鎖」 |
 | 關掉 app 視窗後服務就停了 | 這是預設行為（關窗＝停服務） | 想保留服務改用 `-no-browser`，再自行開網址 |
 
 ### 安全與範圍（第一版）

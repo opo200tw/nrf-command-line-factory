@@ -1,0 +1,63 @@
+# 測試與驗證分層
+
+這份文件把 nRF Factory 的測試與驗證項目分成三層，用來在動手前判斷某項確認需不需要開 Windows VM。判斷原則：只檢查程式邏輯、編譯結果或網頁畫面的，在 Mac 上做；需要真的 Windows 核心與 Win32 行為、但不需要桌面或裝置的，交給 CI 的 Windows runner；需要互動桌面 session、真的主控台視窗、USB 裝置或安裝流程的，才需要本機 VM 或實機。
+
+## 總表
+
+| 項目 | 怎麼跑（指令或做法） | 哪一層 | 為什麼屬於這一層 |
+|------|----------------------|--------|------------------|
+| 格式檢查 | `gofmt -l .` 沒有輸出即通過；`make fmt` 會直接改寫 | 1 Mac | 純原始碼檢查，與作業系統無關 |
+| go vet（本機平台） | `go vet ./...` 或 `make vet` | 1 Mac | 靜態檢查，只看 macOS 會編進來的檔案 |
+| go vet（Windows 目標） | `GOOS=windows GOARCH=amd64 go vet ./...` | 1 Mac | 交叉檢查只在 Windows 編譯的檔案（build tag 為 windows 者），不需要執行 |
+| go 單元與 handler 測試 | `go test ./...` 或 `make test`；加 `-short` 跳過要建置並執行真執行檔的測試；加 `-race` 開啟競態偵測 | 1 Mac | 硬體與 nrfutil 都以假物件取代，不碰 probe |
+| 主控台 Ctrl+C 的行程層測試（Unix 版） | 包含在 `go test ./...` 內，不加 `-short` 才會跑 | 1 Mac | 以假的 nrfutil 腳本重現「對整個前景行程群組送 SIGINT」，只在非 Windows 編譯 |
+| 以假 nrfutil 做的行程層整合 | 建置真的執行檔，把 nrfutil 換成假腳本，再對程式送訊號或打 API：一次與兩次 Ctrl+C、啟動時清除殘留暫存韌體、列舉不到 J-Link 時的等待與逾時、專案計數的 API 與畫面整合 | 1 Mac | 驗的是程式自己的流程，不需要 probe；真 nrfutil 的行程層數與訊號行為屬第三層 |
+| 交叉編譯與打包 | `make dist`；`make package` 另產生 zip 與 SHA256SUMS | 1 Mac | 純 Go、不用 cgo，可在 Mac 產出 windows/amd64 執行檔 |
+| 網頁 UI 功能測試（Playwright） | 首次 `npm ci` 與 `npx playwright install chromium`（CI 另加 `--with-deps` 安裝 Linux 系統相依），之後 `npx playwright test` 或 `npm test` | 1 Mac | 測試攔截所有 API 請求，不需要 nrfutil、J-Link 或 Windows |
+| 要送進 VM 的 PowerShell 指令預檢 | 在 Mac 的 pwsh 剖析或執行同一段文字；用 pwsh 解開 `-EncodedCommand` 的字串確認內容 | 1 Mac | 只檢查語法、引用與編碼，不能取代 Windows 上的執行結果 |
+| Windows 上的 go vet 與整套 go 測試 | CI 的 `windows-test` job，在 GitHub 代管的 Windows runner 跑 `go vet ./...` 與 `go test ./...` | 2 CI | 需要真的 Windows 核心，但不需要桌面 session 或裝置 |
+| Windows 行程樹處理 | 同上，包含在 `windows-test` 內 | 2 CI | 只在 Windows 編譯的測試：取消與逾時時結束整棵行程樹、以隱藏 console 啟動時輸出管線仍正常 |
+| 主控台 Ctrl+C 與關閉主控台視窗 | 在 VM 的互動 session 啟動程式，於主控台按 Ctrl+C、或關閉主控台視窗，閒置與燒錄中各做一次 | 3 VM 或實機 | 需要真的主控台視窗；自動測試中 Ctrl+C 的行程層測試只在 Unix 編譯 |
+| app 視窗開啟與關閉的生命週期 | 在 VM 的互動 session 雙擊執行檔，確認瀏覽器以 app 模式開啟，關閉 app 視窗後程式結束；畫面以 `prlctl capture` 取得 | 3 VM 或實機 | 需要互動桌面 session 與真的瀏覽器；`prlctl exec` 起的 GUI 落在看不到的 session 0 |
+| 雙擊啟動的視窗表現與 SmartScreen | 從檔案總管雙擊；分別測試經共享資料夾複製、檔案總管解壓、`Expand-Archive` 解壓的檔案 | 3 VM 或實機 | 牽涉 Mark-of-the-Web、SmartScreen 與主控台主機，只有真的桌面看得到 |
+| Windows 上的工具偵測 | 在 VM 安裝 nrfutil（含 `nrfutil install device`）與 J-Link 後啟動程式，看狀態是否就緒 | 3 VM 或實機 | 需要真的安裝流程與 Windows 版工具 |
+| Windows 上的實機燒錄 | 把 J-Link 切進 VM 後偵測、燒 L、燒 R、清除計數，並以 nrfutil 獨立驗證映像；強制停止與恢復也在這裡做 | 3 VM 或實機 | 需要 USB 裝置與 J-Link 驅動 |
+| 真 nrfutil 與 probe 的行為（任一作業系統） | 接上 J-Link 與目標板實際燒錄：強制停止後 probe 重新列舉的空窗、以 nrfutil 獨立驗證映像、probe 被其他程式佔用時的錯誤 | 3 VM 或實機 | 假 nrfutil 重現不了真工具的多層行程、訊號行為與 probe 的 USB 行為 |
+
+## 第一層：Mac 上就能做
+
+- 一般開發指令與 make 目標的對應見 README.md 的「開發指令」一節，交叉編譯與版本戳記見 AGENTS.md。CI 的 build-test job 依序跑格式檢查、vet、`go test ./...` 與 `make dist`，ui-test job 跑 Playwright，兩者都在 Linux runner 上，都不需要 Windows。
+- 暫存目錄要隔離。程式把上傳的工具存成系統暫存目錄下的 nrf-factory-nrfutil 副本，啟動時也會清理暫存目錄裡過期的韌體檔；設定工具的 handler 測試會在系統暫存目錄寫入並刪除同名檔案。多數相關測試已用 main_test.go 的 isolateTemp 把暫存目錄改到測試專屬目錄，但不是全部。同一台機器上若有正在執行、且用過上傳工具的 nRF Factory，跑 go 測試前把 TMPDIR 指向一個臨時目錄。
+- `-short` 會跳過 stop_process_unix_test.go 裡建置並執行真執行檔的 Ctrl+C 測試，這幾項要確認主控台中斷行為時不要加 `-short`。
+- Playwright 固定在 127.0.0.1 的 17832 埠啟動 `-no-browser` 的服務（見 playwright.config.ts）。非 CI 環境下會重用已在該埠監聽的行程，所以本機若已有一個舊版 nRF Factory 或上一輪沒結束的服務佔著這個埠，測到的是那個舊行程，不是剛改的程式。跑之前先確認該埠沒有被佔用。
+- Playwright 攔截全部 `/api/*`，UI 測試不會進到 Go 的 handler；handler 行為由 go 測試負責。
+- pwsh 預檢的限制：Mac 上的 pwsh 是 macOS 版的 PowerShell，不能執行 Windows 執行檔、taskkill 或任何 Win32 行為，檔案路徑、環境變數與行程模型也和 Windows 不同。另外 VM 內刻意使用 Windows 內建的 Windows PowerShell 5.1，不是 pwsh 7（見 .docs/reviews/windows-parallels-verification.md），在 pwsh 7 通過的語法不保證在 5.1 可用。預檢只能抓出語法錯誤、引用錯誤與 `-EncodedCommand` 的編碼錯誤，結果一律以 VM 上的執行為準。repo 內沒有 .ps1 腳本，要預檢的是準備送進 `prlctl exec` 的指令文字。
+
+## 第二層：需要 Windows，交給 CI
+
+- `windows-test` job 跑在 GitHub 代管的 Windows runner，是原生 x64；本機 VM 是 ARM64、x64 程式經模擬執行，兩者互補，不互相取代。
+- 這一層只證明程式在 Windows 上能編譯、單元測試與行程樹處理正確。runner 沒有互動桌面、沒有 nrfutil 與 J-Link，所以第三層的項目不會因為 CI 通過而算數。
+- 本機要在送出 PR 前先確認 Windows 端能編譯，用第一層的 Windows 目標 vet 即可；要看 Windows 上的測試結果就看 CI，不必為此開 VM。
+
+## 第三層：一定要本機 VM 或實機
+
+- VM 的操作方式與已知的坑在 `my-windows-parallels-verify` skill（repo 內的 .claude/skills 目錄），先前的驗證紀錄在 .docs/reviews/windows-parallels-verification.md 與 .docs/reviews/2026-12-01-hardware-test-and-gaps.md。
+- GUI 相關項目要在 VM 的互動 session 執行。`prlctl exec` 在 service context（session 0）啟動的視窗不會出現在可見的桌面上。
+- 「列舉不到 probe」與「列得到但被佔用」是兩種情況。J-Link 切進 VM 之後，Mac 端的 nrfutil 仍列得到它，只是用不了；要在 Mac 上測「沒有 J-Link」得實際拔線，或改用假 nrfutil（第一層）。反過來，probe 留在 Mac 時 VM 裡就是零顆。
+- 預期的停止與強制停止行為（包含燒錄中關閉主控台視窗的結果）見 README.md 的「啟動」一節，驗證時以那裡的描述為準。
+- 本機 VM 和產線工站不同：它是 ARM64、x64 執行檔經模擬，測試帳號是已提權的系統管理員。2026-12-01 的實機紀錄列出尚未驗過的環境：Windows 10、以 conhost 為主控台主機、原生 x64 的 Windows。這些差異要在結論裡寫明。
+- 依 AGENTS.md，這一層的結果在 PR 中要記錄 Windows 版本、裝置型號、燒錄工具與版本、以及觀察到的結果，並註明哪些測試需要接上 nRF 裝置。不要寫入裝置序號或專有韌體。
+
+## Windows 自動測試中被跳過的範圍
+
+以下在 Windows 的 go 測試中不會執行，對應的 Windows 行為只能靠第三層確認，除非另有註明。
+
+| 範圍 | 跳過方式 | Windows 上的替代 |
+|------|----------|------------------|
+| proc_unix_test.go：子行程在獨立行程群組執行、取消與逾時結束整棵行程樹、後代行程佔住輸出管線時仍正常結束 | 檔頭 build tag 排除 Windows | 取消與逾時有只在 Windows 編譯的對應測試；輸出管線的對應測試改測以隱藏 console 啟動時輸出仍經管線送達（以上皆第二層）；獨立行程群組是 Unix 專屬機制，沒有對應 |
+| stop_process_unix_test.go：建置真執行檔，以對整個行程群組送 SIGINT 的方式測試燒錄中按一次與兩次 Ctrl+C、閒置時按 Ctrl+C | 檔頭 build tag 排除 Windows | 無，主控台 Ctrl+C 與關閉主控台視窗屬第三層 |
+| browser_test.go：app 視窗行程結束後服務跟著結束、強制結束 app 視窗行程 | 假瀏覽器是 /bin/sh 腳本，在 Windows 上執行期跳過 | 無，app 視窗生命週期屬第三層；app 視窗的啟動參數與瀏覽器候選清單的測試在 Windows 上仍會執行 |
+| main_test.go：在多個安裝版本中挑最新的 J-Link、以假工具查詢 J-Link 狀態 | 測試用的假執行檔是 Unix 命名或腳本，在 Windows 上執行期跳過 | 無，Windows 上的 J-Link 偵測屬第三層 |
+| main_test.go：J-Link 安裝提示採用 nrfutil 回報的 tested 版本 | 假 nrfutil 是 /bin/sh 腳本，在 Windows 上執行期跳過（隨加入 windows-test 的 PR 一起加入） | 無，屬第三層的工具偵測 |
+| main_test.go：燒錄用的暫存韌體檔必須落在測試專屬暫存目錄 | 這一項斷言在 Windows 上不檢查，其餘斷言照常 | 燒完後暫存檔是否刪除在 Windows 上仍會檢查 |
+| tempfiles_test.go：過期清理不跟隨符號連結 | 無法建立符號連結時跳過該子案例，不限作業系統；在 Windows 上是否跳過取決於執行帳號的權限 | 同一測試的其他子案例照常執行 |

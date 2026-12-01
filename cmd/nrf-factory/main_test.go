@@ -343,6 +343,9 @@ func TestJLinkStatusLabel(t *testing.T) {
 }
 
 func TestJLinkInstallHintUsesTestedVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake nrfutil is a /bin/sh script, which Windows cannot execute")
+	}
 	dir := t.TempDir()
 	// Fake nrfutil that only implements `device --version --json` for testedJLinkVersion.
 	script := filepath.Join(dir, "nrfutil")
