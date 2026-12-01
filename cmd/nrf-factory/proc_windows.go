@@ -20,6 +20,14 @@ const createNoWindow = 0x08000000
 // forced stop.
 const taskkillTimeout = 5 * time.Second
 
+// Go maps Ctrl+C and Ctrl+Break to os.Interrupt, and console close, logoff and
+// shutdown to SIGTERM.
+func shutdownSignals() []os.Signal {
+	return []os.Signal{os.Interrupt, syscall.SIGTERM}
+}
+
+func survivePipeClosedOutput() {}
+
 // isolateCommand keeps console events away from the child. Ctrl+C and closing
 // the console window are delivered to every process attached to that console;
 // with its own hidden console nrfutil no longer receives ours and is not
