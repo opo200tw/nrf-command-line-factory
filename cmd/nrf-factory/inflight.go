@@ -169,13 +169,14 @@ func inflightActive(dir string, now time.Time) bool {
 		if info.Size() == int64(len(inflightDoneContent)) {
 			continue
 		}
-		started := info.ModTime()
 		stem := strings.TrimSuffix(e.Name(), ".json")
-		if ns, err := strconv.ParseInt(stem[strings.LastIndexByte(stem, '-')+1:], 10, 64); err == nil {
-			started = time.Unix(0, ns)
+		ns, err := strconv.ParseInt(stem[strings.LastIndexByte(stem, '-')+1:], 10, 64)
+		if err != nil {
+			continue
 		}
 		// An unheld marker still counts while young: nrfutil keeps writing after the app is hard-stopped.
-		if now.Sub(started) < inflightActiveAge {
+		// A start far in the future means the clock was set back, and would otherwise skip every check.
+		if age := now.Sub(time.Unix(0, ns)); age < inflightActiveAge && age > -inflightActiveAge {
 			return true
 		}
 	}

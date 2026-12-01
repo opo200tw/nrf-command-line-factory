@@ -92,6 +92,9 @@ func TestCheckSkipsConnectWhileAnotherInstanceFlashes(t *testing.T) {
 	if strings.Contains(ran, "device-info") || !strings.Contains(ran, "device list") {
 		t.Errorf("-check during the flash ran:\n%s", ran)
 	}
+	if !runLogsContain(t, stateDir, checkConnectSkipped) {
+		t.Error("run log does not record the skipped connect check")
+	}
 	if len(readInflightMarkers(t, stateDir)) != 1 {
 		t.Error("the flashing instance's marker is gone after -check")
 	}

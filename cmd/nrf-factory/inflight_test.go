@@ -318,10 +318,10 @@ func TestInflightActive(t *testing.T) {
 		{"just under the threshold", []file{{marker(now.Add(-inflightActiveAge + time.Second)), valid, old}}, true},
 		{"past the threshold", []file{{marker(now.Add(-inflightActiveAge - time.Second)), valid, now}}, false},
 		{"slightly in the future", []file{{marker(now.Add(time.Minute)), valid, now}}, true},
-		{"far in the future", []file{{marker(now.Add(inflightActiveAge + time.Minute)), valid, now}}, true},
+		{"in the future within the threshold", []file{{marker(now.Add(inflightActiveAge - time.Second)), valid, now}}, true},
+		{"far in the future", []file{{marker(now.Add(inflightActiveAge + time.Minute)), valid, now}}, false},
 		{"done", []file{{marker(now), inflightDoneContent, now}}, false},
-		{"unparsable time uses a young mtime", []file{{"flash-1-99999999999999999999.json", valid, now}}, true},
-		{"unparsable time uses an old mtime", []file{{"flash-1-99999999999999999999.json", valid, old}}, false},
+		{"unparsable time with a young mtime", []file{{"flash-1-99999999999999999999.json", valid, now}}, false},
 		{"young non-marker names", []file{
 			{"." + marker(now) + ".tmp", valid, now},
 			{filepath.Base(inflightClaimPath(marker(now), 1, now)), valid, now},
