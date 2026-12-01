@@ -657,8 +657,8 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 	}
 }
 
-// probeOpenFailed reports whether nrfutil failed while opening the probe,
-// before anything was written to the target.
+// A retry runs the same program step an operator would rerun by hand, so it
+// stays safe even if nrfutil prints one of these after a write has started.
 func probeOpenFailed(output []byte) bool {
 	text := strings.ToLower(string(output))
 	for _, phrase := range probeOpenFailures {
