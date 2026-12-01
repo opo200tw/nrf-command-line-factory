@@ -258,9 +258,9 @@ A' 遇到 SIGTERM 時要不要保留 app 視窗，是一個需要決定的取捨
   - 記錄檔建立失敗時 GUI 版沒有任何提示，不處理（app 視窗照常開啟），只寫在文件。
   - windows-test 的煙霧測試只以 `-H windowsgui` 建置 GUI 版，檢查 PE subsystem 與記錄檔裡 GUI 版的 `-no-browser` 警告，並以「行程不在測試的主控台上」作為沒有主控台視窗的代理檢查（拿不到主控台行程清單時只在測試記錄註明）；看得到的視窗仍屬第三層。
   - 變體判斷改為只有一個事實來源，不用上面「建置」一節的 `-X main.subsystem=gui`：`LDFLAGS_GUI` 只加 `-H windowsgui`，程式在 Windows 上讀自己執行檔（`os.Executable`）PE 檔頭的 subsystem，2 為 GUI 版，讀不到時當主控台版；其他平台一律不是 GUI 版。讀檔頭的函式放在 `internal/pesubsystem`，`tools/pesubsystem` 與程式共用，`make check-subsystem` 檢查的欄位就是程式據以判斷的欄位。
-  - 對話框加上 MB_TOPMOST。stderr 是有效的 handle（輸出被導向到檔案或管線）或行程在 session 0 時不跳對話框，訊息照樣寫到 stderr 與記錄檔。附在對話框的未確認燒錄提示最多 5 則，超過時加一行「另有 N 則，詳見記錄檔」。
+  - 對話框加上 MB_TOPMOST。stderr 被導向到檔案或管線（GetFileType 為 DISK 或 PIPE；主控台 handle 與 NUL 都是 CHAR，不算導向，所以互動命令列與只導向 stdout 時仍跳對話框）或行程在 session 0 時不跳對話框，訊息照樣寫到 stderr 與記錄檔；接管當機輸出用同一個判斷。已知限制：讀自己的 PE 檔頭失敗時退回主控台版的行為（不跳對話框、找不到瀏覽器時退回一般分頁），不另外處理。附在對話框的未確認燒錄提示最多 5 則，超過時加一行「另有 N 則，詳見記錄檔」。
   - 用法衝突（例如 `-set-nrfutil` 與 `-check` 併用）與 `-set-nrfutil`、`-unset-nrfutil` 失敗時，GUI 版另以對話框顯示那一行錯誤與「命令列用途請改用主控台版」；輸出與結束碼不變，成功時不跳對話框。`-check` 失敗仍不跳對話框。GUI 版加 `-h` 時不跳對話框，用法說明寫到無效的 stderr，看不到。
-  - GUI 版在原本的 stderr 無效時，建立記錄檔後以 SetStdHandle 把系統的標準錯誤指到記錄檔，讓 Go runtime 的 panic 輸出留在記錄檔；`os.Stderr` 不變，一般輸出不會重複寫入。失敗時不處理，屬盡力而為，列在 TESTING 第三層待驗。
+  - GUI 版在原本的 stderr 沒有被導向到檔案或管線時，建立記錄檔後以 SetStdHandle 把系統的標準錯誤指到記錄檔，讓 Go runtime 的 panic 輸出留在記錄檔；`os.Stderr` 不變，一般輸出不會重複寫入。失敗時不處理，屬盡力而為，列在 TESTING 第三層待驗。
   - 已知限制：GUI 版因伺服器錯誤而結束時，或兩次快速啟動讓舊的 app 視窗接手新網址時，未確認燒錄的提示只留在記錄檔。
 
 ### 可選 PR7

@@ -4,7 +4,7 @@ package main
 
 func detectGUIBuild() bool { return false }
 
-func dialogEnvironment() (stderrValid, session0 bool) { return false, false }
+func canShowDialog() bool { return false }
 
 func redirectCrashOutput(runLogging) {}
 

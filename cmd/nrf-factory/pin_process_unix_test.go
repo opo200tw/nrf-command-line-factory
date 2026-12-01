@@ -225,6 +225,7 @@ case "$1 $2" in
       echo "nrfutil-device 2.8.0"
     fi ;;
   "device list") echo '{"type":"info","data":{"devices":[{"serialNumber":"FAKE0001","traits":{"jlink":true}}]}}' ;;
+  "device device-info") echo "Error: Failed to configure Coresight (LOW_VOLTAGE)" >&2; exit 1 ;;
   *) exit 2 ;;
 esac
 `)
@@ -330,6 +331,8 @@ func TestProductionStartsWithPinnedNRFUtilAndRefusesItOnceChanged(t *testing.T) 
 	}
 	if calls, err := os.ReadFile(marker); err != nil || len(calls) == 0 {
 		t.Fatalf("the pinned nrfutil was not run at startup: %v", err)
+	} else if strings.Contains(string(calls), "device-info") {
+		t.Errorf("a normal start ran device-info; calls:\n%s", calls)
 	}
 
 	data, err := os.ReadFile(script)

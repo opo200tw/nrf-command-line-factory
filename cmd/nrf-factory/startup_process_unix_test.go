@@ -187,6 +187,18 @@ func TestStartupWritesTheURLToTheRunLog(t *testing.T) {
 		}
 	}
 
+	toolLine := "工具檢查：nrfutil 來源：NRFUTIL_PATH；nrfutil：" + filepath.Join(app.fakeDir, "nrfutil") +
+		" · nrfutil 0.0.0-fake；nrfutil device：nrfutil-device 0.0.0-fake；J-Link 軟體："
+	if !strings.Contains(string(content), toolLine) {
+		t.Errorf("run log lacks %q:\n%s", toolLine, content)
+	}
+	if strings.Count(string(content), "工具檢查") != 1 {
+		t.Errorf("run log has %d tool check lines, want 1:\n%s", strings.Count(string(content), "工具檢查"), content)
+	}
+	if console := app.console.String(); strings.Contains(console, "工具檢查") {
+		t.Errorf("console carries the tool check line:\n%s", console)
+	}
+
 	app.ctrlC()
 	if code := app.waitExit(10 * time.Second); code != 0 {
 		t.Errorf("exit code = %d, want 0; console:\n%s", code, app.console.String())
@@ -197,7 +209,8 @@ func TestCheckModeDoesNotServeOrOpenBrowser(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs the real binary; skipped with -short")
 	}
-	const deviceList = `"device list") echo '{"type":"info","data":{"devices":[{"serialNumber":"FAKE0001","traits":{"jlink":true}}]}}' ;;`
+	const deviceList = `"device list") echo '{"type":"info","data":{"devices":[{"serialNumber":"FAKE0001","traits":{"jlink":true}}]}}' ;;
+  "device device-info") [ "$3 $4 $5" = "--serial-number FAKE0001 " ] || exit 3 ;;`
 	cases := []struct {
 		name     string
 		device   string
@@ -221,6 +234,7 @@ func TestCheckModeDoesNotServeOrOpenBrowser(t *testing.T) {
 				"[PASS] J-Link 軟體：V9.24a",
 				"[INFO] J-Link 建議版本：V9.24a",
 				"[PASS] J-Link：FAKE0001",
+				"[PASS] J-Link 可連線，目標有回應",
 				"檢查通過",
 			},
 		},
@@ -337,6 +351,7 @@ func ignoredNRFUtilPathEnv(t *testing.T) (env []string, onPath, envMarker string
       echo "nrfutil-device 2.8.0"
     fi ;;
   "device list") echo '{"type":"info","data":{"devices":[{"serialNumber":"FAKE0001","traits":{"jlink":true}}]}}' ;;
+  "device device-info") echo "Error: Failed to configure Coresight (LOW_VOLTAGE)" >&2; exit 1 ;;
   *) echo "fake nrfutil: unexpected $*" >&2; exit 2 ;;
 esac
 `)
@@ -377,6 +392,7 @@ func TestCheckModeIgnoresNRFUtilPathWithoutDev(t *testing.T) {
 		"[PASS] J-Link 軟體：V9.24a",
 		"[INFO] J-Link 建議版本：V9.24a",
 		"[PASS] J-Link：FAKE0001",
+		"[INFO] J-Link 可連線，但目標沒有回應（沒接板子或板子沒上電時屬正常）",
 		"檢查通過",
 	}, "\n") + "\n"
 	if got.stdout != want {

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"nrf-factory/internal/pesubsystem"
 )
 
 func buildGUIApp(t *testing.T, dir string) string {
@@ -24,20 +26,6 @@ func buildGUIApp(t *testing.T, dir string) string {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
 	return exe
-}
-
-func peSubsystem(t *testing.T, path string) uint16 {
-	t.Helper()
-	f, err := pe.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	header, ok := f.OptionalHeader.(*pe.OptionalHeader64)
-	if !ok {
-		t.Fatalf("%s: optional header %T, want 64-bit", path, f.OptionalHeader)
-	}
-	return header.Subsystem
 }
 
 func waitForLoggedURL(t *testing.T, logs string, exited <-chan struct{}, waitErr *error) (url, content string) {
@@ -72,7 +60,11 @@ func TestGUIBuildServesWithoutAConsole(t *testing.T) {
 		t.Skip("builds and runs the GUI binary; skipped with -short")
 	}
 	exe := buildGUIApp(t, t.TempDir())
-	if got := peSubsystem(t, exe); got != pe.IMAGE_SUBSYSTEM_WINDOWS_GUI {
+	got, err := pesubsystem.Read(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != pe.IMAGE_SUBSYSTEM_WINDOWS_GUI {
 		t.Fatalf("PE subsystem = %d, want %d (Windows GUI)", got, pe.IMAGE_SUBSYSTEM_WINDOWS_GUI)
 	}
 

@@ -26,15 +26,9 @@ var guiBuild = sync.OnceValue(detectGUIBuild)
 
 var (
 	fatalDialog   = showFatalDialog
-	dialogAllowed = func() bool { return shouldShowDialog(dialogEnvironment()) }
+	dialogAllowed = canShowDialog
 	exitProcess   = os.Exit
 )
-
-// A valid stderr means the output is redirected, usually by a script that
-// would otherwise wait on the dialog; in session 0 nobody can close it.
-func shouldShowDialog(stderrValid, session0 bool) bool {
-	return !stderrValid && !session0
-}
 
 func showDialog(message string) {
 	if guiBuild() && dialogAllowed() {
@@ -72,14 +66,6 @@ func flagErrorExit(err error) int {
 	}
 	commandLineDialog(err.Error())
 	return 2
-}
-
-func lastOutputLine(s string) string {
-	s = strings.TrimRight(s, "\r\n")
-	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
-		return s[i+1:]
-	}
-	return s
 }
 
 type fatalFunc func(code int, message string, notices ...string)

@@ -29,9 +29,9 @@
 - `-check` 旗標不開啟服務或瀏覽器：main 在 -check 分支完成檢查後直接結束，位置在清除暫存韌體、載入專案設定、開啟連線埠與啟動瀏覽器之前。涵蓋測試：TestCheckModeDoesNotServeOrOpenBrowser（以真實執行檔帶 `-check` 與一個 loopback 埠、不帶 `-no-browser`，假 nrfutil 分別讓全部通過與缺 device 命令；斷言行程自行結束、結束碼分別為 0 與 1、stdout 為逐項結果加結尾總結行、執行期間與結束後該埠都連不上、瀏覽器設定檔目錄沒有被建立、PATH 上的假 open / xdg-open 沒有被執行）。macOS 的 Chrome / Edge 以絕對路徑尋找，無法換成假程式，所以「沒開瀏覽器」是以設定檔目錄未建立間接證明。只在非 Windows 執行，加 -short 時跳過。
 
 未完成：
-- 印出版本與偵測到的 J-Link：輸出內容已實作並有測試（TestRunCheckAllPass、TestRunCheckOmitsUnknownTestedVersion、TestRunCheckJLinkEnumeration）。nrfutil 一行帶路徑與 core 版本，nrfutil device 一行帶 device 版本，J-Link 軟體一行帶安裝版本；`nrfutil device --version` 回報的 tested 版本以 `[INFO] J-Link 建議版本` 一行印出，查不到時省略此行，且只在 device 命令就緒時才查。偵測到的 J-Link 只有恰好一個時為 `[PASS]` 並印出序號；找不到、找到多個或列舉失敗都是 `[FAIL]`。這一條附帶的決策尚未定案，因此維持未勾選，見下一節。
+- 印出版本與偵測到的 J-Link：輸出內容已實作並有測試（TestRunCheckAllPass、TestRunCheckOmitsUnknownTestedVersion、TestRunCheckJLinkEnumeration）。nrfutil 一行帶路徑與 core 版本，nrfutil device 一行帶 device 版本，J-Link 軟體一行帶安裝版本；`nrfutil device --version` 回報的 tested 版本以 `[INFO] J-Link 建議版本` 一行印出，查不到時省略此行，且只在 device 命令就緒時才查。偵測到的 J-Link 只有恰好一個時為 `[PASS]` 並印出序號；找不到、找到多個或列舉失敗都是 `[FAIL]`。這一條附帶的決策已定案並已實作，等實機驗證後再勾選，見下一節。
 
-碰 probe 的決策：這個分支採用了「-check 在 nrfutil 與 device 命令就緒時，執行 `nrfutil device list --traits jlink --json` 列舉 J-Link probe，逾時上限 30 秒」的做法；它只列舉 probe，不再往下連到目標 MCU，也不讀寫目標。即使 J-Link 軟體檢查失敗，列舉仍會執行（TestRunCheckJLinkSoftwareMissing）。工站是否允許檢查時碰 probe 仍待確認。
+碰 probe 的決策：這個分支採用了「-check 在 nrfutil 與 device 命令就緒時，執行 `nrfutil device list --traits jlink --json` 列舉 J-Link probe，逾時上限 30 秒」的做法；它只列舉 probe，不再往下連到目標 MCU，也不讀寫目標。即使 J-Link 軟體檢查失敗，列舉仍會執行（TestRunCheckJLinkSoftwareMissing）。產品負責人 2026-12-02 決定 -check 要實際連一次 J-Link，見下方實機紀錄與實作狀態。
 
 待實機確認：
 - 在 Windows 實際執行 -check 時，不開啟服務與瀏覽器，主控台看得到逐行結果。
@@ -41,7 +41,13 @@
 
 實機紀錄（2026-12-01，macOS）：
 - 接著 J-Link 時結束碼 0，輸出是 nrfutil、nrfutil device、J-Link 軟體三行 `[PASS]`、一行 `[INFO]` 的 J-Link 建議版本、J-Link 一行 `[PASS]`，最後是「檢查通過」。找不到 nrfutil 時四行 `[FAIL]`、「檢查未通過」、結束碼 1。
-- J-Link 列得到但連不上（把它的 USB 埠斷電，或交給虛擬機使用）時，`-check` 的輸出與接著時相同，結束碼 0。原因是只列舉、不開啟 probe。要不要讓 `-check` 實際開啟一次 probe，與上面「工站是否允許檢查時碰 probe」是同一個決定。產品負責人 2026-12-02 決定要做，排在 v1.3.0；在那之前文件列為已知限制。實測（2026-12-02，macOS）沒有找到只開啟 probe、完全不接觸目標的 nrfutil 子命令：能分辨這種情況的子命令都會經 SWD 讀目標的識別資訊，執行後量不到重置或停住核心的痕跡；是否接受這一點待確認。
+- J-Link 列得到但連不上（把它的 USB 埠斷電，或交給虛擬機使用）時，`-check` 的輸出與接著時相同，結束碼 0。原因是只列舉、不開啟 probe。要不要讓 `-check` 實際開啟一次 probe，與上面「工站是否允許檢查時碰 probe」是同一個決定。產品負責人 2026-12-02 決定要做，排在 v1.3.0；在那之前文件列為已知限制。實測（2026-12-02，macOS）沒有找到只開啟 probe、完全不接觸目標的 nrfutil 子命令：能分辨這種情況的子命令都會經 SWD 讀目標的識別資訊，執行後量不到重置或停住核心的痕跡。已照產品負責人選擇的「實際連一次 J-Link」實作，讀取目標識別資訊這一點已在 PR 說明提出。
+
+實作狀態（分支 feat/check/jlink-probe-open，尚未實機驗證）：
+- 前面各項都通過、而且恰好列到一顆 J-Link 時，-check 以 `nrfutil device device-info --serial-number` 加上該序號執行一次，逾時 10 秒，經既有的 nrfutil 執行路徑（行程隔離、隱藏主控台、逾時時結束整棵行程樹）。列到零顆、多顆、nrfutil 未就緒或 J-Link 軟體檢查失敗時不執行；正常啟動、畫面偵測與燒錄流程不變。
+- 結果緊接在 J-Link 一行之後印一行，分類規則：成功為 `[PASS]`；逾時、probe 開啟失敗或找不到序號為 `[FAIL]`；符合實測的目標沒上電措辭（Coresight、LOW_VOLTAGE）為 `[INFO]`「目標沒有回應」，不影響結束碼；其餘一律 `[FAIL]`「J-Link 連線檢查失敗」並附上 nrfutil 的訊息（fail closed）。
+- 涵蓋測試：check_test.go 的 TestRunCheckJLinkConnect、TestCheckConnectResult，以及既有測試補上的「不執行 device-info」斷言；startup_process_unix_test.go 的兩個 -check 行程層測試；pin_process_unix_test.go 確認正常啟動不執行 device-info。
+- 待實機確認：接板子、不接板子、板子沒上電、J-Link 被其他程式佔用、另一個實例正在燒錄或強制停止後立即檢查，各看一次輸出落在哪一類，macOS 與 Windows 各一次（docs/TESTING.md 第三層）。
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go, docs/INSTALL-AND-RUN.md

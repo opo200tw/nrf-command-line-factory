@@ -22,7 +22,7 @@ var kernel32DLL = syscall.NewLazyDLL("kernel32.dll")
 
 // Captured at package init, before redirectCrashOutput may point the handle
 // at the run log.
-var stderrAtStart = stderrHandleValid()
+var stderrRedirected = stderrToFileOrPipe()
 
 func detectGUIBuild() bool {
 	exe, err := os.Executable()
@@ -33,13 +33,15 @@ func detectGUIBuild() bool {
 	return err == nil && subsystem == pe.IMAGE_SUBSYSTEM_WINDOWS_GUI
 }
 
-func stderrHandleValid() bool {
+// A console handle and NUL are both FILE_TYPE_CHAR, so only a disk file or a
+// pipe counts as a script collecting the error output.
+func stderrToFileOrPipe() bool {
 	h, err := syscall.GetStdHandle(syscall.STD_ERROR_HANDLE)
 	if err != nil || h == 0 || h == syscall.InvalidHandle {
 		return false
 	}
 	kind, err := syscall.GetFileType(h)
-	return err == nil && kind != syscall.FILE_TYPE_UNKNOWN
+	return err == nil && (kind == syscall.FILE_TYPE_DISK || kind == syscall.FILE_TYPE_PIPE)
 }
 
 func inSession0() bool {
@@ -48,15 +50,16 @@ func inSession0() bool {
 	return r != 0 && session == 0
 }
 
-func dialogEnvironment() (stderrValid, session0 bool) {
-	return stderrAtStart, inSession0()
+// In session 0 nobody can close the dialog.
+func canShowDialog() bool {
+	return !stderrRedirected && !inSession0()
 }
 
 // redirectCrashOutput sends the runtime's panic output, which goes to
 // STD_ERROR_HANDLE and is lost in a GUI build, into the run log. os.Stderr
 // keeps the original handle, so ordinary output is not written twice.
 func redirectCrashOutput(logs runLogging) {
-	if stderrAtStart || logs.handle == 0 {
+	if stderrRedirected || logs.handle == 0 {
 		return
 	}
 	_, _, _ = kernel32DLL.NewProc("SetStdHandle").Call(uintptr(stdErrorHandle), logs.handle)

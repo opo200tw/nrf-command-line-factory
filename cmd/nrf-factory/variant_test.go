@@ -41,21 +41,6 @@ func TestDetectGUIBuildIsFalseForTheTestBinary(t *testing.T) {
 	}
 }
 
-func TestShouldShowDialog(t *testing.T) {
-	for _, tc := range []struct {
-		stderrValid, session0, want bool
-	}{
-		{false, false, true},
-		{true, false, false},
-		{false, true, false},
-		{true, true, false},
-	} {
-		if got := shouldShowDialog(tc.stderrValid, tc.session0); got != tc.want {
-			t.Errorf("shouldShowDialog(stderrValid=%v, session0=%v) = %v, want %v", tc.stderrValid, tc.session0, got, tc.want)
-		}
-	}
-}
-
 func TestDialogSuppressedWhenNotAllowed(t *testing.T) {
 	calls := stubVariant(t, guiSubsystem)
 	dialogAllowed = func() bool { return false }
@@ -90,18 +75,6 @@ func TestDialogNoticesAreCapped(t *testing.T) {
 	}
 }
 
-func TestLastOutputLine(t *testing.T) {
-	for in, want := range map[string]string{
-		"":                        "",
-		"未設定 nrfutil：x\n":         "未設定 nrfutil：x",
-		"warn\n未設定 nrfutil：y\r\n": "未設定 nrfutil：y",
-	} {
-		if got := lastOutputLine(in); got != want {
-			t.Errorf("lastOutputLine(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestCommandLineDialogOnlyInTheGUIBuild(t *testing.T) {
 	for _, variant := range []string{guiSubsystem, "console"} {
 		calls := stubVariant(t, variant)
@@ -129,12 +102,14 @@ func TestServeWindow(t *testing.T) {
 		message string
 		notices []string
 	}
+	stopCalls := 0
 	run := func(gui bool, served bool, problem string, stopCode int) (int, []failure) {
 		a := newApp("nrfutil", nil, true, "")
 		a.notices = notices
 		a.pageServed.Store(served)
 		var failures []failure
 		session := closedSession()
+		stopCalls = 0
 		code := serveWindow(a, gui,
 			func() (*browserSession, string) {
 				if problem != "" {
@@ -142,7 +117,7 @@ func TestServeWindow(t *testing.T) {
 				}
 				return session, ""
 			},
-			func(*browserSession) int { return stopCode },
+			func(*browserSession) int { stopCalls++; return stopCode },
 			func(code int, message string, n ...string) { failures = append(failures, failure{code, message, n}) })
 		return code, failures
 	}
@@ -154,6 +129,9 @@ func TestServeWindow(t *testing.T) {
 	code, failures = run(true, false, guiNoBrowserMessage, 0)
 	if code != 1 || len(failures) != 1 || failures[0].message != guiNoBrowserMessage || strings.Join(failures[0].notices, "|") != notices[0] {
 		t.Errorf("launch problem: code %d failures %+v", code, failures)
+	}
+	if stopCalls != 0 {
+		t.Errorf("launch problem: stop called %d times, want 0", stopCalls)
 	}
 	for _, tc := range []struct {
 		name   string

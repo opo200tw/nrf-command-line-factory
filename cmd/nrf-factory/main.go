@@ -143,6 +143,7 @@ type app struct {
 	toolMessage string
 	toolMissing bool
 	toolSource  string
+	toolProbe   toolStatus
 	// toolBlock is the fail-closed message for a pinned nrfutil that no longer
 	// matches, a config that cannot be read, or production mode with no nrfutil
 	// it may adopt. While it is set no nrfutil may run; only a developer-mode
@@ -689,12 +690,14 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 	a.toolSource = toolSourceUpload
 	a.toolBlock = ""
 	a.setToolStatus(status)
+	toolLine := a.toolCheckLine("工具檢查（更新）：")
 	// Release busy before the snapshot is written, so the response reports the
 	// idle state the server is actually in; the deferred clearBusy still covers
 	// the early returns above.
 	a.releaseBusyLocked(gen)
 	state := a.snapshotLocked()
 	a.mu.Unlock()
+	fmt.Fprintln(a.runLog, toolLine)
 
 	if previous != "" && previous != path {
 		_ = os.Remove(previous)
@@ -744,9 +747,11 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 		status := a.probe(command)
 		a.mu.Lock()
 		a.setToolStatus(status)
+		toolLine := a.toolCheckLine("工具檢查（更新）：")
 		a.releaseBusyLocked(gen)
 		state = a.snapshotLocked()
 		a.mu.Unlock()
+		fmt.Fprintln(a.runLog, toolLine)
 	}
 
 	if runErr == nil {
@@ -1302,6 +1307,7 @@ func (a *app) setToolStatus(status toolStatus) {
 	a.toolReady = status.ready
 	a.deviceReady = status.deviceReady
 	a.toolMessage = status.message
+	a.toolProbe = status
 	a.toolMissing = status.nrfutilMissing() && a.toolBlock == ""
 }
 
@@ -2163,7 +2169,7 @@ func main() {
 		var pinErrors bytes.Buffer
 		code := runPinCommand(given["set-nrfutil"], *setNRFUtil, stdout, teeWriter{stderr, &pinErrors})
 		if code != 0 {
-			commandLineDialog(lastOutputLine(pinErrors.String()))
+			commandLineDialog(strings.TrimSpace(pinErrors.String()))
 		}
 		os.Exit(code)
 	}
@@ -2231,6 +2237,7 @@ func main() {
 	application := startupApp(resolveStationNRFUtil(*dev), preflight, stdout)
 	application.devMode = *dev
 	application.attachRunLog(logs)
+	fmt.Fprintln(application.runLog, application.toolCheckLine("工具檢查："))
 	projects, projectWarnings := loadProjects(resolveProjectsDir(*projectsFlag))
 	application.setProjects(projects, projectWarnings)
 	for _, p := range projects {
