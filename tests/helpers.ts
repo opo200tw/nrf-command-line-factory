@@ -25,6 +25,8 @@ export type AppState = {
   // top-level leftCount/rightCount, which are the sum across projects).
   projects?: ProjectState[];
   projectWarnings?: string[];
+  // Unconfirmed flashes found at startup; absent when there are none.
+  notices?: string[];
   // Only GET /api/state carries the operation limits.
   flashTimeoutSeconds?: number;
   installTimeoutSeconds?: number;

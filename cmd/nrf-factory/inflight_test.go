@@ -1,0 +1,363 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+const bareInflightNotice = "上次有一筆燒錄沒有得到結果：程式在燒錄中被結束，請重新燒錄那一片確認"
+
+func testInflightRecord() inflightRecord {
+	return inflightRecord{Project: "Demo Board", Side: "R", Firmware: "demo-right.hex", Started: time.Date(2026, 3, 4, 5, 6, 7, 8, time.UTC)}
+}
+
+func inflightFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestInflightNoticeText(t *testing.T) {
+	record := testInflightRecord()
+	stamp := record.Started.Local().Format("2006-01-02 15:04:05")
+	data, _ := json.Marshal(record)
+	want := "上次有一筆燒錄沒有得到結果（Demo Board、R 側、demo-right.hex、" + stamp + "）：程式在燒錄中被結束，目標可能已經寫完也可能沒有，請重新燒錄那一片確認"
+	if got := inflightNotice(data); got != want {
+		t.Errorf("notice = %q, want %q", got, want)
+	}
+
+	record.Project = ""
+	data, _ = json.Marshal(record)
+	want = "上次有一筆燒錄沒有得到結果（R 側、demo-right.hex、" + stamp + "）：程式在燒錄中被結束，目標可能已經寫完也可能沒有，請重新燒錄那一片確認"
+	if got := inflightNotice(data); got != want {
+		t.Errorf("notice without project = %q, want %q", got, want)
+	}
+}
+
+func TestInflightMarkerContentAndPermissions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), inflightDirName)
+	record := testInflightRecord()
+	marker, err := writeInflightMarker(dir, record, 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer marker.release()
+
+	if names := inflightFiles(t, dir); !reflect.DeepEqual(names, []string{inflightName(4321, record.Started)}) {
+		t.Fatalf("inflight dir = %v", names)
+	}
+	data, err := os.ReadFile(marker.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("marker is not JSON: %v: %s", err, data)
+	}
+	if len(raw) != 4 || raw["project"] != "Demo Board" || raw["side"] != "R" || raw["firmware"] != "demo-right.hex" || raw["started"] == nil {
+		t.Errorf("marker content = %s", data)
+	}
+	if runtime.GOOS != "windows" {
+		if info, _ := os.Stat(dir); info.Mode().Perm() != 0o700 {
+			t.Errorf("dir mode = %v, want 0700", info.Mode().Perm())
+		}
+		if info, _ := os.Stat(marker.path); info.Mode().Perm() != 0o600 {
+			t.Errorf("file mode = %v, want 0600", info.Mode().Perm())
+		}
+	}
+}
+
+func TestInflightHeldMarkerIsSkippedAndAbandonedOneReported(t *testing.T) {
+	dir := t.TempDir()
+	record := testInflightRecord()
+	marker, err := writeInflightMarker(dir, record, 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer marker.release()
+
+	if notices := scanInflight(dir); len(notices) != 0 {
+		t.Fatalf("held marker reported: %q", notices)
+	}
+	if _, err := os.Stat(marker.path); err != nil {
+		t.Fatalf("held marker touched by the scan: %v", err)
+	}
+
+	// Closing without removing is what a killed holder leaves behind.
+	if err := marker.file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(record)
+	want := []string{inflightNotice(data)}
+	if notices := scanInflight(dir); !reflect.DeepEqual(notices, want) {
+		t.Fatalf("notices = %q, want %q", notices, want)
+	}
+	if names := inflightFiles(t, dir); len(names) != 0 {
+		t.Errorf("abandoned marker not removed: %v", names)
+	}
+	if notices := scanInflight(dir); len(notices) != 0 {
+		t.Errorf("second scan reported again: %q", notices)
+	}
+}
+
+func TestInflightReleaseRemovesMarker(t *testing.T) {
+	dir := t.TempDir()
+	marker, err := writeInflightMarker(dir, testInflightRecord(), 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker.release()
+	marker.release()
+	if names := inflightFiles(t, dir); len(names) != 0 {
+		t.Errorf("released marker left behind: %v", names)
+	}
+	if notices := scanInflight(dir); len(notices) != 0 {
+		t.Errorf("released marker reported: %q", notices)
+	}
+}
+
+func TestInflightBrokenMarkersGetBareNotice(t *testing.T) {
+	cases := map[string][]byte{
+		"flash-1-1.json": []byte("{not json"),
+		"flash-1-2.json": []byte(`{"project":"","side":"X","firmware":"a.hex","started":"2026-03-04T05:06:07Z"}`),
+		"flash-1-3.json": []byte(`{"project":"","side":"L","firmware":"dir/a.hex","started":"2026-03-04T05:06:07Z"}`),
+		"flash-1-4.json": []byte(`{"project":"","side":"L","firmware":"a.hex"}`),
+		"flash-1-5.json": {},
+		"flash-1-6.json": bytes.Repeat([]byte(" "), maxInflightBytes+1),
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if notices := scanInflight(dir); !reflect.DeepEqual(notices, []string{bareInflightNotice}) {
+				t.Errorf("notices = %q", notices)
+			}
+			if names := inflightFiles(t, dir); len(names) != 0 {
+				t.Errorf("broken marker not removed: %v", names)
+			}
+		})
+	}
+}
+
+func TestInflightScanIgnoresForeignFilesAndSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	valid, _ := json.Marshal(testInflightRecord())
+	for _, name := range []string{"notes.json", "flash-1-2.json.bak", "flash-a-2.json", ".flash-1-2.json.tmp"} {
+		if err := os.WriteFile(filepath.Join(dir, name), valid, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "flash-1-3.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.json")
+	if err := os.WriteFile(outside, valid, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linked := true
+	if err := os.Symlink(outside, filepath.Join(dir, "flash-1-4.json")); err != nil {
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		linked = false
+	}
+	before := inflightFiles(t, dir)
+
+	if notices := scanInflight(dir); len(notices) != 0 {
+		t.Errorf("notices = %q, want none", notices)
+	}
+	if after := inflightFiles(t, dir); !reflect.DeepEqual(after, before) {
+		t.Errorf("dir changed: before %v, after %v", before, after)
+	}
+	if linked {
+		if data, err := os.ReadFile(outside); err != nil || !bytes.Equal(data, valid) {
+			t.Errorf("symlink target touched: %v %s", err, data)
+		}
+	}
+}
+
+func TestInflightDoneMarkerRemovedWithoutNotice(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "flash-1-9.json")
+	if err := os.WriteFile(path, inflightDoneContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if notices := scanInflight(dir); len(notices) != 0 {
+		t.Errorf("done marker reported: %q", notices)
+	}
+	if names := inflightFiles(t, dir); len(names) != 0 {
+		t.Errorf("done marker not removed: %v", names)
+	}
+}
+
+func TestInflightScanMissingDir(t *testing.T) {
+	if notices := scanInflight(filepath.Join(t.TempDir(), "absent")); notices != nil {
+		t.Errorf("notices = %q", notices)
+	}
+}
+
+// markerCheckingLog records whether the marker still existed when the result
+// line was written, so the tests prove it is removed only after that line.
+type markerCheckingLog struct {
+	dir         string
+	presentAt   []bool
+	resultLines []string
+}
+
+func (l *markerCheckingLog) Write(p []byte) (int, error) {
+	if line := string(p); strings.HasPrefix(line, "燒錄結果：") {
+		entries, _ := os.ReadDir(l.dir)
+		l.presentAt = append(l.presentAt, len(entries) == 1)
+		l.resultLines = append(l.resultLines, line)
+	}
+	return len(p), nil
+}
+
+func TestFlashRemovesInflightMarkerAfterEveryResult(t *testing.T) {
+	cases := []struct {
+		name    string
+		program func(ctx context.Context, application *app) error
+		result  string
+	}{
+		{"success", func(context.Context, *app) error { return nil }, "燒錄結果：R 側燒錄成功"},
+		{"failure", func(context.Context, *app) error { return errors.New("exit status 1") }, "燒錄結果：燒錄失敗"},
+		{"aborted", func(ctx context.Context, application *app) error {
+			application.abortOperations()
+			<-ctx.Done()
+			return ctx.Err()
+		}, "燒錄結果：燒錄已被強制中止"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateTemp(t)
+			dir := filepath.Join(t.TempDir(), inflightDirName)
+			var application *app
+			var markersDuringProgram []string
+			application = newApp("nrfutil", func(ctx context.Context, _ string, args []string, output io.Writer) error {
+				if args[1] == "list" {
+					_, _ = io.WriteString(output, oneJLink)
+					return nil
+				}
+				markersDuringProgram = inflightFiles(t, dir)
+				return tc.program(ctx, application)
+			}, true, "ready")
+			application.inflightDir = dir
+			runLog := &markerCheckingLog{dir: dir}
+			application.runLog = runLog
+
+			application.handleFlash(httptest.NewRecorder(), flashRequest(t, "R", "demo-right.hex", ":00000001FF\n"))
+
+			if len(markersDuringProgram) != 1 || !inflightNameRe.MatchString(markersDuringProgram[0]) {
+				t.Fatalf("markers while programming = %v", markersDuringProgram)
+			}
+			if len(runLog.resultLines) != 1 || !strings.HasPrefix(runLog.resultLines[0], tc.result) {
+				t.Fatalf("result lines = %q, want prefix %q", runLog.resultLines, tc.result)
+			}
+			if !runLog.presentAt[0] {
+				t.Error("marker removed before the result line was written")
+			}
+			if names := inflightFiles(t, dir); len(names) != 0 {
+				t.Errorf("marker left after the flash: %v", names)
+			}
+		})
+	}
+}
+
+func TestFlashPanicRemovesInflightMarker(t *testing.T) {
+	isolateTemp(t)
+	dir := t.TempDir()
+	boom := errors.New("boom")
+	application := newApp("nrfutil", func(_ context.Context, _ string, args []string, output io.Writer) error {
+		if args[1] == "list" {
+			_, _ = io.WriteString(output, oneJLink)
+			return nil
+		}
+		panic(boom)
+	}, true, "ready")
+	application.inflightDir = dir
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != boom {
+				t.Fatalf("recovered %v, want the injected panic", recovered)
+			}
+		}()
+		application.handleFlash(httptest.NewRecorder(), flashRequest(t, "L", "app.hex", ":00000001FF\n"))
+	}()
+	if names := inflightFiles(t, dir); len(names) != 0 {
+		t.Errorf("marker left after a panic: %v", names)
+	}
+}
+
+func TestFlashContinuesWhenInflightMarkerFails(t *testing.T) {
+	isolateTemp(t)
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	programmed := false
+	application := newApp("nrfutil", func(_ context.Context, _ string, args []string, output io.Writer) error {
+		if args[1] == "list" {
+			_, _ = io.WriteString(output, oneJLink)
+			return nil
+		}
+		programmed = true
+		return nil
+	}, true, "ready")
+	application.inflightDir = filepath.Join(blocker, inflightDirName)
+	var console bytes.Buffer
+	application.console = &console
+
+	recorder := httptest.NewRecorder()
+	application.handleFlash(recorder, flashRequest(t, "L", "app.hex", ":00000001FF\n"))
+
+	if !programmed {
+		t.Fatal("flash did not run")
+	}
+	events := decodeEvents(t, recorder.Body.Bytes())
+	if last := events[len(events)-1]; !last.Success || last.State == nil || last.State.LeftCount != 1 {
+		t.Errorf("last event = %+v", last)
+	}
+	if got := console.String(); strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "無法寫入未確認燒錄標記，本次燒錄照常進行：") {
+		t.Errorf("console = %q, want one warning line", got)
+	}
+}
+
+func TestNoticesInSnapshot(t *testing.T) {
+	application := newApp("nrfutil", nil, true, "ready")
+	recorder := httptest.NewRecorder()
+	application.handleState(recorder, httptest.NewRequest("GET", "/api/state", nil))
+	if strings.Contains(recorder.Body.String(), "notices") {
+		t.Fatalf("notices must be omitted when empty: %s", recorder.Body.String())
+	}
+
+	application.notices = []string{bareInflightNotice}
+	recorder = httptest.NewRecorder()
+	application.handleState(recorder, httptest.NewRequest("GET", "/api/state", nil))
+	var state snapshot
+	if err := json.Unmarshal(recorder.Body.Bytes(), &state); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(state.Notices, []string{bareInflightNotice}) {
+		t.Errorf("notices = %q", state.Notices)
+	}
+}

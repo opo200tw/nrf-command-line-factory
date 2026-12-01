@@ -113,6 +113,9 @@ type app struct {
 	uploadedTool string
 	runLog       io.Writer
 	console      io.Writer
+	// inflightDir is empty when unconfirmed-flash markers are off, as in tests.
+	inflightDir string
+	notices     []string
 }
 
 // toolStatus is what a preflight probe reports. deviceReady tracks the nrfutil
@@ -155,6 +158,7 @@ type snapshot struct {
 	RightCount      int            `json:"rightCount"`
 	Projects        []projectState `json:"projects"`
 	ProjectWarnings []string       `json:"projectWarnings,omitempty"`
+	Notices         []string       `json:"notices,omitempty"`
 	Busy            bool           `json:"busy"`
 	ToolReady       bool           `json:"toolReady"`
 	DeviceReady     bool           `json:"deviceReady"`
@@ -445,6 +449,8 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	// finishProjectFlash clears busy on the normal path; this idempotent safety net
 	// keeps a panic between here and there from wedging busy at true forever.
 	defer a.clearBusy(gen)
+	marker := a.markInflight(target.name, side, displayName)
+	defer marker.release()
 
 	stream := newEventWriter(w)
 	startMessage := fmt.Sprintf("%s 側：準備燒錄 %s", side, displayName)
@@ -472,6 +478,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	if success {
 		message := fmt.Sprintf("%s 側燒錄成功", side)
 		fmt.Fprintln(a.runLog, "燒錄結果："+message)
+		marker.release()
 		_ = stream.event("success", message, true, true, &state)
 		return
 	}
@@ -494,7 +501,23 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	fmt.Fprintln(a.runLog, "燒錄結果："+message)
+	marker.release()
 	_ = stream.event("error", message, true, false, &state)
+}
+
+// markInflight never blocks a flash: without a marker the only loss is the
+// reminder after a hard stop.
+func (a *app) markInflight(projectName, side, firmware string) *inflightMarker {
+	if a.inflightDir == "" {
+		return nil
+	}
+	record := inflightRecord{Project: projectName, Side: side, Firmware: firmware, Started: time.Now()}
+	marker, err := writeInflightMarker(a.inflightDir, record, os.Getpid())
+	if err != nil {
+		fmt.Fprintf(a.console, "無法寫入未確認燒錄標記，本次燒錄照常進行：%v\n", err)
+		return nil
+	}
+	return marker
 }
 
 // handleInspect never touches busy or the stopping flag: it only reads the
@@ -1249,6 +1272,9 @@ func (a *app) snapshotLocked() snapshot {
 	if len(a.projectWarnings) > 0 {
 		state.ProjectWarnings = append([]string(nil), a.projectWarnings...)
 	}
+	if len(a.notices) > 0 {
+		state.Notices = append([]string(nil), a.notices...)
+	}
 	return state
 }
 
@@ -1922,6 +1948,15 @@ func main() {
 	}
 	for _, warning := range projectWarnings {
 		fmt.Fprintln(stdout, warning)
+	}
+	if dir, err := stateDir(); err == nil {
+		application.inflightDir = filepath.Join(dir, inflightDirName)
+		application.notices = scanInflight(application.inflightDir)
+		for _, notice := range application.notices {
+			fmt.Fprintln(stdout, notice)
+		}
+	} else {
+		fmt.Fprintf(stderr, "無法取得狀態目錄，本次執行不寫未確認燒錄標記：%v\n", err)
 	}
 
 	url := "http://" + authority

@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -9,6 +10,14 @@ import path from "node:path";
 const HOST = "127.0.0.1";
 const PORT = 17832;
 const baseURL = `http://${HOST}:${PORT}`;
+const STATE_DIR = path.join(os.tmpdir(), "nrf-factory-playwright-state");
+
+// A run interrupted mid-flash leaves an unconfirmed-flash marker that would add
+// a notice to the next run. Workers load this file too, so only the runner,
+// before it starts the server, clears it.
+if (!process.env.TEST_WORKER_INDEX) {
+  fs.rmSync(path.join(STATE_DIR, "inflight"), { recursive: true, force: true });
+}
 
 export default defineConfig({
   testDir: "./tests",
@@ -27,7 +36,7 @@ export default defineConfig({
     // Keeps the server's run logs out of the developer's real cache directory.
     env: {
       ...process.env,
-      NRF_FACTORY_STATE_DIR: path.join(os.tmpdir(), "nrf-factory-playwright-state"),
+      NRF_FACTORY_STATE_DIR: STATE_DIR,
     } as Record<string, string>,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
