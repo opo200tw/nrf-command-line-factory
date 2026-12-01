@@ -4,7 +4,7 @@
 
 - 對應 ticket：`tickets/security-01-loopback-hardening.md`（GitHub issue #1）、`tickets/run-03-persist-nrfutil-path.md`（GitHub issue #9）
 - 日期：2026-12-01
-- 狀態：第一批除連線金鑰外已完成（各節標明）；每次啟動的連線金鑰已實作於未合併的分支，尚未排入版本；第二批的 D1 到 D6 已由產品負責人於 2026-12-02 決定（見文末「需要決定的事項」各節的狀態），D1、D2、D3 實作於分支 feat/tool/dev-mode-gates
+- 狀態：第一批除連線金鑰外已完成（各節標明）；每次啟動的連線金鑰已實作於未合併的分支，尚未排入版本；第二批的 D1 到 D6 已由產品負責人於 2026-12-02 決定（見文末「需要決定的事項」各節的狀態），D1、D2、D3 實作於分支 feat/tool/dev-mode-gates，D4（不含內附雜湊）、D5 實作於分支 feat/tool/pin-nrfutil-path；內附雜湊（PR-I）與 D6 尚未實作
 
 設計者寫設計時只讀了程式碼與文件，沒有改檔、沒有啟動程式，也沒有執行 nrfutil。設計依據的程式版本是 commit 9b5811e（當時的 `origin/main`）。文中標示「推測」的地方是設計者尚未查證的判斷。各節的「狀態」是之後依 main 與待合併分支的程式核對後補上的；已完成項目的實作細節可能與設計文字不同，以程式為準。
 
@@ -217,7 +217,7 @@ S 開頭是 security-01 的驗收條件，R 開頭是 run-03 的驗收條件，�
 
 ### 第二批
 
-D1 到 D6 已由產品負責人於 2026-12-02 決定：PR-G 實作於分支 feat/tool/dev-mode-gates；PR-H、PR-I 採建議，尚未實作；PR-J（D6）v1.3.0 不做。
+D1 到 D6 已由產品負責人於 2026-12-02 決定：PR-G 實作於分支 feat/tool/dev-mode-gates；PR-H 實作於分支 feat/tool/pin-nrfutil-path；PR-I 採建議，尚未實作；PR-J（D6）v1.3.0 不做。
 
 - PR-G `feat: developer mode gates NRFUTIL_PATH and tool upload`：D1、D2、D3。
 - PR-H `feat(config): persist the pinned nrfutil path`：D4、D5，相依 PR-G。
@@ -251,7 +251,7 @@ D1 到 D6 已於 2026-12-02 決定，各項的狀態寫在各節開頭。每一�
 
 ### 先在 ticket 上定案的三處衝突
 
-狀態：尚未決定。
+狀態：第 1、2 處依 D4、D5 的建議定案，實作於分支 feat/tool/pin-nrfutil-path。第 3 處：保留內附，內附的雜湊驗證留待另一個 PR（PR-I）。
 
 1. fail closed 和回退互相矛盾：security-01 AC5 要「找不到即 fail closed」，run-03 AC2 要「路徑無效則回退到預設路徑」。建議的解法見 D4：只回退到「另一個也經過驗證的來源」；雜湊不符一律 fail closed。
 2. run-03 想存「路徑」，但瀏覽器拿不到路徑：檔案選取元件加上 `handleTool` 只拿得到檔案內容和檔名。要存真正的路徑，必須另開一個輸入管道（命令列，或 dev 模式下的文字欄位），否則只能存上傳的副本。見 D5。
@@ -306,7 +306,7 @@ D1 到 D6 已於 2026-12-02 決定，各項的狀態寫在各節開頭。每一�
 
 ### D4 正式版的工具來源與 fail closed（AC5）
 
-狀態：已決定（產品負責人 2026-12-02）：採建議，尚未實作。
+狀態：已決定（產品負責人 2026-12-02）：採建議。已實作於分支 feat/tool/pin-nrfutil-path（PR-H），內附 3rd 的雜湊驗證尚未做（PR-I）：目前內附的 3rd 不經雜湊驗證直接採用，程式中只留一個判斷點供之後加上。
 
 | 選項 | 影響 |
 |---|---|
@@ -324,7 +324,7 @@ D1 到 D6 已於 2026-12-02 決定，各項的狀態寫在各節開頭。每一�
 
 ### D5 nrfutil 路徑持久化（run-03）
 
-狀態：已決定（產品負責人 2026-12-02）：採建議，尚未實作。
+狀態：已決定（產品負責人 2026-12-02）：採建議。已實作於分支 feat/tool/pin-nrfutil-path（PR-H），另加 `-unset-nrfutil` 清除釘選；內附 3rd 的雜湊驗證尚未做（PR-I）。
 
 存什麼：
 

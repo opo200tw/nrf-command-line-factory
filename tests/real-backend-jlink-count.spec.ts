@@ -46,6 +46,7 @@ function startInstance(): { instance: Instance; ready: Promise<void> } {
   const fakeDir = path.join(root, "fake");
   const tempDir = path.join(root, "tmp");
   const projectsDir = path.join(root, "projects");
+  const configDir = path.join(root, "config");
   for (const dir of [fakeDir, tempDir, projectsDir]) mkdirSync(dir);
   const script = path.join(fakeDir, "nrfutil");
   writeFileSync(script, FAKE_NRFUTIL, { mode: 0o755 });
@@ -53,7 +54,7 @@ function startInstance(): { instance: Instance; ready: Promise<void> } {
 
   const child = spawn(BINARY, ["-dev", "-no-browser", "-addr", "127.0.0.1:0", "-projects", projectsDir], {
     cwd: root,
-    env: { ...process.env, NRFUTIL_PATH: script, FAKE_DIR: fakeDir, TMPDIR: tempDir },
+    env: { ...process.env, NRFUTIL_PATH: script, FAKE_DIR: fakeDir, TMPDIR: tempDir, NRF_FACTORY_CONFIG_DIR: configDir },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const instance: Instance = { process: child, url: "", root, fakeDir, console: [] };

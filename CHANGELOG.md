@@ -4,14 +4,18 @@
 
 ## [1.3.0]
 
-開發者模式：操作員不能在畫面上換 nrfutil。畫面上傳 nrfutil 與 `NRFUTIL_PATH` 只在以 `-dev` 啟動的開發者模式有效。標明「行為改變」的項目，原本的用法需要調整，條目內寫了該怎麼做。
+開發者模式與設定的 nrfutil：操作員不能在畫面上換 nrfutil。畫面上傳 nrfutil、`NRFUTIL_PATH` 與 PATH 上的 nrfutil 只在以 `-dev` 啟動的開發者模式有效；正式模式只採用工程人員以 `-set-nrfutil` 設定的 nrfutil 或內附的 `3rd`。標明「行為改變」的項目，原本的用法需要調整，條目內寫了該怎麼做。
 
 ### Added
-- `-dev` 啟動旗標：開發者模式，非生產設定，只給工程人員除錯用。啟動時主控台印「開發者模式：非生產設定」，畫面最上方常駐同一句的紅色橫幅；開放 `NRFUTIL_PATH` 與畫面上傳 nrfutil。燒錄照常可用。可與 `-check` 併用，這時輸出的第一行是 `[INFO] 開發者模式：非生產設定`。
+- `-dev` 啟動旗標：開發者模式，非生產設定，只給工程人員除錯用。啟動時主控台印「開發者模式：非生產設定」，畫面最上方常駐同一句的紅色橫幅；開放 `NRFUTIL_PATH`、畫面上傳 nrfutil 與 PATH 上的 nrfutil。燒錄照常可用。可與 `-check` 併用，這時輸出的第一行是 `[INFO] 開發者模式：非生產設定`。
+- `-set-nrfutil <路徑>`：工程人員設定正式模式採用的 nrfutil。程式解析符號連結取得實際路徑，確認是本平台的執行檔並實際執行一次取得版本，再把路徑與 SHA-256 寫進本帳號的設定檔（使用者設定目錄下的 `nrf-factory`），印出路徑、雜湊與版本後結束；任何一步失敗都不寫設定檔，結束碼非 0。每次啟動在第一次執行之前比對雜湊：內容變了時不改用其他來源，工具狀態未就緒，顯示「nrfutil 已被更換（雜湊不符），請工程師重新設定」，燒錄、偵測與安裝 device 命令都回 409；設定檔壞掉時同樣處理，訊息是「nrfutil 設定檔無法讀取，請工程師重新設定」；設定的檔案不存在時改用內附的 nrfutil，並在主控台與燒錄軌跡顯示「設定的 nrfutil 不存在，已改用內附的 nrfutil」（開發者模式沒有內附而改用 PATH 時是「設定的 nrfutil 不存在，已改用 PATH 上的 nrfutil」）。取不到使用者設定目錄時，主控台與燒錄軌跡顯示「無法取得設定目錄，本次執行不採用釘選的 nrfutil：」加上原因，這次執行當作沒有設定。`-set-nrfutil` 與 `-unset-nrfutil` 只改寫設定檔的 nrfutil 一項，其他項目原樣保留。開發者模式設了 `NRFUTIL_PATH` 時不讀設定檔，設定檔壞掉或雜湊不符都不會擋下它。畫面的 nRF Util 一欄顯示採用的是哪一種來源。設定檔每個帳號一份；只有 nrfutil 這個啟動器執行檔在雜湊範圍內，更新 nrfutil 之後要重新執行一次。內附的 `3rd` 這一版還不做雜湊驗證。
+- `-unset-nrfutil`：清除設定的 nrfutil，改回內附的 `3rd`；沒有設定時也以 0 結束並說明。
+- `-check` 多印一行 `[INFO] nrfutil 來源：`，標明採用的是設定的 nrfutil、內附、`NRFUTIL_PATH` 或 PATH；雜湊不符、設定檔壞掉或正式模式找不到可採用的 nrfutil 時，不執行任何 nrfutil，nrfutil 一項為 `[FAIL]`，結束碼 1。
 
 ### Changed
-- 行為改變：畫面上傳 nrfutil 只在 `-dev` 開放。沒有 `-dev` 時，畫面不顯示指定 nrfutil 的選取項目，但仍顯示目前採用的是哪一份 nrfutil（內附的 `3rd`、PATH 或完整路徑）；找不到 nrfutil 執行檔時不顯示採用哪一份，改為顯示「找不到 nrfutil，請聯絡工程人員」，找得到但缺 device 命令或 J-Link 時維持原本的狀態說明；「安裝 device 命令」按鈕不變；直接呼叫上傳的 API 回 403「上傳 nrfutil 只在開發者模式（-dev）開放」，不讀取上傳內容、不寫任何檔案。`-dev` 下的上傳與 1.2.0 相同，仍檢查執行檔格式與內容雜湊並存在私有目錄。原本靠畫面上傳指定 nrfutil 的工站，升級後請改用內附的 `3rd`（執行檔旁或上一層）或 PATH 上的 nrfutil，或暫時加上 `-dev` 啟動（畫面會出現開發者模式的紅色橫幅）。
-- 行為改變：`NRFUTIL_PATH` 只在 `-dev` 有效。沒有 `-dev` 而設了這個變數時，程式忽略它，照內附的 `3rd`、PATH 的順序找 nrfutil，並在主控台與畫面的燒錄軌跡顯示「已忽略 NRFUTIL_PATH（需 -dev）」；`-check` 同樣適用，輸出的第一行是 `[INFO] 已忽略 NRFUTIL_PATH（需 -dev）`，接著檢查實際採用的那一份 nrfutil，結束碼不因 `NRFUTIL_PATH` 被忽略而改變。內附的 `3rd` 與 PATH 的行為不變。原本靠 `NRFUTIL_PATH` 的工站，升級後請改用內附的 `3rd` 或 PATH 上的 nrfutil，或暫時加上 `-dev` 啟動。
+- 行為改變：正式模式（沒有 `-dev`）不再採用 PATH 上的 nrfutil，依序只找設定的 nrfutil 與內附的 `3rd`。兩者都沒有時顯示「找不到 nrfutil，請聯絡工程人員」，燒錄、偵測與安裝 device 命令都回 409 並帶同一句訊息；這時 PATH 上若有 nrfutil，主控台另印「PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev」。原本靠 PATH 上的 nrfutil 運作的工站，升級後請由工程人員對那個 nrfutil 執行一次 `-set-nrfutil`，或改用內附的 `3rd`。
+- 行為改變：畫面上傳 nrfutil 只在 `-dev` 開放。沒有 `-dev` 時，畫面不顯示指定 nrfutil 的選取項目，但仍顯示目前採用的 nrfutil 與它的來源；找不到 nrfutil 執行檔時不顯示採用哪一份，改為顯示「找不到 nrfutil，請聯絡工程人員」，找得到但缺 device 命令或 J-Link 時維持原本的狀態說明；「安裝 device 命令」按鈕不變；直接呼叫上傳的 API 回 403「上傳 nrfutil 只在開發者模式（-dev）開放」，不讀取上傳內容、不寫任何檔案。`-dev` 下的上傳與 1.2.0 相同，仍檢查執行檔格式與內容雜湊並存在私有目錄。原本靠畫面上傳指定 nrfutil 的工站，升級後請改用 `-set-nrfutil` 或內附的 `3rd`（執行檔旁或上一層），或暫時加上 `-dev` 啟動（畫面會出現開發者模式的紅色橫幅）。
+- 行為改變：`NRFUTIL_PATH` 只在 `-dev` 有效。沒有 `-dev` 而設了這個變數時，程式忽略它，照設定的 nrfutil、內附的 `3rd` 的順序找 nrfutil，並在主控台與畫面的燒錄軌跡顯示「已忽略 NRFUTIL_PATH（需 -dev）」；`-check` 同樣適用，開頭印出 `[INFO] 已忽略 NRFUTIL_PATH（需 -dev）`，接著檢查實際採用的那一份 nrfutil，結束碼不因 `NRFUTIL_PATH` 被忽略而改變。原本靠 `NRFUTIL_PATH` 的工站，升級後請由工程人員對那個 nrfutil 執行一次 `-set-nrfutil`，或改用內附的 `3rd`，或暫時加上 `-dev` 啟動。
 
 ## [1.2.0]
 

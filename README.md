@@ -41,13 +41,34 @@ tel. 886-4-22312859 · fax. 886-4-22362118
 | [SEGGER J-Link Software](https://www.segger.com/downloads/jlink/) | **依 nrfutil 報的 tested 版**（device 2.19.1 對應 **V9.24a**；取法見下節，勿以某台機器現裝版為準） | probe 驅動；`JLinkExe` / `JLink` 在 `PATH` |
 | USB **剛好一顆** J-Link | — | 0 顆或多顆都會在燒錄時報錯 |
 
-可選（只在開發者模式 `-dev` 有效）：`NRFUTIL_PATH` 指向 `nrfutil` 完整路徑。
+正式模式只採用工程師以 `-set-nrfutil` 設定的 nrfutil 或內附的 `3rd`，不採用 PATH 上的 nrfutil；細節見下節。
 
 ```bash
 nrfutil --version
 nrfutil device --version
 nrfutil device list --traits jlink --json
 ```
+
+### nrfutil 從哪裡來
+
+正式模式（沒有 `-dev`）依序只找兩個來源：
+
+1. 設定的 nrfutil：工程師執行一次 `-set-nrfutil <路徑>`，程式把那個檔的實際路徑與 SHA-256 記在本帳號的設定檔。每次啟動時，在第一次執行之前先比對雜湊。
+2. 內附的 nrfutil：執行檔旁或上一層的 `3rd`。內附檔目前還不做雜湊驗證。
+
+PATH 上的 nrfutil 在正式模式不採用。沒有設定、也沒有內附時，畫面與主控台顯示「找不到 nrfutil，請聯絡工程人員」，燒錄、偵測與安裝 device 命令都會被拒絕；這時 PATH 上若有 nrfutil，主控台（不在操作員畫面）另印一行「PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev」。
+
+取不到使用者設定目錄時（例如帳號的家目錄沒有設定），主控台與畫面的燒錄軌跡顯示「無法取得設定目錄，本次執行不採用釘選的 nrfutil：」加上原因，這次執行當作沒有設定，改找內附的 nrfutil。
+
+設定過的 nrfutil 有三種異常：
+
+- 檔案還在但內容變了（雜湊不符）：不改用其他來源，工具狀態為未就緒，畫面與主控台顯示「nrfutil 已被更換（雜湊不符），請工程師重新設定」，燒錄、偵測與安裝 device 命令都會被拒絕。
+- 設定檔壞掉（不是合法的 JSON、欄位不對、路徑不是絕對路徑或雜湊格式不對）：處理同上，訊息是「nrfutil 設定檔無法讀取，請工程師重新設定」。
+- 檔案不存在（被移走）：改用內附的 nrfutil，主控台與畫面的燒錄軌跡顯示「設定的 nrfutil 不存在，已改用內附的 nrfutil」；沒有內附時視為找不到。
+
+開發者模式（`-dev`）啟動時依 NRFUTIL_PATH、設定檔、內附、PATH 的順序決定；執行期間上傳成功則改用上傳的那一份，只在本次執行有效，不寫進設定檔。設了 `NRFUTIL_PATH` 時直接採用它、不讀設定檔，所以設定檔壞掉或設定的 nrfutil 雜湊不符都不會擋下它。沒有設 `NRFUTIL_PATH` 時，設定的 nrfutil 雜湊不符或設定檔壞掉，開發者模式同樣未就緒，直到畫面上傳成功為止。設定的檔案不存在、也沒有內附時，改用 PATH 上的 nrfutil，主控台與畫面的燒錄軌跡顯示「設定的 nrfutil 不存在，已改用 PATH 上的 nrfutil」。
+
+畫面上「nRF Util」一欄顯示採用的是哪一種來源，例如「使用設定的 nrfutil」或「使用內附的 nrfutil」。架站步驟、設定檔位置與更新 nrfutil 後的處置見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md)。
 
 ### nRF Util 元件與版本
 
@@ -145,10 +166,13 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 | `-addr` | loopback 監聽位址，預設 `127.0.0.1:0`（隨機 port）；工廠可固定如 `127.0.0.1:17832`；只接受 IP 字面寫法的 loopback 位址或 `localhost`，其他位址會拒絕啟動；不可用埠 80；以 `localhost` 指定時，實際的位址與印出的網址是 `127.0.0.1`（或 `::1`），請用程式印出的網址開啟，手動輸入 `localhost` 的網址會被拒絕 |
 | `-no-browser` | 只起服務、不開瀏覽器；用主控台印的網址自行開啟，Ctrl+C 停止 |
 | `-version` | 印出版本（`nRF Factory <version> (<commit>, built <date>)`）後結束程式，不開瀏覽器 |
-| `-check` | 檢查 nrfutil、device 命令、J-Link 軟體與連接的 J-Link，逐項印出結果後結束；全部通過結束碼 0，否則 1。不啟動服務、不開瀏覽器、不連線目標。輸出的格式見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 A.4 節 |
+| `-check` | 檢查 nrfutil、device 命令、J-Link 軟體與連接的 J-Link，逐項印出結果後結束；全部通過結束碼 0，否則 1。nrfutil 的來源規則與啟動時相同，並多印一行採用的來源。不啟動服務、不開瀏覽器、不連線目標。輸出的格式見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 A.4 節 |
+| `-set-nrfutil <路徑>` | 設定正式模式要用的 nrfutil：解析符號連結取得實際路徑，確認是一般檔案與本平台的執行檔、執行一次取得版本，再把路徑與 SHA-256 寫進本帳號的設定檔，印出路徑、雜湊與版本後結束（結束碼 0）。任何一步失敗都印出原因、不寫設定檔、結束碼 1。路徑要寫絕對路徑。不啟動服務、不開瀏覽器；與 `-check`、`-version`、`-unset-nrfutil` 併用時視為用法錯誤（結束碼 2） |
+| `-unset-nrfutil` | 清除設定的 nrfutil 後結束（結束碼 0）；本來就沒有設定時也以 0 結束並說明。併用規則同 `-set-nrfutil` |
 | `-projects` | 專案根目錄；未指定時依序找執行檔旁與上一層的 `sample` 資料夾，見下方「多專案」 |
-| `-dev` | 開發者模式，非生產設定，只給工程人員除錯用：啟動時主控台印「開發者模式：非生產設定」，畫面最上方常駐同一句的紅色橫幅；開放 `NRFUTIL_PATH` 與畫面上傳 nrfutil。燒錄照常可用。可與 `-check` 併用 |
-| `NRFUTIL_PATH` | 只在 `-dev` 有效：指向要使用的 `nrfutil` 完整路徑，優先於內附的 `3rd` 與 PATH。沒有 `-dev` 而設了這個變數時，程式忽略它、照內附的 `3rd`、PATH 的順序找，主控台（含 `-check` 的輸出）與畫面的燒錄軌跡都會顯示「已忽略 NRFUTIL_PATH（需 -dev）」 |
+| `-dev` | 開發者模式，非生產設定，只給工程人員除錯用：啟動時主控台印「開發者模式：非生產設定」，畫面最上方常駐同一句的紅色橫幅；開放 `NRFUTIL_PATH`、畫面上傳 nrfutil 與 PATH 上的 nrfutil。燒錄照常可用。可與 `-check` 併用 |
+| `NRFUTIL_PATH` | 只在 `-dev` 有效：指向要使用的 `nrfutil` 完整路徑。啟動時依 NRFUTIL_PATH、設定檔、內附、PATH 的順序決定；執行期間上傳成功則改用上傳的那一份，只在本次執行有效。設了這個變數時不讀設定檔，設定檔壞掉或雜湊不符都不會擋下它。沒有 `-dev` 而設了這個變數時，程式忽略它、照設定的 nrfutil、內附的 `3rd` 的順序找，主控台（含 `-check` 的輸出）與畫面的燒錄軌跡都會顯示「已忽略 NRFUTIL_PATH（需 -dev）」 |
+| `NRF_FACTORY_CONFIG_DIR` | 覆寫設定檔所在的目錄（預設為本帳號使用者設定目錄下的 `nrf-factory`）；供測試隔離用，工站不需要設 |
 | `NRF_FACTORY_PROFILE` | 覆寫 app 視窗使用的 Chrome profile 目錄（預設在系統暫存區） |
 
 固定 port 範例：
@@ -233,10 +257,14 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 
 | 現象 | 可能原因 | 處理 |
 |------|----------|------|
-| 狀態紅：找不到 nrfutil；畫面顯示「找不到 nrfutil，請聯絡工程人員」 | 內附的 `3rd` 不在執行檔旁或上一層，PATH 上也沒有 nrfutil | 由工程人員把 nrfutil 放回內附的 `3rd`，或安裝 nRF Util 並放進 PATH；除錯時可改以 `-dev` 啟動，再設 `NRFUTIL_PATH` 或在畫面上傳 |
-| 主控台或燒錄軌跡出現「已忽略 NRFUTIL_PATH（需 -dev）」 | 沒有 `-dev` 時不採用 `NRFUTIL_PATH` | 改用內附的 `3rd` 或 PATH 上的 nrfutil 並移除這個變數；除錯時才加 `-dev` |
+| 狀態紅：找不到 nrfutil；畫面顯示「找不到 nrfutil，請聯絡工程人員」，燒錄、偵測與安裝 device 命令都被拒絕 | 沒有設定的 nrfutil，內附的 `3rd` 也不在執行檔旁或上一層（正式模式不採用 PATH 上的 nrfutil） | 由工程人員以 `-set-nrfutil` 設定，或把 nrfutil 放回內附的 `3rd`；除錯時可改以 `-dev` 啟動，再設 `NRFUTIL_PATH`、在畫面上傳或使用 PATH 上的 nrfutil |
+| 主控台出現「PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev」 | 升級前靠 PATH 上的 nrfutil 運作的工站 | 工程人員對那個 nrfutil 執行一次 `-set-nrfutil`，或改用內附的 `3rd` |
+| 狀態紅：「nrfutil 已被更換（雜湊不符），請工程師重新設定」 | 設定的 nrfutil 在設定之後被更新或替換 | 工程人員確認那個檔是可信的 nrfutil 後重新執行 `-set-nrfutil`；在這之前燒錄、偵測與安裝 device 命令都會被拒絕 |
+| 狀態紅：「nrfutil 設定檔無法讀取，請工程師重新設定」 | 設定檔被手動改壞或內容不完整 | 工程人員執行 `-unset-nrfutil` 後重新 `-set-nrfutil`；只要改用內附的 `3rd` 時，執行 `-unset-nrfutil` 即可 |
+| 燒錄軌跡出現「設定的 nrfutil 不存在，已改用內附的 nrfutil」 | 設定的 nrfutil 被移走或解除安裝 | 可以照常燒錄；工程人員之後重新執行 `-set-nrfutil` 或 `-unset-nrfutil` |
+| 主控台或燒錄軌跡出現「已忽略 NRFUTIL_PATH（需 -dev）」 | 沒有 `-dev` 時不採用 `NRFUTIL_PATH` | 改用 `-set-nrfutil` 或內附的 `3rd` 並移除這個變數；除錯時才加 `-dev` |
 | 狀態紅：缺少 device command | 只裝了 core | `nrfutil install device` |
-| 以腳本直接呼叫上傳 API 時回 403「上傳 nrfutil 只在開發者模式（-dev）開放」 | 沒有 `-dev` 時不接受上傳（畫面上不顯示選取項目） | 以 `-dev` 重新啟動，或改用內附的 `3rd` 或 PATH 上的 nrfutil |
+| 以腳本直接呼叫上傳 API 時回 403「上傳 nrfutil 只在開發者模式（-dev）開放」 | 沒有 `-dev` 時不接受上傳（畫面上不顯示選取項目） | 以 `-dev` 重新啟動，或改用 `-set-nrfutil` 或內附的 `3rd` |
 | 指定 nrfutil 時出現「不是 nrfutil 執行檔」 | 上傳的不是本平台的執行檔，例如腳本、捷徑或另一個平台的 nrfutil | 改選本平台的 nrfutil（Windows 為 nrfutil.exe）；上傳的檔案存放在程式專用的暫存目錄，程式結束時刪除；強制結束時可能留下，可以手動刪除暫存目錄下 nrf-factory-tool 開頭的目錄 |
 | 狀態紅：找不到 J-Link | 未裝 J-Link Software | 安裝 SEGGER 套件並確認 PATH |
 | 燒錄失敗：找不到 J-Link | USB 未接或驅動異常 | 重插、檢查 `device list` |

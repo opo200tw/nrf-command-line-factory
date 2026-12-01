@@ -17,7 +17,8 @@
 - [ ] 定義持久化路徑與 `NRFUTIL_PATH` 環境變數之間的優先順序
 
 ## 進度
-- 前置步驟（security-01 的開發者模式）已實作，尚未合併：`NRFUTIL_PATH` 與畫面上傳只在 `-dev` 有效。持久化路徑本身與它和 `NRFUTIL_PATH` 的優先順序尚未實作。
+- 前置步驟（security-01 的開發者模式）已實作，尚未合併：`NRFUTIL_PATH` 與畫面上傳只在 `-dev` 有效。
+- 持久化路徑（產品負責人 2026-12-02 決定採設計文件 D4、D5 的建議）：已實作於分支 feat/tool/pin-nrfutil-path，尚未合併。存的是工程師以命令列 `-set-nrfutil` 指定的絕對路徑加上 SHA-256，不是畫面上傳的副本（畫面上傳只在 `-dev` 開放、只在該次執行有效）；設定檔在 `os.UserConfigDir` 下的 nrf-factory/config.json，`-unset-nrfutil` 清除。啟動時在第一次執行之前比對雜湊：不符或設定檔壞掉時 fail closed，不回退；檔案不存在時才回退到內附的 3rd 並提示。優先順序：開發者模式為 `NRFUTIL_PATH`、本次上傳、設定檔、內附、PATH；正式模式只有設定檔、內附，PATH 不採用。驗收條件第二項「路徑無效則回退」依此改為只在檔案不存在時回退，ticket 的條件文字尚未改。內附 3rd 的雜湊驗證尚未做（設計文件 PR-I）。
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go

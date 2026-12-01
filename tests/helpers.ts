@@ -30,6 +30,10 @@ export type AppState = {
   toolWarnings?: string[];
   // True only when no nrfutil executable was found at all.
   toolMissing?: boolean;
+  // Where the nrfutil in use came from; absent when none is in use.
+  toolSource?: "pinned" | "bundled" | "env" | "upload" | "path";
+  // True when a pinned nrfutil no longer matches or the config is unreadable.
+  toolBlocked?: boolean;
   // Only GET /api/state carries the operation limits.
   flashTimeoutSeconds?: number;
   installTimeoutSeconds?: number;
