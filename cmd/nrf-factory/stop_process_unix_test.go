@@ -53,7 +53,6 @@ var (
 	buildAppErr  error
 )
 
-// buildApp compiles the package under test once per test run.
 func buildApp(t *testing.T) string {
 	t.Helper()
 	buildAppOnce.Do(func() {
@@ -136,7 +135,6 @@ func startApp(t *testing.T, writeSeconds string) *runningApp {
 	}
 	app := &runningApp{t: t, cmd: cmd, fakeDir: fakeDir, tempDir: tempDir, console: console, exited: make(chan error, 1)}
 	t.Cleanup(func() {
-		// Never leave the app or a fake write behind, whatever the test did.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		for _, level := range treeLevels {
 			if pid, ok := app.pid(level); ok && alive(pid) {
@@ -214,7 +212,6 @@ func (a *runningApp) startFlash() <-chan string {
 	return result
 }
 
-// waitForWrite blocks until all three fake processes are running.
 func (a *runningApp) waitForWrite() map[string]int {
 	a.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -354,7 +351,6 @@ func TestCtrlCTwiceKillsRunningFlash(t *testing.T) {
 	}
 }
 
-// With nothing running, one Ctrl+C is a clean, immediate exit.
 func TestCtrlCWhileIdleExitsCleanly(t *testing.T) {
 	app := startApp(t, "1")
 	app.ctrlC()

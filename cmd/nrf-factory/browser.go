@@ -12,10 +12,9 @@ import (
 // tests can point the session at a fake executable instead of a real Chrome.
 var browserFinder = findBrowser
 
-// appWindowArgs turns url into a dedicated Chromium-family app window. A private
-// --user-data-dir plus a single --app= window means the process we start owns
-// the profile and exits when the user closes that window, so the session is
-// waitable across macOS and Windows.
+// A private --user-data-dir plus a single --app= window means the process we
+// start owns the profile and exits when the user closes that window, so the
+// session is waitable across macOS and Windows.
 func appWindowArgs(url, profileDir string) []string {
 	return []string{
 		"--user-data-dir=" + profileDir,
@@ -27,8 +26,7 @@ func appWindowArgs(url, profileDir string) []string {
 }
 
 // browserCandidates lists Chromium-family executables for the current OS,
-// most-preferred first. PATH names are resolved with exec.LookPath; absolute
-// paths are probed on disk.
+// most-preferred first.
 func browserCandidates() []string {
 	switch runtime.GOOS {
 	case "windows":
@@ -69,7 +67,6 @@ func browserCandidates() []string {
 	}
 }
 
-// findBrowser returns the first Chromium-family browser present on this machine.
 func findBrowser() (string, bool) {
 	for _, candidate := range browserCandidates() {
 		if filepath.IsAbs(candidate) {
@@ -85,8 +82,6 @@ func findBrowser() (string, bool) {
 	return "", false
 }
 
-// appProfileDir returns the dedicated Chrome profile directory, creating it if
-// needed. NRF_FACTORY_PROFILE overrides the default temp location.
 func appProfileDir() (string, error) {
 	dir := os.Getenv("NRF_FACTORY_PROFILE")
 	if dir == "" {
@@ -114,9 +109,8 @@ type browserSession struct {
 	killOnce sync.Once
 }
 
-// startAppWindow launches url in a dedicated Chromium app window. It returns
-// (nil, false) when no browser is found or the launch fails, so the caller can
-// fall back to a plain system-browser tab.
+// startAppWindow returns (nil, false) when no browser is found or the launch
+// fails, so the caller can fall back to a plain system-browser tab.
 func startAppWindow(url string) (*browserSession, bool) {
 	bin, ok := browserFinder()
 	if !ok {
@@ -141,9 +135,6 @@ func startAppWindow(url string) (*browserSession, bool) {
 	return session, true
 }
 
-// kill terminates the browser process if it is still running. Safe on a nil
-// session and safe to call more than once.
-//
 // ponytail: kills only the process we started, not the whole Chromium process
 // group. For a dedicated-profile app window closing the master is enough; a
 // process-group kill would need per-OS SysProcAttr and is deferred.
