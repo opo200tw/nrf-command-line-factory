@@ -25,6 +25,19 @@ func chdirForTest(t *testing.T, dir string) {
 	})
 }
 
+func setExecutableForTest(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("fake nrf-factory, never executed"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	previous := executablePath
+	executablePath = func() (string, error) { return path, nil }
+	t.Cleanup(func() { executablePath = previous })
+}
+
 func writeBundledNRFUtil(t *testing.T, root string) string {
 	t.Helper()
 	dir := filepath.Join(root, "3rd")
@@ -38,24 +51,33 @@ func writeBundledNRFUtil(t *testing.T, root string) string {
 	return path
 }
 
-// The 3rd/ dirs next to the executable come before cwd and belong to the go
-// test binary, which the test cannot place; skip if one happens to exist.
-func skipIfExecutableHasBundledNRFUtil(t *testing.T) {
+func assertResolvesTo(t *testing.T, got, want string) os.FileInfo {
 	t.Helper()
-	exe, err := os.Executable()
+	gotInfo, err := os.Stat(got)
 	if err != nil {
-		t.Skipf("os.Executable: %v", err)
+		t.Fatalf("resolveNRFUtil = %q, which does not exist: %v", got, err)
 	}
-	exeDir := filepath.Dir(exe)
-	if path, ok := findBundledNRFUtil([]string{filepath.Join(exeDir, "3rd"), filepath.Join(exeDir, "..", "3rd")}); ok {
-		t.Skipf("test binary has a bundled nrfutil at %s", path)
+	wantInfo, err := os.Stat(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(gotInfo, wantInfo) {
+		t.Fatalf("resolveNRFUtil = %q, want the bundled %q", got, want)
+	}
+	return gotInfo
+}
+
+func symlinkOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create symlink (Windows needs Developer Mode or admin rights): %v", err)
 	}
 }
 
 func TestResolveNRFUtilPrefersEnvironmentVariable(t *testing.T) {
-	work := t.TempDir()
-	writeBundledNRFUtil(t, work)
-	chdirForTest(t, work)
+	root := t.TempDir()
+	writeBundledNRFUtil(t, filepath.Join(root, "dist"))
+	setExecutableForTest(t, filepath.Join(root, "dist", "nrf-factory"))
 	explicit := filepath.Join(t.TempDir(), "custom", nrfutilBinaryName())
 	t.Setenv("NRFUTIL_PATH", "  "+explicit+"\t")
 
@@ -64,33 +86,80 @@ func TestResolveNRFUtilPrefersEnvironmentVariable(t *testing.T) {
 	}
 }
 
-func TestResolveNRFUtilFallsBackToBundledCopy(t *testing.T) {
-	skipIfExecutableHasBundledNRFUtil(t)
-	work := t.TempDir()
-	bundled := writeBundledNRFUtil(t, work)
-	chdirForTest(t, work)
+func TestResolveNRFUtilUsesBundledCopyNextToExecutable(t *testing.T) {
+	root := t.TempDir()
+	bundled := writeBundledNRFUtil(t, filepath.Join(root, "dist"))
+	setExecutableForTest(t, filepath.Join(root, "dist", "nrf-factory"))
 	t.Setenv("NRFUTIL_PATH", "   ")
 
-	got := resolveNRFUtil()
-	gotInfo, err := os.Stat(got)
-	if err != nil {
-		t.Fatalf("resolveNRFUtil = %q, which does not exist: %v", got, err)
+	info := assertResolvesTo(t, resolveNRFUtil(), bundled)
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
+		t.Errorf("bundled nrfutil mode = %v, want the exec bit restored", info.Mode().Perm())
 	}
-	wantInfo, err := os.Stat(bundled)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !os.SameFile(gotInfo, wantInfo) {
-		t.Fatalf("resolveNRFUtil = %q, want the bundled %q", got, bundled)
-	}
-	if runtime.GOOS != "windows" && gotInfo.Mode().Perm()&0o111 == 0 {
-		t.Errorf("bundled nrfutil mode = %v, want the exec bit restored", gotInfo.Mode().Perm())
+}
+
+func TestResolveNRFUtilUsesBundledCopyOneLevelUp(t *testing.T) {
+	root := t.TempDir()
+	bundled := writeBundledNRFUtil(t, root)
+	setExecutableForTest(t, filepath.Join(root, "dist", "nrf-factory"))
+	t.Setenv("NRFUTIL_PATH", "")
+
+	assertResolvesTo(t, resolveNRFUtil(), bundled)
+}
+
+func TestResolveNRFUtilPrefersCopyNextToExecutableOverParent(t *testing.T) {
+	root := t.TempDir()
+	writeBundledNRFUtil(t, root)
+	nextToExe := writeBundledNRFUtil(t, filepath.Join(root, "dist"))
+	setExecutableForTest(t, filepath.Join(root, "dist", "nrf-factory"))
+	t.Setenv("NRFUTIL_PATH", "")
+
+	assertResolvesTo(t, resolveNRFUtil(), nextToExe)
+}
+
+func TestResolveNRFUtilFollowsExecutableFileSymlink(t *testing.T) {
+	realRoot := t.TempDir()
+	bundled := writeBundledNRFUtil(t, filepath.Join(realRoot, "dist"))
+	realExe := filepath.Join(realRoot, "dist", "nrf-factory")
+	setExecutableForTest(t, realExe)
+	linkDir := t.TempDir()
+	writeBundledNRFUtil(t, linkDir)
+	link := filepath.Join(linkDir, "nrf-factory")
+	symlinkOrSkip(t, realExe, link)
+	executablePath = func() (string, error) { return link, nil }
+	t.Setenv("NRFUTIL_PATH", "")
+
+	assertResolvesTo(t, resolveNRFUtil(), bundled)
+}
+
+func TestResolveNRFUtilFollowsExecutableDirectorySymlink(t *testing.T) {
+	realRoot := t.TempDir()
+	bundled := writeBundledNRFUtil(t, realRoot)
+	setExecutableForTest(t, filepath.Join(realRoot, "dist", "nrf-factory"))
+	linkParent := t.TempDir()
+	writeBundledNRFUtil(t, linkParent)
+	linkDir := filepath.Join(linkParent, "app")
+	symlinkOrSkip(t, filepath.Join(realRoot, "dist"), linkDir)
+	executablePath = func() (string, error) { return filepath.Join(linkDir, "nrf-factory"), nil }
+	t.Setenv("NRFUTIL_PATH", "")
+
+	assertResolvesTo(t, resolveNRFUtil(), bundled)
+}
+
+func TestResolveNRFUtilIgnoresWorkingDirectoryCopy(t *testing.T) {
+	setExecutableForTest(t, filepath.Join(t.TempDir(), "dist", "nrf-factory"))
+	work := t.TempDir()
+	writeBundledNRFUtil(t, work)
+	chdirForTest(t, work)
+	t.Setenv("NRFUTIL_PATH", "")
+
+	if got := resolveNRFUtil(); got != "nrfutil" {
+		t.Fatalf("resolveNRFUtil = %q, want plain %q: a 3rd/ in the working directory must not be used", got, "nrfutil")
 	}
 }
 
 func TestResolveNRFUtilFallsBackToPathLookup(t *testing.T) {
-	skipIfExecutableHasBundledNRFUtil(t)
-	chdirForTest(t, t.TempDir())
+	setExecutableForTest(t, filepath.Join(t.TempDir(), "dist", "nrf-factory"))
 	t.Setenv("NRFUTIL_PATH", "")
 
 	if got := resolveNRFUtil(); got != "nrfutil" {
