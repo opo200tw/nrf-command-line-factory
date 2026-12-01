@@ -3,6 +3,7 @@
 - 階段: Flash
 - 優先: P2
 - 狀態: todo
+- 專案設定檔: 相關，依賴 project-01
 
 ## 背景
 目前操作員要手動選 L 或 R，程式不檢查所選側別與韌體檔是否相符。2026-12-01 實測：把左手的韌體檔以 R 送出，燒錄成功並記在 R 的計數。後端只擋副檔名不是 .hex 的檔，內容不是 Intel HEX 時由 nrfutil 解析失敗。
@@ -29,7 +30,7 @@
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go
-- 依賴: -
+- 依賴: project-01
 - 關聯: flash-02、flash-03；security-01 提到的「單一 J-Link 不等於正確 J-Link」是 probe 身分問題，與這裡的韌體側別不同
 - GitHub issue: 11
 - 實測紀錄: .docs/reviews/2026-12-01-hardware-test-and-gaps.md

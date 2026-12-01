@@ -6,7 +6,7 @@
 
 Firmware images must remain external files selected at runtime; do not embed them in the application.
 
-Keep sample firmware for local testing under `sample/<project_name>/`, where `<project_name>` is the firmware project the files came from (for example `sample/odi-neurotek-ble-system-fw/LEFT.hex`). `sample/` is git-ignored and must stay out of version control. `test/` holds local scratch such as device backups and analysis notes, also git-ignored.
+Keep sample firmware for local testing under `sample/<project_name>/`, where `<project_name>` is the firmware project the files came from (for example `sample/example-project/LEFT.hex`). `sample/` is git-ignored and must stay out of version control. `test/` holds local scratch such as device backups and analysis notes, also git-ignored.
 
 ## Build, Test, and Development Commands
 
@@ -17,6 +17,8 @@ Do not document a command as supported until its required module, package, or co
 ## Coding Style & Naming Conventions
 
 Keep UI code separate from nRF command execution so device behavior can be tested without launching the desktop interface. Preserve the user-facing `L` and `R` terminology used by the requirements.
+
+Write no comments by default. Keep a comment only when it records a reason the code itself cannot express: a measured value or hardware limit together with its source, a workaround and the problem it works around, or an invariant a reader would otherwise break. Do not restate what the code does, narrate steps, add section-divider headings, or describe the change history.
 
 ## Testing Guidelines
 
