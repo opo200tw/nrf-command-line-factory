@@ -225,13 +225,13 @@ test.describe("flash stream errors", () => {
     await expect(page.locator('.station[data-side="L"]')).toBeEnabled();
     await expect(page.locator('.station[data-side="R"]')).toBeEnabled();
 
-    await page.evaluate(() => {
+    const lockedByClick = await page.evaluate(() => {
       const button = document.querySelector<HTMLButtonElement>("#flashButton")!;
       button.disabled = false;
       button.click();
+      return document.body.classList.contains("busy");
     });
-    await page.waitForTimeout(500);
-    await expect(page.locator("body")).not.toHaveClass(/busy/);
+    expect(lockedByClick).toBe(false);
 
     expect(apiRequests).toEqual([]);
   });

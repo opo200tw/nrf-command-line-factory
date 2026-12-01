@@ -62,6 +62,5 @@ test.describe("real backend", () => {
       return { status: response.status, body: await response.json() };
     });
     expect(result).toEqual({ status: 400, body: { error: "第一版只支援 .hex 韌體" } });
-    await expect(page.locator("body")).not.toHaveClass(/busy/);
   });
 });

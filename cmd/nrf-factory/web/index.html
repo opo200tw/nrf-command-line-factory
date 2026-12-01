@@ -1006,7 +1006,6 @@
       if (selectedProject) form.append("project", selectedProject);
 
       startOperation("flash", "flashTimeoutSeconds");
-      let resultUnknown = false;
       try {
         const response = await fetch("/api/flash", { method: "POST", body: form });
         if (!response.ok) {
@@ -1017,7 +1016,10 @@
           } catch (_) { /* non-JSON error body */ }
           throw new Error(message);
         }
-        resultUnknown = !(await readEvents(response.body));
+        if (!(await readEvents(response.body))) {
+          appendLog("燒錄結果不明：連線在結果回來前中斷，請重新燒錄", "error");
+          await pingServer();
+        }
       } catch (error) {
         appendLog(networkHint(error), "error");
         try {
@@ -1027,14 +1029,9 @@
         }
       } finally {
         stopOperation();
-        setBusy(false);
-      }
-      if (!resultUnknown) return;
-      appendLog("燒錄結果不明：連線在結果回來前中斷，請重新燒錄", "error");
-      try {
-        await pingServer();
-      } catch (_) {
-        markOffline("本機服務已停止");
+        // The backend may still be busy (another window, or a flash whose
+        // stream was cut); the poll unlocks the page when it finishes.
+        setBusy(backendBusy);
       }
     });
 
@@ -1198,11 +1195,11 @@
     });
 
     loadState();
-    // Stale green status after the Go process dies is confusing; poll while idle.
+    // Stale green status after the Go process dies is confusing, so the state
+    // is polled. Busy reported by the backend (page opened mid-operation, or a
+    // stream that ended without its result) has no local handler to clear it,
+    // so only an operation this page started may pause the poll.
     setInterval(() => {
-      // Busy reported by the backend (page opened mid-operation, or a stream
-      // that ended without its result) has no local handler to clear it, so
-      // only an operation this page started may pause the poll.
       if (busy && !backendBusy) return;
       pingServer().catch(() => markOffline("本機服務已停止 — 請重新啟動程式"));
     }, 3000);
