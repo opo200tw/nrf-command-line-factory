@@ -604,31 +604,48 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 	}
 
 	var openFailedSince time.Time
+	var shownSerial string
 	for {
 		serial, err := waitForOneJLink()
 		if err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
+		if serial != shownSerial {
+			_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
+			shownSerial = serial
+		}
 		args := []string{
 			"device", "program",
 			"--serial-number", serial,
 			"--firmware", firmwarePath,
 			"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM",
 		}
+		retrying := !openFailedSince.IsZero()
 		var tail tailBuffer
-		err = a.run(ctx, command, args, io.MultiWriter(&tail, output))
+		programOutput := io.MultiWriter(&tail, output)
+		if retrying {
+			programOutput = &tail
+		}
+		err = a.run(ctx, command, args, programOutput)
+		showHeld := func() {
+			if retrying {
+				_, _ = output.Write(tail.buf)
+			}
+		}
 		if err == nil {
+			showHeld()
 			return nil
 		}
 		if ctx.Err() != nil || !probeOpenFailed(tail.buf) {
+			showHeld()
 			return fmt.Errorf("nrfutil program: %w", err)
 		}
-		if openFailedSince.IsZero() {
+		if !retrying {
 			openFailedSince = time.Now()
 			_, _ = io.WriteString(output, "J-Link 尚未就緒，等待後重試…\n")
 		} else if time.Since(openFailedSince) >= jlinkOpenRetryWait {
-			return fmt.Errorf("J-Link 無法連線，請確認連接後再試一次: %w", err)
+			showHeld()
+			return &probeOpenError{err: err}
 		}
 		timer := time.NewTimer(jlinkSettlePoll)
 		select {
@@ -650,6 +667,18 @@ func probeOpenFailed(output []byte) bool {
 		}
 	}
 	return false
+}
+
+type probeOpenError struct {
+	err error
+}
+
+func (e *probeOpenError) Error() string {
+	return "J-Link 無法連線，請確認連接後再試一次"
+}
+
+func (e *probeOpenError) Unwrap() error {
+	return e.err
 }
 
 type tailBuffer struct {
