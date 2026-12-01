@@ -27,6 +27,8 @@ jobs:
           fi
       - name: vet
         run: go vet ./...
+      - name: third-party manifest
+        run: make check-3rd
       - name: test
         run: go test -race ./...
       - name: cross build

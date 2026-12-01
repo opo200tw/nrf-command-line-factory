@@ -16,9 +16,15 @@
 ## 驗收條件
 - [ ] 確認 nRF Util 的授權條款是否允許以此方式重新散布(查證 Nordic 官方條款與是否有書面許可,並涵蓋已進版控的二進位);結論寫入 .docs/decisions/
 - [ ] 依結論更新 PLAN.md、README 與 docs/INSTALL-AND-RUN.md 相關段落(三者一致,不留與現況矛盾的敘述)
-- [ ] release zip 附上 nrfutil 的 license / NOTICE
-- [ ] 為 3rd/ 二進位加入 machine-readable manifest(upstream 來源、版本、SHA-256、簽章驗證方式、license),CI 比對實際檔案 digest
-- [ ] 評估 3rd/ 二進位改用 git-lfs 管理(僅解儲存,不提供 authenticity)
+- [x] release zip 附上 nrfutil 的 license / NOTICE
+- [x] 為 3rd/ 二進位加入 machine-readable manifest(upstream 來源、版本、SHA-256、簽章驗證方式、license),CI 比對實際檔案 digest
+- [x] 評估 3rd/ 二進位改用 git-lfs 管理(僅解儲存,不提供 authenticity)
+
+## 進度(2026-12-01)
+- 授權事實與結論草稿寫在 .docs/decisions/2026-12-01-nrfutil-redistribution.md。依查到的條文,草稿結論是不允許,待專案負責人確認;確認前第一條不勾。
+- 更正上方背景:3rd/ 內的兩個檔案是 nRF Util 的 launcher 1.4.0(建置代號 5515776),以 SHA-256 對到 Nordic 檔案伺服器上帶版本號的官方檔案。8.2.0 是本機家目錄下 launcher 所安裝的 core 版本,不是內附檔的版本。
+- 文件已依現況更新(第二條因為要「依結論」,在負責人確認前不勾):三份文件都說明 release zip 內附 nrfutil launcher、指向 3rd/MANIFEST.json 與 3rd/NOTICE;授權是否允許以決策紀錄為準。若負責人確認不允許,三份文件要再依決策紀錄的替代方案改寫。
+- git-lfs 結論:3rd/ 兩個檔案約 11.2 MiB 與 5.7 MiB(位元組數見 3rd/MANIFEST.json),只在升版時變動。git-lfs 只省儲存庫體積,真實性由 manifest 的 SHA-256 與 CI 比對負責,卻會讓每個 clone 與 CI runner 都需要 git-lfs。建議現階段不改用;若結論是不允許而移除執行檔,此項自然消失;若維持內附且升版頻繁再改用。
 
 ## 相關
 - 檔案: PLAN.md, README.md, docs/INSTALL-AND-RUN.md, Makefile, 3rd/

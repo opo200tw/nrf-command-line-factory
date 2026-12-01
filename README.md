@@ -21,7 +21,7 @@
 4. 工具環境：
    - 啟動時偵測 nRF Util（`nrfutil device`）與 SEGGER J-Link
    - 缺少時在畫面列出缺哪一項與安裝方式
-   - 工具不嵌入程式，由工站自行安裝
+   - 工具不嵌入程式；release zip 內附 Nordic 的 nrfutil 執行檔（`3rd/`），`device` 子命令與 J-Link 由工站自行安裝
 
 ---
 
@@ -29,7 +29,7 @@
 
 ### 工站前置條件
 
-程式本身**不附帶** Nordic / SEGGER 工具，工站需先裝好。  
+程式執行檔本身**不嵌入** Nordic / SEGGER 工具。release zip 內附 Nordic 的 nrfutil 執行檔（`3rd/nrfutil`、`3rd/nrfutil.exe`；它在首次執行時另行安裝下表的 core 模組），來源、版本與 SHA-256 記在 `3rd/MANIFEST.json`，授權聲明在 `3rd/NOTICE`；`device` 子命令與 J-Link 工站需先裝好。  
 **固定版本與官方下載步驟**見 **[docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md)**（對齊本開發機已驗證組合）。
 
 | 項目 | 版本 | 用途 |
@@ -305,7 +305,7 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 - 每個請求的 Host 都必須與程式印出的網址相符；會改變狀態的請求（POST）還必須帶相符的來源（Origin），讀取狀態的 GET 不要求。其他網頁送來的跨站請求一律拒絕。
 - 自行以腳本或 curl 送 POST 時，要帶與印出網址相同的 Origin 標頭，否則會得到 403。
 - 燒錄預設只清韌體涵蓋的範圍；專案設定檔把 `erase` 設為 `all` 時才整片抹除，用的是 recover 等級的抹除，會解除讀取保護並清除晶片上所有內容。沒有獨立的 recover 動作，也沒有獨立於燒錄之外的抹除操作。
-- 不嵌入韌體、J-Link；nrfutil 不編入執行檔，但 release zip 內附 `3rd/` 版供開箱即用（授權評估見 tickets/release-03）。
+- 不嵌入韌體、J-Link；nrfutil 不編入執行檔，但 release zip 內附 `3rd/` 的 nrfutil 執行檔供開箱即用，清單與雜湊見 `3rd/MANIFEST.json`、授權聲明見 `3rd/NOTICE`。內附的授權評估見 `.docs/decisions/2026-12-01-nrfutil-redistribution.md`。
 - 同時只允許一個燒錄工作。
 - L/R 是產品側別與計數，不是雙 probe 對應；若治具改雙 probe，需另做 serial 對應。
 
