@@ -30,15 +30,7 @@ const (
 // until its context ends, the way a real nrfutil is killed by execCommand.
 // started receives the args of each blocked command.
 func blockingRunner(started chan<- []string) commandRunner {
-	return func(ctx context.Context, _ string, args []string, output io.Writer) error {
-		if len(args) > 1 && args[1] == "list" {
-			_, _ = io.WriteString(output, oneJLink)
-			return nil
-		}
-		started <- append([]string(nil), args...)
-		<-ctx.Done()
-		return ctx.Err()
-	}
+	return gatedRunner(started, nil)
 }
 
 func waitFor[T any](t *testing.T, ch <-chan T, what string) T {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -242,11 +243,13 @@ func TestRunStopInterruptThenDeadline(t *testing.T) {
 
 	t.Run("still running", func(t *testing.T) {
 		application, started := newCloseGraceApp(t, nil)
-		grace := 150 * time.Millisecond
+		grace := 100 * time.Millisecond
 		r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(grace))
 		flash := startFlash(t, application, started)
 		r.send(t, os.Interrupt)
 		r.waitForOutput(t, stopWaitingLine)
+		// Longer than the grace, so a grace counted from Ctrl+C would end at once.
+		time.Sleep(2*grace + 50*time.Millisecond)
 		sent := time.Now()
 		r.send(t, syscall.SIGTERM)
 		if code := waitFor(t, r.code, "runStop to return"); code != 1 {
@@ -262,6 +265,64 @@ func TestRunStopInterruptThenDeadline(t *testing.T) {
 		checkLeftRunning(t, application, r, flash)
 		checkSingleResult(t, application, flash)
 	})
+}
+
+// The handler's result reached the page first while busy still reads true:
+// that result stands and the stop is a normal one.
+func TestRunStopDeadlineResultAlreadySent(t *testing.T) {
+	application := newApp("nrfutil", nil, true, "ready")
+	gen, _ := application.beginFlash()
+	t.Cleanup(func() { application.clearBusy(gen) })
+	recorder := &syncRecorder{header: http.Header{}}
+	stream := newEventWriter(recorder)
+	if err := stream.event("success", "L 側燒錄成功", true, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	application.setActiveStream(stream)
+	r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(50*time.Millisecond))
+	r.send(t, syscall.SIGTERM)
+	r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
+	checkShortShutdown(t, r)
+	events := decodeEvents(t, recorder.bytes())
+	if len(events) != 1 || events[0].Message != "L 側燒錄成功" {
+		t.Errorf("events = %+v, want only the handler's result", events)
+	}
+}
+
+// A handler that returns without a result (here nrfutil panics) must leave a
+// stream nobody can write to any more.
+func TestFlashStreamClosedAfterHandlerReturns(t *testing.T) {
+	isolateTemp(t)
+	var application *app
+	var stream *eventWriter
+	runner := func(_ context.Context, _ string, args []string, output io.Writer) error {
+		if len(args) > 1 && args[1] == "list" {
+			_, _ = io.WriteString(output, oneJLink)
+			return nil
+		}
+		stream = application.activeStream()
+		panic("nrfutil runner failed")
+	}
+	application = newApp("nrfutil", runner, true, "ready")
+	recorder := &syncRecorder{header: http.Header{}}
+	request := flashRequest(t, "L", "app.hex", ":00000001FF\n")
+	func() {
+		defer func() { _ = recover() }()
+		application.handleFlash(recorder, request)
+	}()
+	if stream == nil {
+		t.Fatal("no active stream during the flash")
+	}
+	if application.activeStream() != nil {
+		t.Error("active stream still set after the handler returned")
+	}
+	before := len(recorder.bytes())
+	if err := stream.event("error", closeUnconfirmedEvent, true, false, nil); !errors.Is(err, errStreamFinished) {
+		t.Errorf("event after return: err = %v, want errStreamFinished", err)
+	}
+	if after := len(recorder.bytes()); after != before {
+		t.Errorf("stream wrote %d bytes after the handler returned", after-before)
+	}
 }
 
 // A busy operation that is not a flash (install, detect, tool upload) has no
