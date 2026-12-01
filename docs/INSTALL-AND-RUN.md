@@ -127,6 +127,7 @@ release zip 解壓後的結構與原始碼倉庫一致：執行檔在 `dist/`，
 CHANGELOG.md
 docs/INSTALL-AND-RUN.md
 docs/PROJECT-PROFILES.md
+examples/project.example.json        （專案設定檔的範例）
 3rd/
   nrfutil.exe                        （Windows 版才有）
   nrfutil                            （macOS 版才有）

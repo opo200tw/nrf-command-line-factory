@@ -2,7 +2,7 @@
 
 給架設工站的工程師看：怎麼讓同一個 nRF Factory 服務多個韌體專案，以及每個專案的 `project.json` 怎麼寫、怎麼驗證。操作員的日常燒錄流程見 [INSTALL-AND-RUN.md](INSTALL-AND-RUN.md)。
 
-範例設定檔在 repo 內的 `examples/project.example.json`，本文件不另外貼 JSON。
+範例設定檔是 `examples/project.example.json`（release zip 與 repo 內都有），本文件不另外貼 JSON。
 
 ---
 
