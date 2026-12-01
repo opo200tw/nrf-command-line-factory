@@ -2,7 +2,7 @@
 
 - 階段: Test
 - 優先: P2
-- 狀態: todo
+- 狀態: done
 
 ## 背景
 test-01 的 route-mock 套件涵蓋主要 UI 路徑,但仍有數條與硬體、逾時、串流中斷與後端分支相關的路徑未覆蓋。這些是三方審查(見 .docs/reviews/2026-07-23-improvement-review.md)點出的缺口。
@@ -27,11 +27,11 @@ test-01 的 route-mock 套件涵蓋主要 UI 路徑,但仍有數條與硬體、�
 - [x] 至少一組 UI 測試不攔截 API,實際經過 Go handler
 - [x] PR 期間試跑打包
 - [x] release 流程要求同一個 commit 先通過格式、vet 與 UI 測試
-- [ ] 對 release candidate 做有限度 HIL 驗收並記錄(不進每個 PR)
+- [x] 對 release candidate 做有限度 HIL 驗收並記錄(不進每個 PR)
 
 ## 進度
 
-- 零顆與多顆 J-Link 經 handleFlash：tests/real-backend-jlink-count.spec.ts 的 zero J-Links 與 several J-Links 兩案跨過兩層。這支 spec 自己啟動第二個服務實例，以 NRFUTIL_PATH 指向測試產生的假 nrfutil，畫面按下燒錄後經真的 handleFlash 走到燒錄前的 J-Link 列舉，斷言後端訊息以紅字出現在燒錄軌跡、計數不變、畫面解鎖，且假 nrfutil 沒有收到列舉以外的裝置指令。後端訊息另由 cmd/nrf-factory/flash_jlink_count_test.go 的 TestFlashEndpointReportsJLinkCountErrors 驗證，畫面呈現另由 tests/flash-errors.spec.ts 的「no J-Link」與「multiple J-Links」兩案以攔截的資料驗證。這支 spec 的假 nrfutil 是 shell 腳本，在 Windows 上跳過。
+- 零顆與多顆 J-Link 經 handleFlash：tests/real-backend-jlink-count.spec.ts 的 zero J-Links 與 several J-Links 兩案跨過兩層。這支 spec 自己以 -dev 啟動第二個服務實例（NRFUTIL_PATH 只在 -dev 有效），以 NRFUTIL_PATH 指向測試產生的假 nrfutil，畫面按下燒錄後經真的 handleFlash 走到燒錄前的 J-Link 列舉，斷言後端訊息以紅字出現在燒錄軌跡、計數不變、畫面解鎖，且假 nrfutil 沒有收到列舉以外的裝置指令。後端訊息另由 cmd/nrf-factory/flash_jlink_count_test.go 的 TestFlashEndpointReportsJLinkCountErrors 驗證，畫面呈現另由 tests/flash-errors.spec.ts 的「no J-Link」與「multiple J-Links」兩案以攔截的資料驗證。這支 spec 的假 nrfutil 是 shell 腳本，在 Windows 上跳過。
 - 燒錄逾時與安裝逾時的畫面：tests/flash-errors.spec.ts 的 flash timeout message 與 install timeout message 兩案。
 - 串流中途錯誤與 JSON 解析保護：串流沒有結果就結束，由 stream that ends without a done event 的兩案驗證；連線在送出一行半之後中斷（讀取失敗），由新增的 a connection that drops mid-stream 驗證；無法解析的行由 an unparsable stream line 驗證。以上都在 tests/flash-errors.spec.ts。
 - 非 .hex 檔在選檔時就擋下：tests/flash-errors.spec.ts 的 a firmware file without the .hex extension 與 picking a .hex file after a rejected .bin，真後端的同一行為另見 tests/real-backend.spec.ts。
@@ -44,7 +44,11 @@ test-01 的 route-mock 套件涵蓋主要 UI 路徑,但仍有數條與硬體、�
 - 不攔截 API 的 UI 測試有兩支。tests/real-backend.spec.ts 經過 Playwright 啟動的服務，涵蓋初始狀態、清除計數、首頁與一次操作不觸發 Content-Security-Policy 錯誤、不帶首頁 Origin 的 POST 在進到 handler 之前被拒、非 .hex 檔被後端以 400 拒絕，以及上傳腳本當工具被以 400 拒絕。tests/real-backend-jlink-count.spec.ts（PR #63）另外啟動一個服務實例並以假 nrfutil 讓燒錄經真的 handleFlash 走到 J-Link 列舉，見本節第一條。偵測裝置、安裝 device 命令與實際寫入仍只有攔截 API 的 UI 測試。
 - PR 期間試跑打包：ci.yml 的 build-test job 的 package dry run 步驟。
 - release 要求同一個 commit 先通過格式、vet 與 UI 測試：release.yml 的 release job 以 needs 等待 check（gofmt、vet、go test -race）與 ui-test（Playwright）兩個 job。
-- release candidate 的 HIL 驗收尚未完成；做法見 docs/TESTING.md 第三層的實機燒錄與專案設定檔兩列。
+- release candidate 的有限度 HIL 驗收：2026-12-02 對 v1.2.0 的 release candidate（commit 56c0c37）完成，做法依 docs/TESTING.md 第三層的實機燒錄與專案設定檔兩列。目標為 nRF54L 系列，probe 為 J-Link EDU Mini。兩個平台都用 make package 產出的同一份 zip 解開後執行。
+  - macOS arm64：內附 nrfutil 8.2.0、device 命令 2.19.1，J-Link 軟體 V9.78。-version 印出 v1.2.0 與 56c0c37；-check 四項通過。沒有專案設定檔時 L 與 R 各燒一次成功，以 nrfutil 驗證相符。`erase` 為 `ranges` 的專案 L、R 各一次成功，燒錄軌跡有側別與韌體版本。`erase` 為 `all` 的專案 L、R 各一次成功，各約 7.0 秒，軌跡四行。選錯側別的檔被擋、非 .hex 被擋，目標不變。同埠的第二個實例與第二個 app 視窗都被拒並印出訊息。燒錄中按一次 Ctrl+C 會等燒完才結束。`all` 的專案強制停止後重燒 10 次全部成功（停止後 2 秒與 10 秒各 5 次）。讀取保護的晶片在 `ranges` 下顯示提示且狀態不變，改用 `all` 一步成功。
+  - Windows 11 ARM64 虛擬機（x64 執行檔以模擬執行）：內附 nrfutil 8.2.0、device 命令 2.19.4，J-Link 軟體 V9.24a。-version 與 -check 同上。沒有專案設定檔、`ranges`、`all` 各正常燒錄成功並驗證相符（`all` 約 7.6 秒）。`all` 的專案強制停止後重燒 5 次全部成功。埠被佔用與第二個實例的訊息正確。在 Chrome 的 app 視窗內實際操作一輪（偵測、選檔、燒 L、燒 R、清除計數），結果正確。
+  - 兩個平台整輪都沒有出現 1.1.0 已移除的訊息，也沒有任何一次需要 recover。
+  - 沒有做到的：讀取保護的晶片在虛擬機內做不出來，這一項只有 macOS 的結果；Edge 的 app 視窗沒有測。
 
 ## 相關
 - 檔案: tests/*.spec.ts, cmd/nrf-factory/main_test.go, cmd/nrf-factory/browser_test.go, .github/workflows/ci.yml, .github/workflows/release.yml

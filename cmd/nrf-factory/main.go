@@ -63,6 +63,12 @@ const (
 	closeOperationNotice  = "作業尚未完成，程式先行結束"
 )
 
+const (
+	devModeNotice         = "開發者模式：非生產設定"
+	ignoredNRFUtilPath    = "已忽略 NRFUTIL_PATH（需 -dev）"
+	toolUploadDevOnlyText = "上傳 nrfutil 只在開發者模式（-dev）開放"
+)
+
 // Build metadata, injected via
 // -ldflags "-X main.version=... -X main.commit=... -X main.date=...".
 var (
@@ -103,6 +109,11 @@ type app struct {
 	// (empty id and name) stands in when no project profile is loaded.
 	projects        []projectCounts
 	projectWarnings []string
+	// devMode and toolWarnings are set once before the server starts and never
+	// change, so handleTool reads devMode without a.mu and snapshots share the
+	// toolWarnings slice without copying it.
+	devMode      bool
+	toolWarnings []string
 	// busy is the single, app-wide mutual exclusion flag: there is one J-Link,
 	// so it is shared by every project.
 	busy bool
@@ -114,6 +125,7 @@ type app struct {
 	toolReady   bool
 	deviceReady bool
 	toolMessage string
+	toolMissing bool
 	// stopping is set once shutdown begins; no new operation may start after.
 	stopping bool
 	// opCtx is the parent of every nrfutil run. abortOps cancels it, which
@@ -146,6 +158,12 @@ type toolStatus struct {
 	jLinkDetail   string
 }
 
+// nrfutilMissing reports that no nrfutil executable was found at all; probeNRFUtil
+// leaves path empty only when the lookup fails.
+func (s toolStatus) nrfutilMissing() bool {
+	return !s.ready && s.path == ""
+}
+
 // projectCounts is one project with its own L / R success counters.
 type projectCounts struct {
 	project
@@ -172,11 +190,14 @@ type snapshot struct {
 	RightCount      int            `json:"rightCount"`
 	Projects        []projectState `json:"projects"`
 	ProjectWarnings []string       `json:"projectWarnings,omitempty"`
+	ToolWarnings    []string       `json:"toolWarnings,omitempty"`
+	DevMode         bool           `json:"devMode"`
 	Notices         []string       `json:"notices,omitempty"`
 	Busy            bool           `json:"busy"`
 	ToolReady       bool           `json:"toolReady"`
 	DeviceReady     bool           `json:"deviceReady"`
 	ToolMessage     string         `json:"toolMessage"`
+	ToolMissing     bool           `json:"toolMissing,omitempty"`
 	Command         string         `json:"command"`
 	Version         string         `json:"version"`
 }
@@ -578,6 +599,10 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	if !a.devMode {
+		writeError(w, http.StatusForbidden, toolUploadDevOnlyText)
+		return
+	}
 	gen, ok := a.beginFlash()
 	if !ok {
 		writeError(w, http.StatusConflict, "工作進行中，無法設定工具")
@@ -628,9 +653,7 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 	a.uploadedTool = path
 	adopted = true
 	a.command = path
-	a.toolReady = status.ready
-	a.deviceReady = status.deviceReady
-	a.toolMessage = status.message
+	a.setToolStatus(status)
 	// Release busy before the snapshot is written, so the response reports the
 	// idle state the server is actually in; the deferred clearBusy still covers
 	// the early returns above.
@@ -681,9 +704,7 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 	} else {
 		status := a.probe(command)
 		a.mu.Lock()
-		a.toolReady = status.ready
-		a.deviceReady = status.deviceReady
-		a.toolMessage = status.message
+		a.setToolStatus(status)
 		a.releaseBusyLocked(gen)
 		state = a.snapshotLocked()
 		a.mu.Unlock()
@@ -1232,6 +1253,15 @@ func (a *app) releaseBusyLocked(gen uint64) {
 	}
 }
 
+// setToolStatus records a preflight result. Callers hold a.mu once the server
+// is running.
+func (a *app) setToolStatus(status toolStatus) {
+	a.toolReady = status.ready
+	a.deviceReady = status.deviceReady
+	a.toolMessage = status.message
+	a.toolMissing = status.nrfutilMissing()
+}
+
 func (a *app) currentCommand() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1246,13 +1276,16 @@ func (a *app) currentSnapshot() snapshot {
 
 func (a *app) snapshotLocked() snapshot {
 	state := snapshot{
-		Projects:    make([]projectState, len(a.projects)),
-		Busy:        a.busy,
-		ToolReady:   a.toolReady,
-		DeviceReady: a.deviceReady,
-		ToolMessage: a.toolMessage,
-		Command:     a.command,
-		Version:     version,
+		Projects:     make([]projectState, len(a.projects)),
+		Busy:         a.busy,
+		ToolReady:    a.toolReady,
+		DeviceReady:  a.deviceReady,
+		ToolMessage:  a.toolMessage,
+		ToolMissing:  a.toolMissing,
+		Command:      a.command,
+		Version:      version,
+		DevMode:      a.devMode,
+		ToolWarnings: a.toolWarnings,
 	}
 	for i, p := range a.projects {
 		erase := eraseRanges
@@ -1854,17 +1887,21 @@ func findBundledNRFUtil(dirs []string) (string, bool) {
 	return "", false
 }
 
-// resolveNRFUtil picks the nrfutil to use: an explicit NRFUTIL_PATH, then the
-// bundled 3rd/ copy shipped with the release, then plain "nrfutil" on PATH.
-func resolveNRFUtil() string {
+// resolveNRFUtil picks the nrfutil to use: NRFUTIL_PATH (developer mode only),
+// then the bundled 3rd/ copy shipped with the release, then plain "nrfutil" on
+// PATH. ignoredEnv reports a non-empty NRFUTIL_PATH that was skipped.
+func resolveNRFUtil(dev bool) (command string, ignoredEnv bool) {
 	if path := strings.TrimSpace(os.Getenv("NRFUTIL_PATH")); path != "" {
-		return path
+		if dev {
+			return path, false
+		}
+		ignoredEnv = true
 	}
 	if path, ok := findBundledNRFUtil(bundledNRFUtilDirs()); ok {
 		prepareBundled(path)
-		return path
+		return path, ignoredEnv
 	}
-	return "nrfutil"
+	return "nrfutil", ignoredEnv
 }
 
 // prepareBundled makes a bundled tool runnable. Zipping can drop the exec bit,
@@ -1885,6 +1922,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "loopback listen address (host:port)")
 	check := flag.Bool("check", false, "check the tool environment and the J-Link, print the result, and exit")
 	projectsFlag := flag.String("projects", "", "directory holding one folder per project, each with a project.json")
+	dev := flag.Bool("dev", false, "developer mode (not for production): allows NRFUTIL_PATH and uploading nrfutil from the page")
 	flag.Parse()
 
 	logs := startRunLog(os.Stdout, os.Stderr, time.Now(), os.Getpid())
@@ -1896,10 +1934,21 @@ func main() {
 	}
 
 	if *check {
-		if !runCheck(resolveNRFUtil(), preflight, suggestedJLinkVersion, execCommand, stdout) {
+		if *dev {
+			fmt.Fprintln(stdout, "[INFO] "+devModeNotice)
+		}
+		command, ignoredEnv := resolveNRFUtil(*dev)
+		if ignoredEnv {
+			fmt.Fprintln(stdout, "[INFO] "+ignoredNRFUtilPath)
+		}
+		if !runCheck(command, preflight, suggestedJLinkVersion, execCommand, stdout) {
 			os.Exit(1)
 		}
 		return
+	}
+
+	if *dev {
+		fmt.Fprintln(stdout, devModeNotice)
 	}
 
 	listenAddr := strings.TrimSpace(*addr)
@@ -1940,10 +1989,17 @@ func main() {
 	}
 	authority := listener.Addr().String()
 
-	command := resolveNRFUtil()
+	command, ignoredEnv := resolveNRFUtil(*dev)
+	if ignoredEnv {
+		fmt.Fprintln(stdout, ignoredNRFUtilPath)
+	}
 	status := preflight(command)
 	application := newApp(command, execCommand, status.ready, status.message)
-	application.deviceReady = status.deviceReady
+	application.setToolStatus(status)
+	application.devMode = *dev
+	if ignoredEnv {
+		application.toolWarnings = []string{ignoredNRFUtilPath}
+	}
 	application.attachRunLog(logs)
 	projects, projectWarnings := loadProjects(resolveProjectsDir(*projectsFlag))
 	application.setProjects(projects, projectWarnings)

@@ -387,6 +387,36 @@
       min-height: 46px;
     }
 
+    .tool-setup .file-drop[hidden] { display: none; }
+
+    .tool-source {
+      margin-bottom: 10px;
+      padding: 12px 18px;
+      border: 1px solid var(--line);
+      background: #f1f5f7;
+    }
+
+    .tool-contact {
+      margin: 0 0 10px;
+      padding: 14px 18px;
+      color: #9c1c1c;
+      background: #fdecec;
+      border: 1px solid #e8a3a3;
+      font-weight: 700;
+    }
+
+    .dev-banner {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      padding: 10px 20px;
+      color: white;
+      background: #c42121;
+      font-weight: 700;
+      text-align: center;
+      letter-spacing: 0.04em;
+    }
+
     .console-panel {
       min-width: 0;
       display: flex;
@@ -475,6 +505,7 @@
   </style>
 </head>
 <body>
+  <div id="devBanner" class="dev-banner" role="alert" hidden>開發者模式：非生產設定</div>
   <div class="shell">
     <header class="topbar">
       <div class="brand">
@@ -501,12 +532,17 @@
         <div class="setup-block">
           <div class="tool-setup">
             <span class="label">nRF Util</span>
-            <label class="file-drop" for="toolFile">
+            <div id="toolSource" class="tool-source file-copy">
+              <strong id="toolFileName">nrfutil</strong>
+              <span id="toolFileHint">使用 PATH 上的 nrfutil</span>
+            </div>
+            <p id="toolContact" class="tool-contact" role="status" hidden>找不到 nrfutil，請聯絡工程人員</p>
+            <label id="toolPicker" class="file-drop" for="toolFile" hidden>
               <input id="toolFile" name="tool" type="file">
               <span class="file-tag" aria-hidden="true">EXE</span>
               <span class="file-copy">
-                <strong id="toolFileName">指定 nrfutil 執行檔</strong>
-                <span id="toolFileHint">選 nrfutil（Windows 為 nrfutil.exe）；不在 PATH 時用這裡指定</span>
+                <strong>指定 nrfutil 執行檔</strong>
+                <span>選 nrfutil（Windows 為 nrfutil.exe）；不在 PATH 時用這裡指定</span>
               </span>
             </label>
             <button id="installButton" class="secondary tool-install" type="button">安裝 device 命令</button>
@@ -584,6 +620,10 @@
     const toolMessage = document.querySelector("#toolMessage");
     const toolFile = document.querySelector("#toolFile");
     const toolFileName = document.querySelector("#toolFileName");
+    const toolSource = document.querySelector("#toolSource");
+    const toolPicker = document.querySelector("#toolPicker");
+    const toolContact = document.querySelector("#toolContact");
+    const devBanner = document.querySelector("#devBanner");
     const installButton = document.querySelector("#installButton");
     const detectButton = document.querySelector("#detectButton");
     const detectJLink = document.querySelector("#detectJLink");
@@ -862,10 +902,24 @@
       renderCounts();
       toolStatus.classList.toggle("ready", state.toolReady);
       toolMessage.textContent = state.toolMessage;
-      if (state.command && state.command !== "nrfutil") {
+      const devMode = state.devMode === true;
+      const toolMissing = state.toolMissing === true;
+      devBanner.hidden = !devMode;
+      toolPicker.hidden = !devMode;
+      toolSource.hidden = toolMissing;
+      toolContact.hidden = devMode || !toolMissing;
+      if (Array.isArray(state.toolWarnings)) {
+        state.toolWarnings.forEach(warning => {
+          if (shownWarnings.has(warning)) return;
+          shownWarnings.add(warning);
+          appendLog(warning, "error");
+        });
+      }
+      if (state.command) {
         toolFileName.textContent = state.command.split(/[\\/]/).pop();
-        const bundled = /(^|[\\/])3rd[\\/]/.test(state.command);
-        document.querySelector("#toolFileHint").textContent = bundled ? "使用內附 nrfutil（3rd/）" : state.command;
+        document.querySelector("#toolFileHint").textContent = state.command === "nrfutil"
+          ? "使用 PATH 上的 nrfutil"
+          : /(^|[\\/])3rd[\\/]/.test(state.command) ? "使用內附 nrfutil（3rd/）" : state.command;
       }
       const appVersion = document.querySelector("#appVersion");
       if (appVersion) appVersion.textContent = state.version || "—";

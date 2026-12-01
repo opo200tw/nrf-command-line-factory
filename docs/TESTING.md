@@ -17,8 +17,8 @@
 | 要送進 VM 的 PowerShell 指令預檢 | 在 Mac 的 pwsh 剖析或執行同一段文字；用 pwsh 解開 `-EncodedCommand` 的字串確認內容 | 1 Mac | 只檢查語法、引用與編碼，不能取代 Windows 上的執行結果 |
 | Windows 上的 go vet 與整套 go 測試 | CI 的 `windows-test` job，在 GitHub 代管的 Windows runner 跑 `go vet ./...` 與 `go test ./...` | 2 CI | 需要真的 Windows 核心，但不需要桌面 session 或裝置 |
 | Windows 行程樹處理 | 同上，包含在 `windows-test` 內 | 2 CI | 只在 Windows 編譯的測試：取消與逾時時結束整棵行程樹、以隱藏 console 啟動時輸出管線仍正常 |
-| 主控台 Ctrl+C 與關閉主控台視窗 | 在 VM 的互動 session 啟動程式，於主控台按 Ctrl+C、或關閉主控台視窗，閒置與燒錄中各做一次 | 3 VM 或實機 | 需要真的主控台視窗；自動測試中 Ctrl+C 的行程層測試只在 Unix 編譯 |
 | 燒錄中關閉主控台視窗後的自行收尾 | 接 J-Link 在 VM 的互動 session 燒錄中關閉主控台視窗（也做一次先按一次 Ctrl+C 再關）：程式約 3 到 4 秒自行結束，不是被系統在約 5 秒時結束；在剩餘時間短於約 3 秒時關閉，得到真正的結果、記錄檔有結果、下次啟動不提示；在燒錄剛開始時關閉，畫面顯示「程式即將被系統結束，這一筆燒錄的結果未確認」、app 視窗保留、主控台與記錄檔有對應兩行、結束碼 1，nrfutil 仍寫完並以 nrfutil 獨立驗證映像相符；關掉留下的 app 視窗後重新啟動，出現未確認燒錄的提示。Windows 10 或以 conhost 為主控台主機的環境各做一次 | 3 VM 或實機 | 主控台關閉事件無法在 CI 合成，系統時限、主控台主機與真 nrfutil 在管道斷掉後的行為都只有真的 Windows 與 J-Link 看得到；單元測試只以注入的時限判斷涵蓋程式流程 |
+| 主控台 Ctrl+C、關閉主控台視窗與其他停止方式 | 在 VM 的互動 session 啟動程式，於主控台按 Ctrl+C、或關閉主控台視窗，閒置與燒錄中各做一次；燒錄中另以其他方式停止，事後以 nrfutil 驗證目標。燒錄中已實測的有關 app 視窗、一次與兩次 Ctrl+C、Ctrl+Break、關閉主控台視窗、taskkill /F、taskkill /F /T、Stop-Process；不帶 /F 的 taskkill 只實測過無效；未驗證的有工作管理員「處理程序」頁的「結束工作」、登出或關機，以及下次啟動時「上次有一筆燒錄沒有得到結果」的提示。結果見 docs/INSTALL-AND-RUN.md 的「Windows 上各種停止方式」 | 3 VM 或實機 | 需要真的主控台視窗；自動測試中 Ctrl+C 的行程層測試只在 Unix 編譯 |
 | app 視窗開啟與關閉的生命週期 | 在 VM 的互動 session 雙擊執行檔，確認瀏覽器以 app 模式開啟，關閉 app 視窗後程式結束；畫面以 `prlctl capture` 取得 | 3 VM 或實機 | 需要互動桌面 session 與真的瀏覽器；`prlctl exec` 起的 GUI 落在看不到的 session 0 |
 | 雙擊啟動的視窗表現與 SmartScreen | 從檔案總管雙擊；分別測試經共享資料夾複製、檔案總管解壓、`Expand-Archive` 解壓的檔案 | 3 VM 或實機 | 牽涉 Mark-of-the-Web、SmartScreen 與主控台主機，只有真的桌面看得到 |
 | Windows 上的工具偵測 | 在 VM 安裝 nrfutil（含 `nrfutil install device`）與 J-Link 後啟動程式，看狀態是否就緒 | 3 VM 或實機 | 需要真的安裝流程與 Windows 版工具 |
@@ -32,8 +32,8 @@
 - 暫存目錄要隔離。程式把上傳的工具存在系統暫存目錄下、以 nrf-factory-tool 開頭的專用目錄（檔名隨機），啟動時會清理暫存目錄裡過期的韌體檔，以及舊版留下的固定檔名 nrf-factory-nrfutil 副本；設定工具的 handler 測試會在暫存目錄建立這種專用目錄。會建立這種專用目錄的測試都已用 main_test.go 的 isolateTemp 把暫存目錄改到測試專屬目錄；啟動清理與行程層測試仍可能碰到系統暫存目錄，所以同一台機器上若有正在執行的 nRF Factory，跑 go 測試前把 TMPDIR 指向一個臨時目錄。
 - 記錄檔目錄要隔離。程式每次執行都在狀態目錄（預設為使用者快取目錄下的 nrf-factory）的 logs 子目錄寫一個記錄檔，並在啟動時刪掉過舊的記錄檔；環境變數 NRF_FACTORY_STATE_DIR 非空時改用它當狀態目錄。會啟動程式的 go 行程層測試、Playwright 的 webServer 與 real-backend-jlink-count.spec.ts 都已把它指到測試自己的暫存目錄，新增會啟動程式的測試也要照做，否則測試會把記錄檔寫進開發者真實的快取目錄，還會在啟動時讀走並刪除開發者真實目錄裡 inflight 子目錄的未確認燒錄標記。在 handler 內的 go 測試不會寫記錄檔。
 - `-short` 會跳過 stop_process_unix_test.go 裡建置並執行真執行檔的 Ctrl+C 測試，這幾項要確認主控台中斷行為時不要加 `-short`。
-- Playwright 固定在 127.0.0.1 的 17832 埠啟動 `-no-browser` 的服務（見 playwright.config.ts）。非 CI 環境下會重用已在該埠監聽的行程，所以本機若已有一個舊版 nRF Factory 或上一輪沒結束的服務佔著這個埠，測到的是那個舊行程，不是剛改的程式。跑之前先確認該埠沒有被佔用。
-- 除了 real-backend.spec.ts，Playwright 的測試都攔截自己用到的 `/api/*`，不會進到 Go 的 handler；handler 行為由 go 測試負責。real-backend.spec.ts 不攔截，經過 17832 那個服務真的 handler，只涵蓋不需要 nrfutil 的路徑，不走到燒錄。real-backend-jlink-count.spec.ts 也不攔截，但自己另外啟動一個服務實例（隨機埠、暫存目錄獨立），以 NRFUTIL_PATH 指向測試產生的假 nrfutil，讓燒錄走到燒錄前的 J-Link 列舉，驗證零顆與多顆 J-Link 的錯誤從後端一路呈現到畫面；假 nrfutil 只回應版本查詢與 J-Link 列舉，其餘指令一律失敗並留下紀錄，所以不會真的燒錄。它的假 nrfutil 是 shell 腳本，在 Windows 上跳過。
+- Playwright 固定在 127.0.0.1 的 17832 埠啟動 `-dev -no-browser` 的服務（見 playwright.config.ts）；`-dev` 讓 real-backend.spec.ts 能經過真的上傳 handler。非 CI 環境下會重用已在該埠監聽的行程，所以本機若已有一個舊版 nRF Factory 或上一輪沒結束的服務佔著這個埠，測到的是那個舊行程，不是剛改的程式。跑之前先確認該埠沒有被佔用。
+- 除了 real-backend.spec.ts，Playwright 的測試都攔截自己用到的 `/api/*`，不會進到 Go 的 handler；handler 行為由 go 測試負責。real-backend.spec.ts 不攔截，經過 17832 那個服務真的 handler，只涵蓋不需要 nrfutil 的路徑，不走到燒錄。real-backend-jlink-count.spec.ts 也不攔截，但自己另外以 `-dev` 啟動一個服務實例（隨機埠、暫存目錄獨立），以 NRFUTIL_PATH 指向測試產生的假 nrfutil（NRFUTIL_PATH 只在 `-dev` 有效），讓燒錄走到燒錄前的 J-Link 列舉，驗證零顆與多顆 J-Link 的錯誤從後端一路呈現到畫面；假 nrfutil 只回應版本查詢與 J-Link 列舉，其餘指令一律失敗並留下紀錄，所以不會真的燒錄。它的假 nrfutil 是 shell 腳本，在 Windows 上跳過。
 - pwsh 預檢的限制：Mac 上的 pwsh 是 macOS 版的 PowerShell，不能執行 Windows 執行檔、taskkill 或任何 Win32 行為，檔案路徑、環境變數與行程模型也和 Windows 不同。另外 VM 內刻意使用 Windows 內建的 Windows PowerShell 5.1，不是 pwsh 7（見 .docs/reviews/windows-parallels-verification.md），在 pwsh 7 通過的語法不保證在 5.1 可用。預檢只能抓出語法錯誤、引用錯誤與 `-EncodedCommand` 的編碼錯誤，結果一律以 VM 上的執行為準。repo 內沒有 .ps1 腳本，要預檢的是準備送進 `prlctl exec` 的指令文字。
 
 ## 第二層：需要 Windows，交給 CI
@@ -47,7 +47,7 @@
 - VM 的操作方式與已知的坑在 `my-windows-parallels-verify` skill（repo 內的 .claude/skills 目錄），先前的驗證紀錄在 .docs/reviews/windows-parallels-verification.md 與 .docs/reviews/2026-12-01-hardware-test-and-gaps.md。
 - GUI 相關項目要在 VM 的互動 session 執行。`prlctl exec` 在 service context（session 0）啟動的視窗不會出現在可見的桌面上。
 - 「列舉不到 probe」與「列得到但被佔用」是兩種情況。J-Link 切進 VM 之後，Mac 端的 nrfutil 仍列得到它，只是用不了；要在 Mac 上測「沒有 J-Link」得實際拔線，或改用假 nrfutil（第一層）。反過來，probe 留在 Mac 時 VM 裡就是零顆。
-- 預期的停止與強制停止行為（包含燒錄中關閉主控台視窗的結果）見 README.md 的「啟動」一節，驗證時以那裡的描述為準。
+- 預期的停止與強制停止行為（包含燒錄中關閉主控台視窗的結果）見 README.md 的「啟動」一節；Windows 上燒錄中各種停止方式的實測結果見 docs/INSTALL-AND-RUN.md 的「Windows 上各種停止方式」。驗證時以這兩處的描述為準。
 - 本機 VM 和產線工站不同：它是 ARM64、x64 執行檔經模擬，測試帳號是已提權的系統管理員。2026-12-01 的實機紀錄列出尚未驗過的環境：Windows 10、以 conhost 為主控台主機、原生 x64 的 Windows。這些差異要在結論裡寫明。
 - 依 AGENTS.md，這一層的結果在 PR 中要記錄 Windows 版本、裝置型號、燒錄工具與版本、以及觀察到的結果，並註明哪些測試需要接上 nRF 裝置。不要寫入裝置序號或專有韌體。
 

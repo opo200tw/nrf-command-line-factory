@@ -100,6 +100,7 @@ func TestToolUploadRejectsNonExecutable(t *testing.T) {
 			tempDir := isolateTemp(t)
 			var probeCalls atomic.Int32
 			application := newApp("nrfutil", nil, false, "找不到 nrfutil")
+			application.devMode = true
 			application.probe = func(string) toolStatus {
 				probeCalls.Add(1)
 				return toolStatus{ready: true}
@@ -126,6 +127,7 @@ func TestToolUploadRejectsNonExecutable(t *testing.T) {
 func TestToolUploadReplacesPreviousUpload(t *testing.T) {
 	tempDir := isolateTemp(t)
 	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
+	application.devMode = true
 	application.probe = func(string) toolStatus { return toolStatus{ready: true} }
 
 	first := uploadTool(t, application, fakeToolBinary())
@@ -162,6 +164,7 @@ func TestToolUploadKeepsNonUploadedCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	application := newApp(configured, nil, true, "ready")
+	application.devMode = true
 	application.probe = func(string) toolStatus { return toolStatus{ready: true} }
 
 	recorder := uploadTool(t, application, fakeToolBinary())
@@ -185,6 +188,7 @@ func TestToolUploadLeavesLegacySymlinkAlone(t *testing.T) {
 		t.Skipf("cannot create symlink: %v", err)
 	}
 	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
+	application.devMode = true
 	application.probe = func(string) toolStatus { return toolStatus{ready: true} }
 
 	recorder := uploadTool(t, application, fakeToolBinary())
@@ -253,6 +257,7 @@ func TestRemoveLegacyToolCopies(t *testing.T) {
 func TestToolUploadRecoversDeletedToolDir(t *testing.T) {
 	tempDir := isolateTemp(t)
 	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
+	application.devMode = true
 	application.probe = func(string) toolStatus { return toolStatus{ready: true} }
 
 	first := uploadTool(t, application, fakeToolBinary())
@@ -323,6 +328,7 @@ func TestVerifyToolFile(t *testing.T) {
 func TestRemoveToolDir(t *testing.T) {
 	isolateTemp(t)
 	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
+	application.devMode = true
 	application.probe = func(string) toolStatus { return toolStatus{ready: true} }
 
 	recorder := uploadTool(t, application, fakeToolBinary())

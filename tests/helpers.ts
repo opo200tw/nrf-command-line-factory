@@ -25,6 +25,11 @@ export type AppState = {
   // top-level leftCount/rightCount, which are the sum across projects).
   projects?: ProjectState[];
   projectWarnings?: string[];
+  // Absent or false is production mode: the tool picker is hidden.
+  devMode?: boolean;
+  toolWarnings?: string[];
+  // True only when no nrfutil executable was found at all.
+  toolMissing?: boolean;
   // Unconfirmed flashes found at startup; absent when there are none.
   notices?: string[];
   // Only GET /api/state carries the operation limits.

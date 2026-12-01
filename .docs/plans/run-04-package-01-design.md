@@ -165,6 +165,7 @@ A' 遇到 SIGTERM 時要不要保留 app 視窗，是一個需要決定的取捨
 - 先在 VM 實測 taskkill /F、taskkill /F /T、工作管理員兩種結束方式和 Ctrl+Break，再寫文件。
 - 修改：README 的「啟動」一節、`docs/INSTALL-AND-RUN.md` 的 B.2（補上第 5 點，再加一張停止方式表；明寫「不要用 /T」以及登出或關機前要先等燒錄結束）、`docs/TESTING.md` 第三層的表。
 - 完成 run-04 的 AC1。
+- 狀態（2026-12-02）：`docs/INSTALL-AND-RUN.md` B.2 的「Windows 上各種停止方式」與 `docs/TESTING.md` 第三層的表已寫於 `docs/run/stop-methods` 分支。依據是 2026-12-02 在 Windows 11 VM 的實測（關 app 視窗、一次 Ctrl+C、Ctrl+Break、taskkill /F、taskkill /F /T、Stop-Process），關閉主控台視窗與不帶 /F 的 taskkill 沿用 2026-12-01 的實測。工作管理員「處理程序」頁的「結束工作」與登出或關機沒有實測，文件標為未驗證。README 的「啟動」一節沒有在這個分支更新。上方「各結束方式」表是設計當時的推論，保留原樣；實測結果以 `docs/INSTALL-AND-RUN.md` 為準。
 
 ### PR2 `fix(run): only a second Ctrl+C forces a stop`
 
