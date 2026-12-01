@@ -97,7 +97,7 @@ func TestFlashCountsPerProject(t *testing.T) {
 	application := twoProjectApp(t, &calls)
 
 	flashOK(t, application, projectFlashRequest(t, "demo-b", "R", "fw.hex", ":00000001FF\n"))
-	events := flashOK(t, application, projectFlashRequest(t, "", "L", "fw.hex", ":00000001FF\n"))
+	events := flashOK(t, application, projectFlashRequest(t, "demo-a", "L", "fw.hex", ":00000001FF\n"))
 	state := *events[len(events)-1].State
 
 	want := map[string][2]int{"demo-a": {1, 0}, "demo-b": {0, 1}}
@@ -337,7 +337,7 @@ func TestDefaultProjectWithoutProfiles(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	application.handleState(recorder, httptest.NewRequest(http.MethodGet, "/api/state", nil))
 	body := recorder.Body.String()
-	if !strings.Contains(body, `"projects":[{"id":"","name":"","leftCount":0,"rightCount":1}]`) {
+	if !strings.Contains(body, `"projects":[{"id":"","name":"","leftCount":0,"rightCount":1,"sideDetection":false}]`) {
 		t.Fatalf("state body = %s", body)
 	}
 	if strings.Contains(body, "projectWarnings") {
