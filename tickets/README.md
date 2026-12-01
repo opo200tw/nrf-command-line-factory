@@ -65,7 +65,7 @@ todo 項目都已鏡射為 GitHub issues；done 項目沒有對應的 issue。mi
 | ID | 標題 | 優先 | 狀態 | Issue | Milestone |
 | --- | --- | --- | --- | --- | --- |
 | [test-01](test-01-playwright-functional.md) | Playwright UI 功能測試套件 | P1 | done | 無 | 無 |
-| [test-02](test-02-coverage-gaps.md) | 測試覆蓋缺口 | P2 | todo | #6 | v1.2.0 |
+| [test-02](test-02-coverage-gaps.md) | 測試覆蓋缺口 | P2 | done | #6 | v1.2.0 |
 
 ## Security
 
