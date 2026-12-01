@@ -168,15 +168,21 @@ func (a *app) findProjectLocked(id string) (int, bool) {
 	return 0, false
 }
 
-// lookupProject resolves a requested project id; see findProjectLocked.
-func (a *app) lookupProject(id string) (project, bool) {
+// lookupProject resolves the project of a flash or inspect request and returns
+// the client error when there is none. The id may be omitted only while there
+// is a single project; otherwise the request could land on the wrong project's
+// side rules.
+func (a *app) lookupProject(id string) (project, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if id == "" && len(a.projects) > 1 {
+		return project{}, "請指定專案"
+	}
 	i, ok := a.findProjectLocked(id)
 	if !ok {
-		return project{}, false
+		return project{}, "未知的專案"
 	}
-	return a.projects[i].project, true
+	return a.projects[i].project, ""
 }
 
 // opContext bounds one nrfutil operation. It is detached from the HTTP request
@@ -311,10 +317,9 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// An absent or empty project means the first project in the list.
-	target, ok := a.lookupProject(r.FormValue("project"))
-	if !ok {
-		writeError(w, http.StatusBadRequest, "未知的專案")
+	target, problem := a.lookupProject(r.FormValue("project"))
+	if problem != "" {
+		writeError(w, http.StatusBadRequest, problem)
 		return
 	}
 
@@ -331,7 +336,6 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	detected := ""
 	if len(target.side) > 0 {
 		result := inspectSide(firmware, target.side)
 		if result.Status != sideStatusDetected {
@@ -346,7 +350,6 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "無法讀取韌體檔案")
 			return
 		}
-		detected = result.Side
 	}
 
 	temp, err := os.CreateTemp("", "nrf-factory-*.hex")
@@ -382,8 +385,8 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		startMessage = target.name + " · " + startMessage
 	}
 	_ = stream.event("info", startMessage, false, false, nil)
-	if detected != "" {
-		_ = stream.event("info", fmt.Sprintf("韌體內容判定為 %s 側", detected), false, false, nil)
+	if len(target.side) > 0 {
+		_ = stream.event("info", fmt.Sprintf("韌體內容判定為 %s 側", side), false, false, nil)
 	}
 
 	// Hardware writes must finish once started. a.busy prevents re-entry,
@@ -428,9 +431,9 @@ func (a *app) handleInspect(w http.ResponseWriter, r *http.Request) {
 		defer r.MultipartForm.RemoveAll()
 	}
 
-	target, ok := a.lookupProject(r.FormValue("project"))
-	if !ok {
-		writeError(w, http.StatusBadRequest, "未知的專案")
+	target, problem := a.lookupProject(r.FormValue("project"))
+	if problem != "" {
+		writeError(w, http.StatusBadRequest, problem)
 		return
 	}
 

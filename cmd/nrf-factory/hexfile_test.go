@@ -40,7 +40,7 @@ func mustParseHex(t *testing.T, text string) *hexImage {
 
 func TestParseIntelHexBasic(t *testing.T) {
 	text := hexRecord(0x00, 0x0100, []byte{1, 2, 3, 4}) + "\n  \r\n" + hexRecord(0x03, 0, []byte{0, 0, 0, 0}) +
-		hexRecord(0x05, 0, []byte{0, 0, 0, 0}) + hexEOF() + "garbage after end\n"
+		hexRecord(0x05, 0, []byte{0, 0, 0, 0}) + hexEOF() + " \r\n\n"
 	img := mustParseHex(t, text)
 	if len(img.segments) != 1 || img.segments[0].addr != 0x100 || !bytes.Equal(img.segments[0].data, []byte{1, 2, 3, 4}) {
 		t.Fatalf("segments = %+v", img.segments)
@@ -59,22 +59,71 @@ func TestParseIntelHexBasic(t *testing.T) {
 func TestParseIntelHexRejects(t *testing.T) {
 	good := hexRecord(0x00, 0, []byte{0xAA})
 	badChecksum := good[:len(good)-3] + "00\n"
-	cases := map[string]string{
-		"checksum":     badChecksum + hexEOF(),
-		"no end":       good,
-		"unknown type": good + hexRecord(0x06, 0, nil) + hexEOF(),
-		"no colon":     strings.TrimPrefix(good, ":") + hexEOF(),
-		"byte count":   ":0200000001FD\n" + hexEOF(),
-		"no data":      hexLinear(0x1000) + hexEOF(),
-		"empty":        "",
-		"bad digits":   ":0G00000000\n" + hexEOF(),
-		"long line":    ":" + strings.Repeat("00", hexMaxLineBytes) + "\n" + hexEOF(),
-		"beyond 32bit": hexLinear(0xFFFF) + hexRecord(0x00, 0xFFFF, []byte{1, 2}) + hexEOF(),
+	left := hexRecord(0x00, 0x0000, []byte("SIDE=L")) + hexEOF()
+	right := hexRecord(0x00, 0x0000, []byte("SIDE=R")) + hexEOF()
+	cases := map[string]struct{ text, want string }{
+		"checksum":        {badChecksum + hexEOF(), "checksum mismatch"},
+		"no end":          {good, "missing end-of-file"},
+		"unknown type":    {good + hexRecord(0x06, 0, nil) + hexEOF(), "unknown record type"},
+		"no colon":        {strings.TrimPrefix(good, ":") + hexEOF(), "missing ':'"},
+		"byte count":      {":0200000001FD\n" + hexEOF(), "byte count mismatch"},
+		"no data":         {hexLinear(0x1000) + hexEOF(), "no data records"},
+		"empty":           {"", "missing end-of-file"},
+		"bad digits":      {":0G00000000\n" + hexEOF(), "invalid hex digits"},
+		"long line":       {good + ":" + strings.Repeat("00", hexMaxLineBytes) + "\n" + hexEOF(), "line 2: line longer than"},
+		"crosses 64 KiB":  {hexLinear(0x0001) + hexRecord(0x00, 0xFFFF, []byte{1, 2}) + hexEOF(), "crosses a 64 KiB boundary"},
+		"crosses top":     {hexLinear(0xFFFF) + hexRecord(0x00, 0xFFFF, []byte{1, 2}) + hexEOF(), "crosses a 64 KiB boundary"},
+		"after end":       {good + hexEOF() + "garbage after end\n", "content after end-of-file"},
+		"concatenated":    {left + right, "content after end-of-file"},
+		"overlap":         {hexRecord(0x00, 0x0000, []byte{1, 2, 3, 4}) + hexRecord(0x00, 0x0002, []byte{5}) + hexEOF(), "overlaps"},
+		"overlap earlier": {hexRecord(0x00, 0x0010, []byte{1, 2}) + hexRecord(0x00, 0x0000, []byte{3}) + hexRecord(0x00, 0x0011, []byte{4}) + hexEOF(), "overlaps"},
+		"same address":    {hexRecord(0x00, 0x0000, []byte{1}) + hexRecord(0x00, 0x0000, []byte{1}) + hexEOF(), "overlaps"},
 	}
-	for name, text := range cases {
-		if _, err := parseIntelHex(strings.NewReader(text)); err == nil {
-			t.Errorf("%s: parse succeeded", name)
+	for name, c := range cases {
+		if _, err := parseIntelHex(strings.NewReader(c.text)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want it to mention %q", name, err, c.want)
 		}
+	}
+}
+
+func TestParseIntelHexLineLengthLimit(t *testing.T) {
+	// One byte under the limit still fits, so the limit is what rejects the
+	// longer line, not the record contents.
+	pad := strings.Repeat(" ", hexMaxLineBytes-1-len(strings.TrimSuffix(hexRecord(0x00, 0, []byte{0xAA}), "\n")))
+	fits := strings.TrimSuffix(hexRecord(0x00, 0, []byte{0xAA}), "\n") + pad + "\n" + hexEOF()
+	mustParseHex(t, fits)
+	tooLong := strings.TrimSuffix(hexRecord(0x00, 0, []byte{0xAA}), "\n") + pad + " \n" + hexEOF()
+	if _, err := parseIntelHex(strings.NewReader(tooLong)); err == nil || !strings.Contains(err.Error(), "line longer than") {
+		t.Fatalf("err = %v, want line length error", err)
+	}
+}
+
+func TestParseIntelHexSegmentLimit(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i <= hexMaxSegments; i++ {
+		b.WriteString(hexLinear(uint16(i >> 8)))
+		b.WriteString(hexRecord(0x00, uint16(i&0xFF)<<8, []byte{1}))
+	}
+	b.WriteString(hexEOF())
+	if _, err := parseIntelHex(strings.NewReader(b.String())); err == nil || !strings.Contains(err.Error(), "non-contiguous segments") {
+		t.Fatalf("err = %v, want segment limit error", err)
+	}
+}
+
+func TestParseIntelHexCoalescesContiguousRecords(t *testing.T) {
+	const records = hexMaxSegments * 2
+	var b strings.Builder
+	for i := 0; i < records; i++ {
+		offset := i * 4
+		if offset%0x10000 == 0 {
+			b.WriteString(hexLinear(uint16(offset >> 16)))
+		}
+		b.WriteString(hexRecord(0x00, uint16(offset), []byte{byte(i), 1, 2, 3}))
+	}
+	b.WriteString(hexEOF())
+	img := mustParseHex(t, b.String())
+	if len(img.segments) != 1 || len(img.segments[0].data) != records*4 {
+		t.Fatalf("got %d segments, want 1 of %d bytes", len(img.segments), records*4)
 	}
 }
 
@@ -105,15 +154,6 @@ func TestParseIntelHexMergesAdjacent(t *testing.T) {
 	}
 }
 
-func TestParseIntelHexOverlapLaterWins(t *testing.T) {
-	text := hexRecord(0x00, 0x0000, []byte{1, 2, 3, 4}) + hexRecord(0x00, 0x0002, []byte{0xA, 0xB, 0xC}) +
-		hexRecord(0x00, 0x0000, []byte{0xF}) + hexEOF()
-	img := mustParseHex(t, text)
-	if len(img.segments) != 1 || !bytes.Equal(img.segments[0].data, []byte{0xF, 2, 0xA, 0xB, 0xC}) {
-		t.Fatalf("segments = %+v", img.segments)
-	}
-}
-
 func TestHexImageReadAcrossGap(t *testing.T) {
 	text := hexRecord(0x00, 0x0000, []byte{1, 2}) + hexRecord(0x00, 0x0003, []byte{4, 5}) + hexEOF()
 	img := mustParseHex(t, text)
@@ -141,11 +181,11 @@ func TestHexImageContains(t *testing.T) {
 
 func TestParseIntelHexDataLimit(t *testing.T) {
 	var b strings.Builder
-	chunk := bytes.Repeat([]byte{0x5A}, 0x100-1)
+	chunk := bytes.Repeat([]byte{0x5A}, 0x80)
 	total := 0
 	for upper := uint16(0); total <= hexMaxDataBytes; upper++ {
 		b.WriteString(hexLinear(upper))
-		for offset := 0; offset+len(chunk) <= 0x10000 && total <= hexMaxDataBytes; offset += 0x100 {
+		for offset := 0; offset+len(chunk) <= 0x10000 && total <= hexMaxDataBytes; offset += len(chunk) {
 			b.WriteString(hexRecord(0x00, uint16(offset), chunk))
 			total += len(chunk)
 		}

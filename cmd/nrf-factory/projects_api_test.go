@@ -97,7 +97,7 @@ func TestFlashCountsPerProject(t *testing.T) {
 	application := twoProjectApp(t, &calls)
 
 	flashOK(t, application, projectFlashRequest(t, "demo-b", "R", "fw.hex", ":00000001FF\n"))
-	events := flashOK(t, application, projectFlashRequest(t, "", "L", "fw.hex", ":00000001FF\n"))
+	events := flashOK(t, application, projectFlashRequest(t, "demo-a", "L", "fw.hex", ":00000001FF\n"))
 	state := *events[len(events)-1].State
 
 	want := map[string][2]int{"demo-a": {1, 0}, "demo-b": {0, 1}}
