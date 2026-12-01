@@ -14,13 +14,13 @@ test-01 的 route-mock 套件涵蓋主要 UI 路徑,但仍有數條與硬體、�
 - 這次是第一份實機燒錄紀錄,且只涵蓋 macOS。CHANGELOG 的 1.0.0 所寫的雙平台實測,在 repo 內找不到對應紀錄。
 
 ## 驗收條件
-- [x] Playwright:多個 J-Link 與零個 J-Link 的錯誤訊息經 handleFlash 整條路徑呈現
+- [ ] Playwright:多個 J-Link 與零個 J-Link 的錯誤訊息經 handleFlash 整條路徑呈現(後端與畫面已分別驗證,尚無單一測試跨過兩層,見進度)
 - [x] Playwright:逾時訊息(燒錄逾時 / 安裝逾時)前端呈現
 - [x] Playwright:串流中途錯誤(送出部分 NDJSON 後連線中斷)與 JSON 解析保護
 - [x] Playwright:非 .hex 檔在前端即被擋(不必等後端 400)
 - [x] Go 表格測試:handleReset/handleTool/handleInstallDevice 的 409 分支、各 handler 的 405、handleTool 缺檔與超限
 - [x] Go 表格測試:parseJLinkSerials 全空與全非法輸入
-- [x] 逾時常數改為可注入,補逾時分支測試
+- [x] 補逾時分支測試(原條件寫「逾時常數改為可注入」;測試改以已過期的作業期限觸發逾時,常數不必改)
 - [x] CI 與 release 流程都加 `go test -race`,並補並行 flash/reset/tool/install 競態測試
 - [x] browser_test.go 補 clearSingletonLocks 與 findBrowser 直接測試
 - [x] Go 測試:main 的等待燒錄完成流程、nrfutil 選用順序、preflight、首頁的安全標頭、燒錄路徑的零顆與多顆 J-Link 分支

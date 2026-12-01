@@ -185,8 +185,6 @@ func TestAbortOperationsFailsRunningInstall(t *testing.T) {
 	}
 }
 
-// Unlike a forced stop, a timeout leaves the process running, so the status
-// panel must be refreshed by a re-probe.
 func TestInstallTimeoutHasItsOwnMessage(t *testing.T) {
 	started := make(chan []string, 1)
 	application := newApp("nrfutil", blockingRunner(started), false, "缺 device command")
