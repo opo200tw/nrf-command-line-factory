@@ -1,8 +1,8 @@
 # Tickets 索引
 
-以下依 Build / Package / Release / Run / Test / Security 階段列出目前規劃的工作項目，狀態欄位反映各 ticket 檔案內的 `狀態` 欄位。
+以下依 Build / Package / Release / Run / Flash / Test / Security 階段列出目前規劃的工作項目，狀態欄位反映各 ticket 檔案內的 `狀態` 欄位。
 
-todo 項目已鏡射為 GitHub issues（P1/P2 掛 milestone v1.1.0，P3 為 backlog）；驗收條件以本目錄的 ticket 檔為準，issue 僅作追蹤入口。
+todo 項目大多已鏡射為 GitHub issues（P1/P2 掛 milestone v1.1.0，P3 為 backlog），flash-03 與 flash-04 尚未建立 issue；驗收條件以本目錄的 ticket 檔為準，issue 僅作追蹤入口。
 
 ## Build
 
@@ -36,6 +36,15 @@ todo 項目已鏡射為 GitHub issues（P1/P2 掛 milestone v1.1.0，P3 為 back
 | [run-02](run-02-fixed-port-single-instance.md) | 固定埠 single-instance 友善處理 | P3 | todo |
 | [run-03](run-03-persist-nrfutil-path.md) | nrfutil 路徑持久化 | P3 | todo |
 | [run-04](run-04-windows-console-close.md) | Windows 關 console 的 graceful shutdown | P3 | todo |
+
+## Flash
+
+| ID | 標題 | 優先 | 狀態 |
+| --- | --- | --- | --- |
+| [flash-01](flash-01-side-detection.md) | 從韌體內容分辨 L / R 並自動計數 | P2 | todo |
+| [flash-02](flash-02-ble-identity-after-flash.md) | 燒錄不同韌體後的廣播與連線差異 | P2 | todo |
+| [flash-03](flash-03-erase-and-stale-data.md) | 整片抹除的入口與殘留資料 | P1 | todo |
+| [flash-04](flash-04-flash-progress-feedback.md) | 燒錄期間沒有進度回饋 | P3 | todo |
 
 ## Test
 
