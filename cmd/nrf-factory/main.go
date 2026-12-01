@@ -1576,6 +1576,7 @@ func main() {
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, shutdownSignals()...)
+	survivePipeClosedOutput()
 
 	// Default: open a dedicated Chrome/Edge app window whose close ends the
 	// session. Fall back to a normal browser tab when no Chromium is found.

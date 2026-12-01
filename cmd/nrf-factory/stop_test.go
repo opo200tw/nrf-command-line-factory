@@ -429,10 +429,6 @@ func TestWaitUntilIdle(t *testing.T) {
 	})
 }
 
-const stopRequestNoticeText = "收到結束要求，仍在等待進行中的作業完成；要強制停止請按 Ctrl+C"
-
-// Closing the console window, logoff and shutdown arrive as SIGTERM; only an
-// explicit Ctrl+C (os.Interrupt) may force the stop while a write is running.
 func TestWaitUntilIdleOnlyInterruptForces(t *testing.T) {
 	t.Run("SIGTERM keeps waiting until the operation finishes", func(t *testing.T) {
 		application := newApp("nrfutil", nil, true, "ready")
@@ -447,7 +443,7 @@ func TestWaitUntilIdleOnlyInterruptForces(t *testing.T) {
 		if reason := waitUntilIdle(application, sig, time.Minute, &out); reason != "" {
 			t.Fatalf("reason = %q, want empty (no forced stop)", reason)
 		}
-		if !strings.Contains(out.String(), stopRequestNoticeText) {
+		if !strings.Contains(out.String(), stopRequestNotice) {
 			t.Fatalf("output = %q, want the still-waiting notice", out.String())
 		}
 	})
@@ -483,7 +479,7 @@ func TestWaitUntilIdleOnlyInterruptForces(t *testing.T) {
 		if reason := waitUntilIdle(application, sig, time.Minute, &out); reason != "" {
 			t.Fatalf("reason = %q, want empty", reason)
 		}
-		if n := strings.Count(out.String(), stopRequestNoticeText); n != 1 {
+		if n := strings.Count(out.String(), stopRequestNotice); n != 1 {
 			t.Fatalf("notice printed %d times, want 1; output = %q", n, out.String())
 		}
 	})

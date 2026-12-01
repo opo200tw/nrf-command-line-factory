@@ -9,15 +9,19 @@ import (
 	"syscall"
 )
 
-// shutdownSignals are the signals that start a normal stop. SIGHUP arrives
-// when the terminal that started us is closed; it is left alone when already
-// ignored, e.g. under nohup.
+// SIGHUP arrives when the terminal that started us is closed; it is left alone
+// when already ignored, e.g. under nohup.
 func shutdownSignals() []os.Signal {
 	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
 	if !signal.Ignored(syscall.SIGHUP) {
 		signals = append(signals, syscall.SIGHUP)
 	}
 	return signals
+}
+
+// Notify, not Ignore: writes to a closed pipe return EPIPE, and nrfutil keeps the default SIGPIPE.
+func survivePipeClosedOutput() {
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 }
 
 // isolateCommand puts the child in its own process group. A terminal Ctrl+C is
