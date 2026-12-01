@@ -29,6 +29,7 @@
 
 - 一般開發指令與 make 目標的對應見 README.md 的「開發指令」一節，交叉編譯與版本戳記見 AGENTS.md。CI 的 build-test job 依序跑格式檢查、vet、`go test -race ./...`、`make dist` 與 `make package`，ui-test job 跑 Playwright，兩者都在 Linux runner 上，都不需要 Windows。
 - 暫存目錄要隔離。程式把上傳的工具存在系統暫存目錄下、以 nrf-factory-tool 開頭的專用目錄（檔名隨機），啟動時會清理暫存目錄裡過期的韌體檔，以及舊版留下的固定檔名 nrf-factory-nrfutil 副本；設定工具的 handler 測試會在暫存目錄建立這種專用目錄。會建立這種專用目錄的測試都已用 main_test.go 的 isolateTemp 把暫存目錄改到測試專屬目錄；啟動清理與行程層測試仍可能碰到系統暫存目錄，所以同一台機器上若有正在執行的 nRF Factory，跑 go 測試前把 TMPDIR 指向一個臨時目錄。
+- 記錄檔目錄要隔離。程式每次執行都在狀態目錄（預設為使用者快取目錄下的 nrf-factory）的 logs 子目錄寫一個記錄檔，並在啟動時刪掉過舊的記錄檔；環境變數 NRF_FACTORY_STATE_DIR 非空時改用它當狀態目錄。會啟動程式的 go 行程層測試、Playwright 的 webServer 與 real-backend-jlink-count.spec.ts 都已把它指到測試自己的暫存目錄，新增會啟動程式的測試也要照做，否則測試會把記錄檔寫進開發者真實的快取目錄。在 handler 內的 go 測試不會寫記錄檔。
 - `-short` 會跳過 stop_process_unix_test.go 裡建置並執行真執行檔的 Ctrl+C 測試，這幾項要確認主控台中斷行為時不要加 `-short`。
 - Playwright 固定在 127.0.0.1 的 17832 埠啟動 `-no-browser` 的服務（見 playwright.config.ts）。非 CI 環境下會重用已在該埠監聽的行程，所以本機若已有一個舊版 nRF Factory 或上一輪沒結束的服務佔著這個埠，測到的是那個舊行程，不是剛改的程式。跑之前先確認該埠沒有被佔用。
 - 除了 real-backend.spec.ts，Playwright 的測試都攔截自己用到的 `/api/*`，不會進到 Go 的 handler；handler 行為由 go 測試負責。real-backend.spec.ts 不攔截，經過 17832 那個服務真的 handler，只涵蓋不需要 nrfutil 的路徑，不走到燒錄。real-backend-jlink-count.spec.ts 也不攔截，但自己另外啟動一個服務實例（隨機埠、暫存目錄獨立），以 NRFUTIL_PATH 指向測試產生的假 nrfutil，讓燒錄走到燒錄前的 J-Link 列舉，驗證零顆與多顆 J-Link 的錯誤從後端一路呈現到畫面；假 nrfutil 只回應版本查詢與 J-Link 列舉，其餘指令一律失敗並留下紀錄，所以不會真的燒錄。它的假 nrfutil 是 shell 腳本，在 Windows 上跳過。

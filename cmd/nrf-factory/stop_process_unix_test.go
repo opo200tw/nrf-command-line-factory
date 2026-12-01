@@ -92,14 +92,15 @@ func (b *syncBuffer) String() string {
 }
 
 type runningApp struct {
-	t       *testing.T
-	cmd     *exec.Cmd
-	url     string
-	fakeDir string
-	tempDir string
-	console *syncBuffer
-	output  *os.File
-	exited  chan error
+	t        *testing.T
+	cmd      *exec.Cmd
+	url      string
+	fakeDir  string
+	tempDir  string
+	stateDir string
+	console  *syncBuffer
+	output   *os.File
+	exited   chan error
 }
 
 // startApp launches the binary as the leader of its own process group, the
@@ -124,6 +125,7 @@ func launchApp(t *testing.T, writeSeconds string, sharedPipe bool) *runningApp {
 	binary := buildApp(t)
 	fakeDir := t.TempDir()
 	tempDir := t.TempDir()
+	stateDir := t.TempDir()
 	script := filepath.Join(fakeDir, "nrfutil")
 	if err := os.WriteFile(script, []byte(fakeNRFUtilScript), 0o755); err != nil {
 		t.Fatal(err)
@@ -136,6 +138,7 @@ func launchApp(t *testing.T, writeSeconds string, sharedPipe bool) *runningApp {
 		"FAKE_DIR="+fakeDir,
 		"FAKE_SECONDS="+writeSeconds,
 		"TMPDIR="+tempDir,
+		"NRF_FACTORY_STATE_DIR="+stateDir,
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	console := &syncBuffer{}
@@ -164,7 +167,7 @@ func launchApp(t *testing.T, writeSeconds string, sharedPipe bool) *runningApp {
 	if outputWriter != nil {
 		outputWriter.Close()
 	}
-	app := &runningApp{t: t, cmd: cmd, fakeDir: fakeDir, tempDir: tempDir, console: console, output: output, exited: make(chan error, 1)}
+	app := &runningApp{t: t, cmd: cmd, fakeDir: fakeDir, tempDir: tempDir, stateDir: stateDir, console: console, output: output, exited: make(chan error, 1)}
 	t.Cleanup(func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		for _, level := range treeLevels {
@@ -505,6 +508,7 @@ func TestNonLoopbackAddrRefusesToStart(t *testing.T) {
 		"FAKE_DIR="+fakeDir,
 		"FAKE_SECONDS=1",
 		"TMPDIR="+t.TempDir(),
+		"NRF_FACTORY_STATE_DIR="+t.TempDir(),
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout := &syncBuffer{}

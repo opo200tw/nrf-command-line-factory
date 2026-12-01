@@ -74,7 +74,7 @@ func detectVersion(img *hexImage, patterns []*regexp.Regexp, abort *atomic.Bool)
 
 // detectVersionBounded never makes the caller wait longer than
 // versionDetectTimeout: the version is display-only and must not hold up a flash.
-func detectVersionBounded(img *hexImage, target project, stalled *atomic.Bool) (string, string) {
+func detectVersionBounded(img *hexImage, target project, stalled *atomic.Bool, console io.Writer) (string, string) {
 	if stalled.Load() {
 		return versionStatusTimeout, ""
 	}
@@ -83,7 +83,7 @@ func detectVersionBounded(img *hexImage, target project, stalled *atomic.Bool) (
 	select {
 	case versionSlots <- struct{}{}:
 	default:
-		fmt.Println("版本判定忙碌中，這次略過")
+		fmt.Fprintln(console, "版本判定忙碌中，這次略過")
 		return versionStatusUnknown, ""
 	}
 	type outcome struct{ status, version string }
@@ -95,7 +95,7 @@ func detectVersionBounded(img *hexImage, target project, stalled *atomic.Bool) (
 		// answer can start the next match at once.
 		defer func() {
 			if p := recover(); p != nil {
-				fmt.Printf("版本判定發生錯誤，視為讀不到版本：%v\n", p)
+				fmt.Fprintf(console, "版本判定發生錯誤，視為讀不到版本：%v\n", p)
 			}
 			<-versionSlots
 			done <- result
@@ -117,7 +117,7 @@ func detectVersionBounded(img *hexImage, target project, stalled *atomic.Bool) (
 		}
 		abort.Store(true)
 		if stalled.CompareAndSwap(false, true) {
-			fmt.Printf("專案 %s 的版本樣式過慢，已停止判定版本；重新啟動程式後恢復\n", target.name)
+			fmt.Fprintf(console, "專案 %s 的版本樣式過慢，已停止判定版本；重新啟動程式後恢復\n", target.name)
 		}
 		return versionStatusTimeout, ""
 	}
@@ -135,7 +135,7 @@ func validVersion(b []byte) bool {
 	return true
 }
 
-func inspectFirmware(firmware io.Reader, target project, versionStalled *atomic.Bool) inspectResult {
+func inspectFirmware(firmware io.Reader, target project, versionStalled *atomic.Bool, console io.Writer) inspectResult {
 	result := inspectResult{sideResult: sideResult{Status: sideStatusDisabled}, VersionStatus: versionStatusDisabled}
 	if len(target.side) == 0 && len(target.version) == 0 {
 		return result
@@ -154,7 +154,7 @@ func inspectFirmware(firmware io.Reader, target project, versionStalled *atomic.
 		result.sideResult = sideResultFor(img, target.side)
 	}
 	if len(target.version) > 0 {
-		result.VersionStatus, result.Version = detectVersionBounded(img, target, versionStalled)
+		result.VersionStatus, result.Version = detectVersionBounded(img, target, versionStalled, console)
 	}
 	return result
 }

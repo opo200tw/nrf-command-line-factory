@@ -111,6 +111,8 @@ type app struct {
 	// NRFUTIL_PATH or the bundled tool, which must never be deleted.
 	toolDir      string
 	uploadedTool string
+	runLog       io.Writer
+	console      io.Writer
 }
 
 // toolStatus is what a preflight probe reports. deviceReady tracks the nrfutil
@@ -180,6 +182,8 @@ func newApp(command string, run commandRunner, ready bool, message string) *app 
 		toolMessage: message,
 		opCtx:       opCtx,
 		abortOps:    abortOps,
+		runLog:      io.Discard,
+		console:     os.Stdout,
 	}
 }
 
@@ -389,7 +393,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 
 	versionMessage := ""
 	if len(target.side) > 0 || len(target.version) > 0 {
-		result := inspectFirmware(firmware, target.project, target.versionStalled)
+		result := inspectFirmware(firmware, target.project, target.versionStalled, a.console)
 		if len(target.side) > 0 {
 			if result.Status != sideStatusDetected {
 				writeError(w, http.StatusBadRequest, result.Message)
@@ -447,6 +451,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	if target.name != "" {
 		startMessage = target.name + " · " + startMessage
 	}
+	fmt.Fprintln(a.runLog, "燒錄開始："+startMessage)
 	_ = stream.event("info", startMessage, false, false, nil)
 	if len(target.side) > 0 {
 		_ = stream.event("info", fmt.Sprintf("韌體內容判定為 %s 側", side), false, false, nil)
@@ -465,7 +470,9 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	success := err == nil
 	state := a.finishProjectFlash(gen, target.id, side, success)
 	if success {
-		_ = stream.event("success", fmt.Sprintf("%s 側燒錄成功", side), true, true, &state)
+		message := fmt.Sprintf("%s 側燒錄成功", side)
+		fmt.Fprintln(a.runLog, "燒錄結果："+message)
+		_ = stream.event("success", message, true, true, &state)
 		return
 	}
 
@@ -486,6 +493,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 			message = "燒錄已被強制中止" + erasedNotice
 		}
 	}
+	fmt.Fprintln(a.runLog, "燒錄結果："+message)
 	_ = stream.event("error", message, true, false, &state)
 }
 
@@ -520,7 +528,7 @@ func (a *app) handleInspect(w http.ResponseWriter, r *http.Request) {
 	}
 	defer firmware.Close()
 
-	writeJSON(w, http.StatusOK, inspectFirmware(firmware, target.project, target.versionStalled))
+	writeJSON(w, http.StatusOK, inspectFirmware(firmware, target.project, target.versionStalled, a.console))
 }
 
 // handleTool accepts an uploaded nrfutil executable, stores it, points the app
@@ -1501,7 +1509,9 @@ var (
 func testedJLinkVersion(command string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, command, "device", "--version", "--json").CombinedOutput()
+	cmd := exec.CommandContext(ctx, command, "device", "--version", "--json")
+	hideConsole(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return ""
 	}
@@ -1622,6 +1632,7 @@ func versionFromJLinkExe(exe string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe)
+	hideConsole(cmd)
 	cmd.Stdin = strings.NewReader("exit\n")
 	out, _ := cmd.CombinedOutput()
 	if m := jLinkCommanderRe.FindSubmatch(out); m != nil {
@@ -1636,12 +1647,16 @@ func installedJLinkVersion(nrfutilCmd, jlinkExe string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if nrfutilCmd != "" {
-		if out, err := exec.CommandContext(ctx, nrfutilCmd, "device", "--version", "--json").CombinedOutput(); err == nil {
+		jsonCmd := exec.CommandContext(ctx, nrfutilCmd, "device", "--version", "--json")
+		hideConsole(jsonCmd)
+		if out, err := jsonCmd.CombinedOutput(); err == nil {
 			if m := jLinkInstalledRe.FindSubmatch(out); m != nil {
 				return normalizeJLinkVersion(string(m[1]))
 			}
 		}
-		if out, err := exec.CommandContext(ctx, nrfutilCmd, "device", "--version").CombinedOutput(); err == nil {
+		textCmd := exec.CommandContext(ctx, nrfutilCmd, "device", "--version")
+		hideConsole(textCmd)
+		if out, err := textCmd.CombinedOutput(); err == nil {
 			if m := jLinkDetectedRe.FindSubmatch(out); m != nil {
 				return normalizeJLinkVersion(string(m[1]))
 			}
@@ -1727,7 +1742,9 @@ func preflight(command string) toolStatus {
 }
 
 func firstOutputLine(ctx context.Context, name string, args ...string) (string, error) {
-	output, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, name, args...)
+	hideConsole(cmd)
+	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", err
 	}
@@ -1838,13 +1855,17 @@ func main() {
 	projectsFlag := flag.String("projects", "", "directory holding one folder per project, each with a project.json")
 	flag.Parse()
 
+	logs := setupRunLog(os.Stdout, os.Stderr, time.Now(), os.Getpid())
+	stdout, stderr := logs.stdout, logs.stderr
+	log.SetOutput(stderr)
+
 	if *showVersion {
-		fmt.Printf("nRF Factory %s (%s, built %s)\n", version, commit, date)
+		fmt.Fprintf(stdout, "nRF Factory %s (%s, built %s)\n", version, commit, date)
 		return
 	}
 
 	if *check {
-		if !runCheck(resolveNRFUtil(), preflight, suggestedJLinkVersion, execCommand, os.Stdout) {
+		if !runCheck(resolveNRFUtil(), preflight, suggestedJLinkVersion, execCommand, stdout) {
 			os.Exit(1)
 		}
 		return
@@ -1855,20 +1876,20 @@ func main() {
 		listenAddr = "127.0.0.1:0"
 	}
 	if err := validateListenAddr(listenAddr); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(stderr, err)
 		os.Exit(2)
 	}
 
 	if n := removeStaleFirmware(os.TempDir(), staleFirmwareAge, time.Now()); n > 0 {
-		fmt.Printf("已清除 %d 個先前殘留的暫存韌體檔\n", n)
+		fmt.Fprintf(stdout, "已清除 %d 個先前殘留的暫存韌體檔\n", n)
 	}
 	if n := removeLegacyToolCopies(os.TempDir()); n > 0 {
-		fmt.Printf("已清除 %d 個舊版殘留的 nrfutil 副本\n", n)
+		fmt.Fprintf(stdout, "已清除 %d 個舊版殘留的 nrfutil 副本\n", n)
 	}
 
 	if !*noBrowser {
 		if dir, err := appProfileDir(); err == nil && profileInUse(dir) {
-			fmt.Fprintln(os.Stderr, profileInUseMessage)
+			fmt.Fprintln(stderr, profileInUseMessage)
 			os.Exit(1)
 		}
 	}
@@ -1876,14 +1897,14 @@ func main() {
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		if msg, ok := listenErrorMessage(listenAddr, err); ok {
-			fmt.Fprintln(os.Stderr, msg)
+			fmt.Fprintln(stderr, msg)
 			os.Exit(1)
 		}
 		log.Fatal(err)
 	}
 	if err := checkBoundAddr(listener.Addr()); err != nil {
 		listener.Close()
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(stderr, err)
 		os.Exit(2)
 	}
 	authority := listener.Addr().String()
@@ -1892,18 +1913,20 @@ func main() {
 	status := preflight(command)
 	application := newApp(command, execCommand, status.ready, status.message)
 	application.deviceReady = status.deviceReady
+	application.runLog = logs.file
+	application.console = stdout
 	projects, projectWarnings := loadProjects(resolveProjectsDir(*projectsFlag))
 	application.setProjects(projects, projectWarnings)
 	for _, p := range projects {
-		fmt.Printf("專案：%s（%s）\n", p.name, p.id)
+		fmt.Fprintf(stdout, "專案：%s（%s）\n", p.name, p.id)
 	}
 	for _, warning := range projectWarnings {
-		fmt.Println(warning)
+		fmt.Fprintln(stdout, warning)
 	}
 
 	url := "http://" + authority
-	fmt.Printf("nRF Factory %s\n", version)
-	fmt.Println("nRF Factory:", url)
+	fmt.Fprintf(stdout, "nRF Factory %s\n", version)
+	fmt.Fprintln(stdout, "nRF Factory:", url)
 
 	server := &http.Server{
 		Handler:           serverHandler(application, authority),
@@ -1921,16 +1944,16 @@ func main() {
 	var session *browserSession
 	switch {
 	case *noBrowser:
-		fmt.Println("未開啟瀏覽器；用上面的網址自行開啟，按 Ctrl+C 停止")
+		fmt.Fprintln(stdout, "未開啟瀏覽器；用上面的網址自行開啟，按 Ctrl+C 停止")
 	default:
 		if s, ok := startAppWindow(url); ok {
 			session = s
-			fmt.Println("關閉 app 視窗或按 Ctrl+C 即停止 nRF Factory")
+			fmt.Fprintln(stdout, "關閉 app 視窗或按 Ctrl+C 即停止 nRF Factory")
 		} else {
 			if err := openBrowser(url); err != nil {
 				log.Printf("open browser: %v", err)
 			}
-			fmt.Println("找不到 Chrome/Edge app 視窗模式，已開一般分頁；按 Ctrl+C 停止")
+			fmt.Fprintln(stdout, "找不到 Chrome/Edge app 視窗模式，已開一般分頁；按 Ctrl+C 停止")
 		}
 	}
 
@@ -1941,7 +1964,7 @@ func main() {
 		browserClosed = session.done
 	}
 
-	if code := runStop(application, session, server, sigCh, browserClosed, serveErr, shutdownWaitLimit, os.Stdout); code != 0 {
+	if code := runStop(application, session, server, sigCh, browserClosed, serveErr, shutdownWaitLimit, stdout); code != 0 {
 		os.Exit(code)
 	}
 }

@@ -158,6 +158,15 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 
 需已安裝 Chrome、Edge、Chromium 或 Brave 其一才會走 app 視窗；否則自動退回一般分頁。
 
+#### 記錄檔
+
+每次執行程式（含 `-version` 與 `-check`）都會另寫一個記錄檔，檔名含啟動的日期時間與行程編號。位置：Windows 在使用者的 LocalAppData 資料夾下的 `nrf-factory\logs`；macOS 在使用者資料夾的 Library 裡 Caches 下的 `nrf-factory/logs`。
+
+- 內容：主控台印出的所有文字（網址、工具檢查結果、載入的專案與警告、清除暫存檔的數量、錯誤、停止的過程），以及每次燒錄的開始（專案、側別、韌體檔名）與結果（成功、失敗訊息、逾時或中止）。每行前面加上時間；主控台上的文字不變。不記錄韌體內容。
+- 保留：每次啟動時只保留最新的 20 個，並刪除超過 30 天的（依檔案的修改時間）；資料夾裡其他檔案不動。
+- 記錄檔建立不成時，主控台印一行警告，程式照常執行、不影響燒錄。
+- 記錄檔含 J-Link 序號與韌體檔名，提供給公司以外的人之前請先檢查內容。
+
 #### macOS Gatekeeper
 
 本機 `go build` 的產物通常沒有 quarantine，可直接跑。若從下載／AirDrop 複製到別台 Mac，可能被擋：

@@ -1,4 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
+import os from "node:os";
+import path from "node:path";
 
 // The Go app serves the embedded web/index.html. We run it with -no-browser on a
 // fixed loopback port and let each test intercept /api/* so no nrfutil / J-Link
@@ -22,6 +24,11 @@ export default defineConfig({
   webServer: {
     command: `go build -o tests/.bin/nrf-factory ./cmd/nrf-factory && exec tests/.bin/nrf-factory -no-browser -addr ${HOST}:${PORT}`,
     url: baseURL,
+    // Keeps the server's run logs out of the developer's real cache directory.
+    env: {
+      ...process.env,
+      NRF_FACTORY_STATE_DIR: path.join(os.tmpdir(), "nrf-factory-playwright-state"),
+    } as Record<string, string>,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
     stdout: "pipe",
