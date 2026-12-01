@@ -31,6 +31,8 @@ jobs:
         run: go test -race ./...
       - name: cross build
         run: make dist
+      - name: check PE subsystem
+        run: make check-subsystem
       - name: package dry run
         run: make package
 

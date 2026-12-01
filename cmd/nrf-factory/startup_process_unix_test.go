@@ -137,6 +137,37 @@ esac
 	}
 }
 
+// The console build must keep flag.ExitOnError's output and exit codes.
+func TestFlagErrorsKeepTheFlagPackageBehaviour(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the real binary; skipped with -short")
+	}
+	binary := buildApp(t)
+	cases := []struct {
+		arg       string
+		wantCode  int
+		wantStart string
+	}{
+		{"-h", 0, "Usage of " + binary + ":\n"},
+		{"-nosuch", 2, "flag provided but not defined: -nosuch\nUsage of " + binary + ":\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.arg, func(t *testing.T) {
+			_, result := runAppToExit(t, nil, 20*time.Second, tc.arg)
+			got := <-result
+			if got.code != tc.wantCode {
+				t.Errorf("exit code = %d, want %d; stderr:\n%s", got.code, tc.wantCode, got.stderr)
+			}
+			if !strings.HasPrefix(got.stderr, tc.wantStart) || !strings.Contains(got.stderr, "  -no-browser\n") {
+				t.Errorf("stderr does not start with %q and list the flags:\n%s", tc.wantStart, got.stderr)
+			}
+			if got.stdout != "" {
+				t.Errorf("stdout = %q, want empty", got.stdout)
+			}
+		})
+	}
+}
+
 func TestStartupWritesTheURLToTheRunLog(t *testing.T) {
 	app := startApp(t, "1")
 	logs := filepath.Join(app.stateDir, "logs")

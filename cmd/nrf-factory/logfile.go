@@ -128,6 +128,7 @@ type runLogging struct {
 	stderr io.Writer
 	file   io.Writer
 	close  func() error
+	handle uintptr
 }
 
 // setupRunLog never fails: without a log file the program still runs and
@@ -148,6 +149,7 @@ func setupRunLog(stdout, stderr io.Writer, now time.Time, pid int) runLogging {
 		stderr: teeWriter{stderr, file},
 		file:   file,
 		close:  f.Close,
+		handle: f.Fd(),
 	}
 }
 
