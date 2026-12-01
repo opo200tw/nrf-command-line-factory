@@ -26,6 +26,12 @@ func shutdownSignals() []os.Signal {
 	return []os.Signal{os.Interrupt, syscall.SIGTERM}
 }
 
+// Go delivers a console close as SIGTERM; Windows ends the process
+// consoleCloseDeadline later.
+func termDeadline(s os.Signal) bool {
+	return s == syscall.SIGTERM
+}
+
 func survivePipeClosedOutput() {}
 
 // isolateCommand keeps console events away from the child. Ctrl+C and closing

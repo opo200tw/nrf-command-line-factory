@@ -18,6 +18,7 @@
 | Windows 上的 go vet 與整套 go 測試 | CI 的 `windows-test` job，在 GitHub 代管的 Windows runner 跑 `go vet ./...` 與 `go test ./...` | 2 CI | 需要真的 Windows 核心，但不需要桌面 session 或裝置 |
 | Windows 行程樹處理 | 同上，包含在 `windows-test` 內 | 2 CI | 只在 Windows 編譯的測試：取消與逾時時結束整棵行程樹、以隱藏 console 啟動時輸出管線仍正常 |
 | 主控台 Ctrl+C 與關閉主控台視窗 | 在 VM 的互動 session 啟動程式，於主控台按 Ctrl+C、或關閉主控台視窗，閒置與燒錄中各做一次 | 3 VM 或實機 | 需要真的主控台視窗；自動測試中 Ctrl+C 的行程層測試只在 Unix 編譯 |
+| 燒錄中關閉主控台視窗後的自行收尾 | 接 J-Link 在 VM 的互動 session 燒錄中關閉主控台視窗（也做一次先按一次 Ctrl+C 再關）：程式約 3 到 4 秒自行結束，不是被系統在約 5 秒時結束；在剩餘時間短於約 3 秒時關閉，得到真正的結果、記錄檔有結果、下次啟動不提示；在燒錄剛開始時關閉，畫面顯示「程式即將被系統結束，這一筆燒錄的結果未確認」、app 視窗保留、主控台與記錄檔有對應兩行、結束碼 1，nrfutil 仍寫完並以 nrfutil 獨立驗證映像相符；關掉留下的 app 視窗後重新啟動，出現未確認燒錄的提示。Windows 10 或以 conhost 為主控台主機的環境各做一次 | 3 VM 或實機 | 主控台關閉事件無法在 CI 合成，系統時限、主控台主機與真 nrfutil 在管道斷掉後的行為都只有真的 Windows 與 J-Link 看得到；單元測試只以注入的時限判斷涵蓋程式流程 |
 | app 視窗開啟與關閉的生命週期 | 在 VM 的互動 session 雙擊執行檔，確認瀏覽器以 app 模式開啟，關閉 app 視窗後程式結束；畫面以 `prlctl capture` 取得 | 3 VM 或實機 | 需要互動桌面 session 與真的瀏覽器；`prlctl exec` 起的 GUI 落在看不到的 session 0 |
 | 雙擊啟動的視窗表現與 SmartScreen | 從檔案總管雙擊；分別測試經共享資料夾複製、檔案總管解壓、`Expand-Archive` 解壓的檔案 | 3 VM 或實機 | 牽涉 Mark-of-the-Web、SmartScreen 與主控台主機，只有真的桌面看得到 |
 | Windows 上的工具偵測 | 在 VM 安裝 nrfutil（含 `nrfutil install device`）與 J-Link 後啟動程式，看狀態是否就緒 | 3 VM 或實機 | 需要真的安裝流程與 Windows 版工具 |

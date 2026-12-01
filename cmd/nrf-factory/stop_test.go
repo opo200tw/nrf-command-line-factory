@@ -412,7 +412,7 @@ func TestWaitUntilIdle(t *testing.T) {
 	t.Run("idle returns at once", func(t *testing.T) {
 		application := newApp("nrfutil", nil, true, "ready")
 		begin := time.Now()
-		if reason := waitUntilIdle(application, nil, time.Minute, io.Discard); reason != "" {
+		if reason, _ := waitUntilIdle(application, nil, time.Minute, io.Discard, nil); reason != "" {
 			t.Fatalf("reason = %q, want empty", reason)
 		}
 		if elapsed := time.Since(begin); elapsed > 500*time.Millisecond {
@@ -428,7 +428,7 @@ func TestWaitUntilIdle(t *testing.T) {
 			application.clearBusy(gen)
 		}()
 		begin := time.Now()
-		if reason := waitUntilIdle(application, make(chan os.Signal), time.Minute, io.Discard); reason != "" {
+		if reason, _ := waitUntilIdle(application, make(chan os.Signal), time.Minute, io.Discard, nil); reason != "" {
 			t.Fatalf("reason = %q, want empty", reason)
 		}
 		if elapsed := time.Since(begin); elapsed < 100*time.Millisecond || elapsed > 2*time.Second {
@@ -441,7 +441,7 @@ func TestWaitUntilIdle(t *testing.T) {
 		application.beginFlash()
 		sig := make(chan os.Signal, 1)
 		sig <- os.Interrupt
-		reason := waitUntilIdle(application, sig, time.Minute, io.Discard)
+		reason, _ := waitUntilIdle(application, sig, time.Minute, io.Discard, nil)
 		if want := "收到 " + os.Interrupt.String(); reason != want {
 			t.Fatalf("reason = %q, want %q", reason, want)
 		}
@@ -454,7 +454,7 @@ func TestWaitUntilIdle(t *testing.T) {
 		application := newApp("nrfutil", nil, true, "ready")
 		application.beginFlash()
 		begin := time.Now()
-		reason := waitUntilIdle(application, nil, 150*time.Millisecond, io.Discard)
+		reason, _ := waitUntilIdle(application, nil, 150*time.Millisecond, io.Discard, nil)
 		if reason != "等待逾時" {
 			t.Fatalf("reason = %q, want 等待逾時", reason)
 		}
@@ -475,7 +475,7 @@ func TestWaitUntilIdleOnlyInterruptForces(t *testing.T) {
 			application.clearBusy(gen)
 		}()
 		var out bytes.Buffer
-		if reason := waitUntilIdle(application, sig, time.Minute, &out); reason != "" {
+		if reason, _ := waitUntilIdle(application, sig, time.Minute, &out, nil); reason != "" {
 			t.Fatalf("reason = %q, want empty (no forced stop)", reason)
 		}
 		if !strings.Contains(out.String(), stopRequestNotice) {
@@ -491,7 +491,7 @@ func TestWaitUntilIdleOnlyInterruptForces(t *testing.T) {
 			sig <- syscall.SIGTERM
 			sig <- os.Interrupt
 		}()
-		reason := waitUntilIdle(application, sig, time.Minute, io.Discard)
+		reason, _ := waitUntilIdle(application, sig, time.Minute, io.Discard, nil)
 		if want := "收到 " + os.Interrupt.String(); reason != want {
 			t.Fatalf("reason = %q, want %q", reason, want)
 		}
@@ -511,7 +511,7 @@ func TestWaitUntilIdleOnlyInterruptForces(t *testing.T) {
 			application.clearBusy(gen)
 		}()
 		var out bytes.Buffer
-		if reason := waitUntilIdle(application, sig, time.Minute, &out); reason != "" {
+		if reason, _ := waitUntilIdle(application, sig, time.Minute, &out, nil); reason != "" {
 			t.Fatalf("reason = %q, want empty", reason)
 		}
 		if n := strings.Count(out.String(), stopRequestNotice); n != 1 {
@@ -547,6 +547,7 @@ type stopFakes struct {
 	toolDir             string
 	toolDirPresent      bool
 	shutdownHadDeadline bool
+	shutdownLeft        time.Duration
 }
 
 type fakeStopSession struct{ f *stopFakes }
@@ -560,7 +561,9 @@ func (s fakeStopServer) Shutdown(ctx context.Context) error {
 	if _, err := os.Stat(s.f.toolDir); err == nil {
 		s.f.toolDirPresent = true
 	}
-	_, s.f.shutdownHadDeadline = ctx.Deadline()
+	var deadline time.Time
+	deadline, s.f.shutdownHadDeadline = ctx.Deadline()
+	s.f.shutdownLeft = time.Until(deadline)
 	return nil
 }
 
@@ -575,6 +578,16 @@ type stopRun struct {
 // received that signal.
 func startRunStop(t *testing.T, application *app, browserClosed <-chan struct{}, serveErr <-chan error, waitLimit time.Duration) *stopRun {
 	t.Helper()
+	return startRunStopLimits(t, application, browserClosed, serveErr, stopLimits{wait: waitLimit, grace: time.Minute, termDeadline: noTermDeadline})
+}
+
+func noTermDeadline(os.Signal) bool { return false }
+
+// windowsTermDeadline is termDeadline as on Windows, for every platform.
+func windowsTermDeadline(s os.Signal) bool { return s == syscall.SIGTERM }
+
+func startRunStopLimits(t *testing.T, application *app, browserClosed <-chan struct{}, serveErr <-chan error, limits stopLimits) *stopRun {
+	t.Helper()
 	isolateTemp(t)
 	toolDir, err := application.ensureToolDir()
 	if err != nil {
@@ -587,7 +600,7 @@ func startRunStop(t *testing.T, application *app, browserClosed <-chan struct{},
 		code:  make(chan int, 1),
 	}
 	go func() {
-		r.code <- runStop(application, fakeStopSession{r.fakes}, fakeStopServer{r.fakes}, r.sig, browserClosed, serveErr, waitLimit, r.out)
+		r.code <- runStop(application, fakeStopSession{r.fakes}, fakeStopServer{r.fakes}, r.sig, browserClosed, serveErr, limits, r.out)
 	}()
 	return r
 }

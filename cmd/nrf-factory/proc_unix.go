@@ -19,6 +19,10 @@ func shutdownSignals() []os.Signal {
 	return signals
 }
 
+func termDeadline(os.Signal) bool {
+	return false
+}
+
 // Notify, not Ignore: writes to a closed pipe return EPIPE, and nrfutil keeps the default SIGPIPE.
 func survivePipeClosedOutput() {
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
