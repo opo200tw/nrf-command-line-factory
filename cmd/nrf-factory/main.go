@@ -1688,6 +1688,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if err := checkBoundAddr(listener.Addr()); err != nil {
+		listener.Close()
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	authority := listener.Addr().String()
 	url := "http://" + authority
 	fmt.Printf("nRF Factory %s\n", version)

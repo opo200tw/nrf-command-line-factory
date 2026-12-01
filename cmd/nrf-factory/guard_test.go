@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -32,6 +33,7 @@ func TestValidateListenAddr(t *testing.T) {
 		{"example.com:1", false},
 		{"127.0.0.1", false},
 		{"", false},
+		{"127.0.0.1:80", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.addr, func(t *testing.T) {
@@ -46,8 +48,29 @@ func TestValidateListenAddr(t *testing.T) {
 	}
 }
 
-func guardedHandler(application *app) http.Handler {
-	return requestGuard(testAuthority, application.routes())
+func TestCheckBoundAddr(t *testing.T) {
+	cases := []struct {
+		name string
+		addr net.Addr
+		ok   bool
+	}{
+		{"ipv4 loopback", &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 17832}, true},
+		{"ipv6 loopback", &net.TCPAddr{IP: net.ParseIP("::1"), Port: 17832}, true},
+		{"unspecified", &net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: 17832}, false},
+		{"lan", &net.TCPAddr{IP: net.ParseIP("192.168.1.5"), Port: 17832}, false},
+		{"not tcp", &net.UnixAddr{Name: "/tmp/nrf-factory.sock", Net: "unix"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkBoundAddr(tc.addr)
+			if tc.ok && err != nil {
+				t.Errorf("checkBoundAddr(%v) = %v, want accepted", tc.addr, err)
+			}
+			if !tc.ok && err == nil {
+				t.Errorf("checkBoundAddr(%v) accepted, want rejected", tc.addr)
+			}
+		})
+	}
 }
 
 func serveGuarded(handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
@@ -68,7 +91,7 @@ func assertForbidden(t *testing.T, recorder *httptest.ResponseRecorder, message 
 
 func TestGuardChecksHost(t *testing.T) {
 	application := newApp("nrfutil", nil, true, "ready")
-	handler := guardedHandler(application)
+	handler := serverHandler(application, testAuthority)
 	cases := []struct {
 		name string
 		host string
@@ -110,6 +133,7 @@ func TestGuardChecksOriginOnPost(t *testing.T) {
 		{"https", http.MethodPost, []string{"https://" + testAuthority}, false},
 		{"trailing slash", http.MethodPost, []string{testOrigin + "/"}, false},
 		{"options without origin", http.MethodOptions, nil, false},
+		{"two origins one matching", http.MethodPost, []string{testOrigin, "http://attacker.example"}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -120,7 +144,7 @@ func TestGuardChecksOriginOnPost(t *testing.T) {
 			for _, origin := range tc.origin {
 				request.Header.Add("Origin", origin)
 			}
-			recorder := serveGuarded(guardedHandler(application), request)
+			recorder := serveGuarded(serverHandler(application, testAuthority), request)
 			state := application.currentSnapshot()
 			if tc.ok {
 				if recorder.Code != http.StatusOK {
@@ -141,7 +165,7 @@ func TestGuardChecksOriginOnPost(t *testing.T) {
 
 func TestGuardOriginOnGet(t *testing.T) {
 	application := newApp("nrfutil", nil, true, "ready")
-	handler := guardedHandler(application)
+	handler := serverHandler(application, testAuthority)
 
 	request := httptest.NewRequest(http.MethodGet, "/api/state", nil)
 	request.Host = testAuthority
@@ -181,7 +205,7 @@ func TestGuardRejectedToolUploadTouchesNothing(t *testing.T) {
 	request.Host = testAuthority
 	request.Header.Set("Origin", "http://attacker.example")
 
-	assertForbidden(t, serveGuarded(guardedHandler(application), request), "拒絕的請求：來源不符")
+	assertForbidden(t, serveGuarded(serverHandler(application, testAuthority), request), "拒絕的請求：來源不符")
 	if got := body.read.Load(); got != 0 {
 		t.Errorf("guard read %d bytes of the rejected body, want 0", got)
 	}
@@ -200,7 +224,7 @@ func TestGuardRejectedFlashTouchesNothing(t *testing.T) {
 	request.Host = testAuthority
 	request.Header.Set("Origin", "null")
 
-	assertForbidden(t, serveGuarded(guardedHandler(application), request), "拒絕的請求：來源不符")
+	assertForbidden(t, serveGuarded(serverHandler(application, testAuthority), request), "拒絕的請求：來源不符")
 	if got := runnerCalls.Load(); got != 0 {
 		t.Errorf("nrfutil ran %d time(s) for a rejected flash", got)
 	}
@@ -214,13 +238,4 @@ func TestGuardRejectedFlashTouchesNothing(t *testing.T) {
 	if len(saved) != 0 {
 		t.Errorf("rejected flash wrote temporary firmware: %v", saved)
 	}
-}
-
-func TestServerHandlerIsGuarded(t *testing.T) {
-	application := newApp("nrfutil", nil, true, "ready")
-	request := httptest.NewRequest(http.MethodGet, "/api/state", nil)
-	if request.Host != "example.com" {
-		t.Fatalf("test request Host = %q, want example.com", request.Host)
-	}
-	assertForbidden(t, serveGuarded(serverHandler(application, testAuthority), request), "拒絕的請求：Host 不符")
 }

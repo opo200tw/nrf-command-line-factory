@@ -24,7 +24,7 @@
 - [x] 所有外部文字只用 textContent(2026-12-01 確認不成立:前端已只用 textContent 輸出,沒有 HTML 注入點)
 
 ## 進度
-- 已完成：所有請求驗證精確 Host（必須等於實際監聽的 IP 與埠）；POST 等非 GET／HEAD 請求必須帶有完全相符的 Origin，拒絕 Origin: null、缺少 Origin 與其他來源；GET／HEAD 帶 Origin 時同樣要相符。跨站 multipart 表單因此被擋下。
+- 已完成：所有請求驗證精確 Host（必須等於實際監聽的 IP 與埠）；POST 等非 GET 請求必須帶有完全相符的 Origin，拒絕 Origin: null、缺少 Origin 與其他來源；GET 帶 Origin 時同樣要相符。跨站 multipart 表單因此被擋下。
 - 已完成：監聽位址參數只接受 loopback 位址，其他位址拒絕啟動。
 - 未完成：session token（第一項的 token 部分）、工作目錄下 3rd 資料夾的處理方式，以及其餘各項。
 
