@@ -162,14 +162,6 @@ func (img *hexImage) read(addr uint32, n int) ([]byte, bool) {
 	return append([]byte(nil), seg.data[start-seg.addr:end-seg.addr]...), true
 }
 
-func (img *hexImage) segmentData() [][]byte {
-	data := make([][]byte, len(img.segments))
-	for i, seg := range img.segments {
-		data[i] = seg.data
-	}
-	return data
-}
-
 func (img *hexImage) contains(pattern []byte) bool {
 	for _, seg := range img.segments {
 		if bytes.Contains(seg.data, pattern) {

@@ -895,6 +895,9 @@
 
     flashButton.addEventListener("click", async () => {
       if (firmwareInput.files.length === 0 || busy || inspectPending || inspectBlocked) return;
+      // A version-only inspect may still be in flight; the flash events report
+      // the version, so its late answer must not rewrite the hint or the log.
+      inspectSeq += 1;
 
       setBusy(true);
       try {

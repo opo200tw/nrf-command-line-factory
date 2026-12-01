@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp/syntax"
 	"strings"
 	"testing"
 )
@@ -271,7 +273,7 @@ func TestLoadProjectsVersionPatterns(t *testing.T) {
 		"FWVER=([0-9.]+)",
 		"APPV:(?P<v>[^;]+);",
 		"(?:BUILD)-([A-Z])",
-		"`+strings.Repeat("a", versionPatternMax-3)+`(b)"]}}`)
+		"`+strings.Repeat("a", versionPatternMaxBytes-3)+`(b)"]}}`)
 	writeProject(t, root, "null-version", `{"schema":1,"name":"Null","version":null}`)
 	writeProject(t, root, "no-version", `{"schema":1,"name":"None"}`)
 
@@ -291,25 +293,80 @@ func TestLoadProjectsVersionPatterns(t *testing.T) {
 	for _, pattern := range projects[2].version {
 		got = append(got, pattern.String())
 	}
-	want := []string{"FWVER=([0-9.]+)", "APPV:(?P<v>[^;]+);", "(?:BUILD)-([A-Z])", strings.Repeat("a", versionPatternMax-3) + "(b)"}
+	want := []string{"FWVER=([0-9.]+)", "APPV:(?P<v>[^;]+);", "(?:BUILD)-([A-Z])", strings.Repeat("a", versionPatternMaxBytes-3) + "(b)"}
 	if projects[2].id != "with-version" || !reflect.DeepEqual(got, want) {
 		t.Fatalf("version patterns = %q, want %q", got, want)
 	}
 }
 
+func instsChain(n int) string {
+	source := "(?s)(" + strings.Repeat(".{32}", 7) + ")"
+	for {
+		re, err := syntax.Parse(source, syntax.Perl)
+		if err != nil {
+			panic(err)
+		}
+		prog, err := syntax.Compile(re.Simplify())
+		if err != nil {
+			panic(err)
+		}
+		if len(prog.Inst) >= n {
+			return source
+		}
+		source += "Z"
+	}
+}
+
+func TestLoadProjectsAcceptsBoundedVersionPatterns(t *testing.T) {
+	atLimit := instsChain(versionPatternMaxInsts)
+	re, _ := syntax.Parse(atLimit, syntax.Perl)
+	if prog, _ := syntax.Compile(re.Simplify()); len(prog.Inst) != versionPatternMaxInsts {
+		t.Fatalf("fixture has %d instructions, want %d", len(prog.Inst), versionPatternMaxInsts)
+	}
+	multibyte := strings.Repeat("版", 65) + "(b)aa"
+	if len(multibyte) != versionPatternMaxBytes {
+		t.Fatalf("multibyte fixture is %d bytes", len(multibyte))
+	}
+	sources := []string{atLimit, "(a{32})", "(a{3,})x*y+z?", multibyte}
+	root := t.TempDir()
+	quoted, err := json.Marshal(sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProject(t, root, "bounded", `{"schema":1,"name":"Bounded","version":{"patterns":`+string(quoted)+`}}`)
+
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 || len(projects) != 1 {
+		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
+	}
+	got := []string{}
+	for _, pattern := range projects[0].version {
+		got = append(got, pattern.String())
+	}
+	if !reflect.DeepEqual(got, sources) {
+		t.Fatalf("version patterns = %q, want %q", got, sources)
+	}
+}
+
 func TestLoadProjectsRejectsInvalidVersion(t *testing.T) {
 	cases := map[string]string{
-		"empty-patterns": `{"patterns":[]}`,
-		"no-patterns":    `{}`,
-		"too-many":       `{"patterns":["a(1)","a(2)","a(3)","a(4)","a(5)"]}`,
-		"bad-regexp":     `{"patterns":["FWVER=([0-9]+"]}`,
-		"no-group":       `{"patterns":["FWVER=[0-9.]+"]}`,
-		"two-groups":     `{"patterns":["FWVER=([0-9]+)\\.([0-9]+)"]}`,
-		"too-long":       `{"patterns":["` + strings.Repeat("a", versionPatternMax-2) + `(b)"]}`,
-		"empty-pattern":  `{"patterns":[""]}`,
-		"second-broken":  `{"patterns":["FWVER=([0-9.]+)","APPV"]}`,
-		"version-string": `"FWVER=(.*)"`,
-		"pattern-number": `{"patterns":[1]}`,
+		"empty-patterns":  `{"patterns":[]}`,
+		"no-patterns":     `{}`,
+		"too-many":        `{"patterns":["a(1)","a(2)","a(3)","a(4)","a(5)"]}`,
+		"bad-regexp":      `{"patterns":["FWVER=([0-9]+"]}`,
+		"no-group":        `{"patterns":["FWVER=[0-9.]+"]}`,
+		"two-groups":      `{"patterns":["FWVER=([0-9]+)\\.([0-9]+)"]}`,
+		"too-long":        `{"patterns":["` + strings.Repeat("a", versionPatternMaxBytes-2) + `(b)"]}`,
+		"too-long-bytes":  `{"patterns":["` + strings.Repeat("版", 66) + `(b)"]}`,
+		"repeat-max":      `{"patterns":["(a{33})"]}`,
+		"repeat-range":    `{"patterns":["(a{1,33})"]}`,
+		"repeat-at-least": `{"patterns":["(a{33,})"]}`,
+		"nested-repeat":   `{"patterns":["((?:a{2}){33})"]}`,
+		"too-many-insts":  `{"patterns":["` + instsChain(versionPatternMaxInsts+1) + `"]}`,
+		"empty-pattern":   `{"patterns":[""]}`,
+		"second-broken":   `{"patterns":["FWVER=([0-9.]+)","APPV"]}`,
+		"version-string":  `"FWVER=(.*)"`,
+		"pattern-number":  `{"patterns":[1]}`,
 	}
 
 	root := t.TempDir()

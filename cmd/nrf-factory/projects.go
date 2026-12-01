@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,11 +27,17 @@ const (
 	// projectSchema is the only project profile schema this build understands.
 	projectSchema = 1
 	// projectNameMaxRunes bounds the display name, counted in runes.
-	projectNameMaxRunes = 40
-	sideRulesMax        = 8
-	sidePatternMaxBytes = 64
-	versionPatternsMax  = 4
-	versionPatternMax   = 200
+	projectNameMaxRunes     = 40
+	sideRulesMax            = 8
+	sidePatternMaxBytes     = 64
+	versionPatternsMax      = 4
+	versionPatternMaxBytes  = 200
+	versionPatternMaxRepeat = 32
+	// Go 1.27.1 on an Apple M3 Max, one FindSubmatchIndex over 16 MiB of 0x00 or
+	// 'a': 229 instructions ((?s) chain of .{32}) took 19.6 s, 69 took 5.9 s, and
+	// even 6 took 0.43 s. No cap that still admits a 200-byte literal pattern keeps
+	// the worst case under 0.5 s; versionDetectTimeout bounds the wait instead.
+	versionPatternMaxInsts = 256
 )
 
 // projectIDPattern is what a project folder name (the project id) must match.
@@ -181,7 +188,10 @@ func parseVersionPatterns(raw json.RawMessage) ([]*regexp.Regexp, bool) {
 	}
 	patterns := make([]*regexp.Regexp, 0, len(version.Patterns))
 	for _, source := range version.Patterns {
-		if n := utf8.RuneCountInString(source); n < 1 || n > versionPatternMax {
+		if len(source) < 1 || len(source) > versionPatternMaxBytes {
+			return nil, false
+		}
+		if !versionPatternBounded(source) {
 			return nil, false
 		}
 		pattern, err := regexp.Compile(source)
@@ -191,6 +201,29 @@ func parseVersionPatterns(raw json.RawMessage) ([]*regexp.Regexp, bool) {
 		patterns = append(patterns, pattern)
 	}
 	return patterns, true
+}
+
+// versionPatternBounded checks the parsed tree because Simplify expands counted
+// repeats away; the instruction count uses the same pipeline as regexp.Compile.
+func versionPatternBounded(source string) bool {
+	re, err := syntax.Parse(source, syntax.Perl)
+	if err != nil || !repeatsBounded(re) {
+		return false
+	}
+	prog, err := syntax.Compile(re.Simplify())
+	return err == nil && len(prog.Inst) <= versionPatternMaxInsts
+}
+
+func repeatsBounded(re *syntax.Regexp) bool {
+	if re.Op == syntax.OpRepeat && (re.Max > versionPatternMaxRepeat || re.Max == -1 && re.Min > versionPatternMaxRepeat) {
+		return false
+	}
+	for _, sub := range re.Sub {
+		if !repeatsBounded(sub) {
+			return false
+		}
+	}
+	return true
 }
 
 // onlyKnownProjectKeys compares keys exactly; encoding/json matches field names

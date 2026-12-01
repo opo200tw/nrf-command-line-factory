@@ -56,15 +56,20 @@ func inspectRequest(t *testing.T, projectID string, firmware *string) *http.Requ
 	return request
 }
 
-func inspect(t *testing.T, handler http.Handler, projectID, firmware string) (int, sideResult, string) {
+func inspect(t *testing.T, handler http.Handler, projectID, firmware string) (int, inspectResult, string) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, inspectRequest(t, projectID, &firmware))
-	var result sideResult
+	var result inspectResult
 	if recorder.Code == http.StatusOK {
 		var fields map[string]any
 		if err := json.Unmarshal(recorder.Body.Bytes(), &fields); err != nil {
 			t.Fatal(err)
+		}
+		for _, key := range []string{"status", "side", "message", "versionStatus", "version"} {
+			if _, ok := fields[key]; !ok {
+				t.Fatalf("inspect field %q missing in %s", key, recorder.Body.String())
+			}
 		}
 		if len(fields) != 5 {
 			t.Fatalf("inspect fields = %v", fields)
@@ -113,7 +118,7 @@ func TestInspectStatuses(t *testing.T) {
 	}
 	for _, c := range cases {
 		code, got, body := inspect(t, handler, c.project, c.firmware)
-		if code != http.StatusOK || got != c.want {
+		if code != http.StatusOK || got.sideResult != c.want {
 			t.Errorf("%s: status = %d, result = %+v, want %+v (body %s)", c.name, code, got, c.want, body)
 		}
 	}
@@ -150,11 +155,11 @@ func TestInspectIgnoresBusyAndStopping(t *testing.T) {
 	defer application.clearBusy()
 
 	want := sideResult{Status: "detected", Side: "R", Message: "韌體判定為 R 側"}
-	if code, got, body := inspect(t, handler, "sided", sideHex("SIDE=R")); code != http.StatusOK || got != want {
+	if code, got, body := inspect(t, handler, "sided", sideHex("SIDE=R")); code != http.StatusOK || got.sideResult != want {
 		t.Fatalf("busy: status = %d, body = %s", code, body)
 	}
 	application.stopAccepting()
-	if code, got, body := inspect(t, handler, "sided", sideHex("SIDE=R")); code != http.StatusOK || got != want {
+	if code, got, body := inspect(t, handler, "sided", sideHex("SIDE=R")); code != http.StatusOK || got.sideResult != want {
 		t.Fatalf("stopping: status = %d, body = %s", code, body)
 	}
 	if !application.isBusy() {
@@ -246,7 +251,7 @@ func TestSingleProjectAppliesRulesWithoutProjectField(t *testing.T) {
 	expectRejectedBeforeFlash(t, "flash", application, recorder, "韌體內容判定為 L 側，與選擇的 R 側不符", calls)
 
 	want := sideResult{Status: "detected", Side: "L", Message: "韌體判定為 L 側"}
-	if code, got, body := inspect(t, application.routes(), "", sideHex("SIDE=L")); code != http.StatusOK || got != want {
+	if code, got, body := inspect(t, application.routes(), "", sideHex("SIDE=L")); code != http.StatusOK || got.sideResult != want {
 		t.Fatalf("inspect: status = %d, body = %s", code, body)
 	}
 }
