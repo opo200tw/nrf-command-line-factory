@@ -43,7 +43,12 @@ async function holdRoute(page: Page, url: string, events: ApiEvent[]) {
 async function startFlash(page: Page, events: ApiEvent[]) {
   await page.setInputFiles("#firmware", firmwareFile());
   const gate = await holdRoute(page, FLASH_ROUTE, events);
+  // The button text changes before the page's state ping; the elapsed timer
+  // only starts when the flash request is sent, so the clock must not be
+  // advanced earlier.
+  const submitted = page.waitForRequest(FLASH_ROUTE);
   await page.locator("#flashButton").click();
+  await submitted;
   await expect(page.locator("#flashButton")).toHaveText("正在燒錄 L");
   return gate;
 }

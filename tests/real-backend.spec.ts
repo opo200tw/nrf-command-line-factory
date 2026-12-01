@@ -1,9 +1,12 @@
 import { test, expect } from "@playwright/test";
-import { AppState, firmwareFile } from "./helpers";
+import { AppState, firmwareFile, toolFile } from "./helpers";
 
 // No page.route here: every /api call reaches the Go handlers. Only paths that
 // work without nrfutil or a J-Link are exercised, so toolReady may be either value.
 test.describe("real backend", () => {
+  // These tests share one backend and its single busy lock, so parallel runs turn each other away with 409.
+  test.describe.configure({ mode: "default" });
+
   test("initial /api/state comes from the backend and is rendered", async ({ page }) => {
     const stateResponse = page.waitForResponse(
       (response) => response.url().endsWith("/api/state") && response.request().method() === "GET",
@@ -45,6 +48,26 @@ test.describe("real backend", () => {
     expect(((await after.json()) as AppState).leftCount).toBe(0);
   });
 
+  test("the page and one interaction raise no Content Security Policy errors", async ({ page }) => {
+    const cspErrors: string[] = [];
+    page.on("console", (message) => {
+      if (message.type() === "error" && message.text().includes("Content Security Policy")) {
+        cspErrors.push(message.text());
+      }
+    });
+    await page.goto("/");
+    await expect(page.locator("#resetButton")).toBeEnabled();
+
+    const resetResponse = page.waitForResponse(
+      (response) => response.url().endsWith("/api/reset") && response.request().method() === "POST",
+    );
+    await page.locator("#resetButton").click();
+    expect((await resetResponse).status()).toBe(200);
+    await expect(page.locator("#terminal")).toContainText("L/R 成功計數已清除");
+
+    expect(cspErrors).toEqual([]);
+  });
+
   test("uploading a non-.hex firmware is rejected with 400 and shown as an error", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator("#resetButton")).toBeEnabled();
@@ -62,5 +85,25 @@ test.describe("real backend", () => {
     await expect(page.locator("#terminal .log-line.error").last()).toHaveText("第一版只支援 .hex 韌體");
     await expect(page.locator("body")).not.toHaveClass(/busy/);
     await expect(page.locator("#flashButton")).toBeEnabled();
+  });
+
+  test("uploading a script as the tool is rejected with 400 and leaves the command unchanged", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator("#resetButton")).toBeEnabled();
+    const before = (await (await page.request.get("/api/state")).json()) as AppState;
+
+    const toolResponse = page.waitForResponse(
+      (response) => response.url().endsWith("/api/tool") && response.request().method() === "POST",
+    );
+    await page.setInputFiles("#toolFile", toolFile("nrfutil"));
+    const response = await toolResponse;
+    expect(response.status()).toBe(400);
+    expect(await response.json()).toEqual({ error: "不是 nrfutil 執行檔" });
+
+    await expect(page.locator("#terminal .log-line.error").last()).toHaveText("不是 nrfutil 執行檔");
+    await expect(page.locator("body")).not.toHaveClass(/busy/);
+    const after = (await (await page.request.get("/api/state")).json()) as AppState;
+    expect(after.command).toBe(before.command);
+    expect(after.toolReady).toBe(before.toolReady);
   });
 });

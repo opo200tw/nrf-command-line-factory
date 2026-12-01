@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"mime/multipart"
 	"net"
@@ -105,15 +107,24 @@ type app struct {
 	// kills the running nrfutil process tree; main does that on a forced stop.
 	opCtx    context.Context
 	abortOps context.CancelFunc
+	// toolDir and uploadedTool hold only uploads; command may point at
+	// NRFUTIL_PATH or the bundled tool, which must never be deleted.
+	toolDir      string
+	uploadedTool string
 }
 
 // toolStatus is what a preflight probe reports. deviceReady tracks the nrfutil
 // device command specifically (independent of the J-Link check), so the UI can
 // grey out "安裝 device 命令" once it is already installed.
 type toolStatus struct {
-	ready       bool
-	deviceReady bool
-	message     string
+	ready         bool
+	deviceReady   bool
+	message       string
+	path          string
+	coreVersion   string
+	deviceVersion string
+	jLinkReady    bool
+	jLinkDetail   string
 }
 
 // projectCounts is one project with its own L / R success counters.
@@ -258,8 +269,9 @@ func (a *app) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(page)
 }
@@ -535,21 +547,39 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 		defer r.MultipartForm.RemoveAll()
 	}
 
-	file, header, err := r.FormFile("tool")
+	file, _, err := r.FormFile("tool")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "請選擇 nrfutil 執行檔")
 		return
 	}
 	defer file.Close()
 
-	path, err := saveToolBinary(file, header)
+	path, sum, err := a.storeUploadedTool(file)
+	if errors.Is(err, errNotTool) {
+		writeError(w, http.StatusBadRequest, "不是 nrfutil 執行檔")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "無法儲存 nrfutil 執行檔")
 		return
 	}
+	if err := verifyToolFile(path, sum); err != nil {
+		_ = os.Remove(path)
+		writeError(w, http.StatusInternalServerError, "nrfutil 執行檔驗證失敗")
+		return
+	}
+	adopted := false
+	defer func() {
+		if !adopted {
+			_ = os.Remove(path)
+		}
+	}()
 
 	status := a.probe(path)
 	a.mu.Lock()
+	previous := a.uploadedTool
+	a.uploadedTool = path
+	adopted = true
 	a.command = path
 	a.toolReady = status.ready
 	a.deviceReady = status.deviceReady
@@ -561,6 +591,9 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 	state := a.snapshotLocked()
 	a.mu.Unlock()
 
+	if previous != "" && previous != path {
+		_ = os.Remove(previous)
+	}
 	writeJSON(w, http.StatusOK, state)
 }
 
@@ -740,25 +773,137 @@ func detectStopMessage(ctx context.Context) string {
 	return ""
 }
 
-func saveToolBinary(file io.Reader, header *multipart.FileHeader) (string, error) {
-	ext := strings.ToLower(filepath.Ext(header.Filename))
-	if runtime.GOOS == "windows" && ext == "" {
-		ext = ".exe"
+var errNotTool = errors.New("not an nrfutil executable")
+
+func toolMagics(goos string) [][]byte {
+	switch goos {
+	case "windows":
+		return [][]byte{[]byte("MZ")}
+	case "darwin":
+		return [][]byte{
+			{0xCF, 0xFA, 0xED, 0xFE},
+			{0xCA, 0xFE, 0xBA, 0xBE},
+		}
+	default:
+		return [][]byte{{0x7F, 'E', 'L', 'F'}}
 	}
-	path := filepath.Join(os.TempDir(), "nrf-factory-nrfutil"+ext)
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+}
+
+func hasToolMagic(head []byte, magics [][]byte) bool {
+	if len(head) < 4 {
+		return false
+	}
+	for _, magic := range magics {
+		if bytes.HasPrefix(head, magic) {
+			return true
+		}
+	}
+	return false
+}
+
+func toolExt(goos string) string {
+	if goos == "windows" {
+		return ".exe"
+	}
+	return ""
+}
+
+func (a *app) ensureToolDir() (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.toolDir != "" {
+		return a.toolDir, nil
+	}
+	dir, err := os.MkdirTemp("", "nrf-factory-tool-*")
 	if err != nil {
 		return "", err
 	}
-	if _, err := io.Copy(out, file); err != nil {
-		_ = out.Close()
-		return "", err
+	a.toolDir = dir
+	return dir, nil
+}
+
+func (a *app) storeUploadedTool(file io.Reader) (string, [sha256.Size]byte, error) {
+	var sum [sha256.Size]byte
+	head := make([]byte, 4)
+	n, err := io.ReadFull(file, head)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return "", sum, err
 	}
-	if err := out.Close(); err != nil {
-		return "", err
+	head = head[:n]
+	if !hasToolMagic(head, toolMagics(runtime.GOOS)) {
+		return "", sum, errNotTool
 	}
-	_ = os.Chmod(path, 0o755)
-	return path, nil
+
+	dir, err := a.ensureToolDir()
+	if err != nil {
+		return "", sum, err
+	}
+	out, err := os.CreateTemp(dir, "nrfutil-*"+toolExt(runtime.GOOS))
+	if errors.Is(err, fs.ErrNotExist) {
+		// The OS temp cleaner can delete the cached directory while the app runs.
+		a.mu.Lock()
+		if a.toolDir == dir {
+			a.toolDir = ""
+		}
+		a.mu.Unlock()
+		if dir, err = a.ensureToolDir(); err != nil {
+			return "", sum, err
+		}
+		out, err = os.CreateTemp(dir, "nrfutil-*"+toolExt(runtime.GOOS))
+	}
+	if err != nil {
+		return "", sum, err
+	}
+	hash := sha256.New()
+	_, err = io.Copy(out, io.TeeReader(io.MultiReader(bytes.NewReader(head), file), hash))
+	if err == nil && runtime.GOOS != "windows" {
+		err = out.Chmod(0o700)
+	}
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(out.Name())
+		return "", sum, err
+	}
+	copy(sum[:], hash.Sum(nil))
+	return out.Name(), sum, nil
+}
+
+func verifyToolFile(path string, want [sha256.Size]byte) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("tool is not a regular file")
+	}
+	if !ownedByCurrentUser(info) {
+		return errors.New("tool is not owned by the current user")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return err
+	}
+	if !bytes.Equal(hash.Sum(nil), want[:]) {
+		return errors.New("tool content changed after upload")
+	}
+	return nil
+}
+
+func (a *app) removeToolDir() {
+	a.mu.Lock()
+	dir := a.toolDir
+	a.toolDir = ""
+	a.mu.Unlock()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
 }
 
 func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string, eraseAll bool) error {
@@ -815,8 +960,14 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 	// an erase attempt ends other than by failing to open the probe or being
 	// refused for readback protection, every failure is reported as erasedError
 	// so the operator is told the target no longer holds complete firmware.
+	//
+	// The target is reset before the erase: when the previous write had been
+	// aborted, erase --all on its own timed out waiting for RRAMC.READY in 8 of
+	// 52 runs and left the target unreachable until a manual recover (measured
+	// 2026-12-01 on macOS with an nRF54L target).
 	var openFailedSince time.Time
 	var shownSerial, serial string
+	var resetSerial string
 	touched, erased := false, false
 	fail := func(err error) error {
 		if touched {
@@ -845,20 +996,31 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		}
 		retrying := !openFailedSince.IsZero()
 		if eraseAll && !erased {
-			step = "erase"
-			args = []string{"device", "erase", "--all", "--serial-number", serial}
-			if !retrying {
-				_, _ = io.WriteString(output, "整片抹除…\n")
+			if resetSerial != serial {
+				step = "reset"
+				args = []string{"device", "reset", "--serial-number", serial}
+			} else {
+				step = "erase"
+				args = []string{"device", "erase", "--all", "--serial-number", serial}
+				if !retrying {
+					_, _ = io.WriteString(output, "整片抹除…\n")
+				}
 			}
 		}
+		held := retrying || step == "reset"
 		var tail tailBuffer
 		stepOutput := io.MultiWriter(&tail, output)
-		if retrying {
+		if held {
 			stepOutput = &tail
 		}
 		err := a.run(ctx, command, args, stepOutput)
+		if step == "reset" && err == nil {
+			resetSerial = serial
+			openFailedSince = time.Time{}
+			continue
+		}
 		showHeld := func() {
-			if retrying {
+			if held {
 				_, _ = output.Write(tail.buf)
 			}
 		}
@@ -879,6 +1041,9 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 			err = fmt.Errorf("nrfutil %s: %w", step, err)
 			if ctx.Err() == nil && readbackProtected(tail.buf) {
 				return fail(&readbackProtectedError{err: err})
+			}
+			if ctx.Err() == nil && step == "reset" {
+				return &resetFailedError{err: err}
 			}
 			if !eraseAll && ctx.Err() == nil && strings.Contains(strings.ToLower(string(tail.buf)), "is in a protected") {
 				return &protectedRegionError{err: err}
@@ -920,13 +1085,21 @@ func (e *readbackProtectedError) Unwrap() error { return e.err }
 
 const protectedNoProfileMessage = "目標的開機區受保護，需要整片抹除：請建立專案設定檔並把 erase 設為 all 後重新燒錄"
 
-const erasedNotice = "；目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄"
+const erasedNotice = "；目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄；重燒若仍失敗，可能需要由工程人員執行 nrfutil device recover"
 
 type erasedError struct{ err error }
 
 func (e *erasedError) Error() string { return e.err.Error() + erasedNotice }
 
 func (e *erasedError) Unwrap() error { return e.err }
+
+const resetFailedNotice = "；目標重置失敗，尚未抹除；接線與供電正常仍失敗時，可能需要由工程人員執行 nrfutil device recover"
+
+type resetFailedError struct{ err error }
+
+func (e *resetFailedError) Error() string { return e.err.Error() + resetFailedNotice }
+
+func (e *resetFailedError) Unwrap() error { return e.err }
 
 // A retry runs the same program step an operator would rerun by hand, so it
 // stays safe even if nrfutil prints one of these after a write has started.
@@ -1238,13 +1411,13 @@ func probeNRFUtil(command string) toolStatus {
 	defer cancel()
 	coreVersion, err := firstOutputLine(ctx, path, "--version")
 	if err != nil {
-		return toolStatus{message: "nrfutil 無法執行"}
+		return toolStatus{message: "nrfutil 無法執行", path: path}
 	}
 	deviceVersion, err := firstOutputLine(ctx, path, "device", "--version")
 	if err != nil {
-		return toolStatus{message: "缺少 nrfutil device command；請執行 nrfutil install device"}
+		return toolStatus{message: "缺少 nrfutil device command；請執行 nrfutil install device", path: path, coreVersion: coreVersion}
 	}
-	return toolStatus{ready: true, deviceReady: true, message: coreVersion + " · " + deviceVersion}
+	return toolStatus{ready: true, deviceReady: true, message: coreVersion + " · " + deviceVersion, path: path, coreVersion: coreVersion, deviceVersion: deviceVersion}
 }
 
 // jLinkSearchGlobs lists glob patterns for the SEGGER J-Link executable in its
@@ -1542,10 +1715,15 @@ func preflight(command string) toolStatus {
 		return status
 	}
 	ok, jmsg := probeJLink(command)
+	status.jLinkReady = ok
+	status.jLinkDetail = jmsg
 	if !ok {
-		return toolStatus{ready: false, deviceReady: status.deviceReady, message: jmsg}
+		status.ready = false
+		status.message = jmsg
+		return status
 	}
-	return toolStatus{ready: true, deviceReady: true, message: status.message + " · " + jLinkStatusLabel(jmsg)}
+	status.message += " · " + jLinkStatusLabel(jmsg)
+	return status
 }
 
 func firstOutputLine(ctx context.Context, name string, args ...string) (string, error) {
@@ -1595,19 +1773,24 @@ func nrfutilBinaryName() string {
 	return "nrfutil"
 }
 
-// bundledNRFUtilDirs lists directories that may hold a bundled nrfutil under a
-// 3rd/ folder shipped with the release (next to the executable) or the working
-// directory.
+var executablePath = os.Executable
+
+// bundledNRFUtilDirs lists the 3rd/ folders shipped with the release: next to
+// the executable and one level up. The working directory is never searched,
+// because launching from a shared or download folder would otherwise run (and
+// un-quarantine) whatever 3rd/nrfutil someone left there. os.Executable does
+// not resolve symlinks on macOS, so a link in such a folder is resolved first.
 func bundledNRFUtilDirs() []string {
-	var dirs []string
-	if exe, err := os.Executable(); err == nil {
-		exeDir := filepath.Dir(exe)
-		dirs = append(dirs, filepath.Join(exeDir, "3rd"), filepath.Join(exeDir, "..", "3rd"))
+	exe, err := executablePath()
+	if err != nil {
+		return nil
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		dirs = append(dirs, filepath.Join(cwd, "3rd"))
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil {
+		return nil
 	}
-	return dirs
+	exeDir := filepath.Dir(exe)
+	return []string{filepath.Join(exeDir, "3rd"), filepath.Join(exeDir, "..", "3rd")}
 }
 
 // findBundledNRFUtil returns the first bundled nrfutil executable found in dirs.
@@ -1651,6 +1834,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
 	// :0 = OS picks a free port. Set e.g. 127.0.0.1:17832 for a fixed factory port.
 	addr := flag.String("addr", "127.0.0.1:0", "loopback listen address (host:port)")
+	check := flag.Bool("check", false, "check the tool environment and the J-Link, print the result, and exit")
 	projectsFlag := flag.String("projects", "", "directory holding one folder per project, each with a project.json")
 	flag.Parse()
 
@@ -1659,8 +1843,38 @@ func main() {
 		return
 	}
 
+	if *check {
+		if !runCheck(resolveNRFUtil(), preflight, suggestedJLinkVersion, execCommand, os.Stdout) {
+			os.Exit(1)
+		}
+		return
+	}
+
 	if n := removeStaleFirmware(os.TempDir(), staleFirmwareAge, time.Now()); n > 0 {
 		fmt.Printf("已清除 %d 個先前殘留的暫存韌體檔\n", n)
+	}
+	if n := removeLegacyToolCopies(os.TempDir()); n > 0 {
+		fmt.Printf("已清除 %d 個舊版殘留的 nrfutil 副本\n", n)
+	}
+
+	if !*noBrowser {
+		if dir, err := appProfileDir(); err == nil && profileInUse(dir) {
+			fmt.Fprintln(os.Stderr, profileInUseMessage)
+			os.Exit(1)
+		}
+	}
+
+	listenAddr := strings.TrimSpace(*addr)
+	if listenAddr == "" {
+		listenAddr = "127.0.0.1:0"
+	}
+	listener, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		if msg, ok := listenErrorMessage(listenAddr, err); ok {
+			fmt.Fprintln(os.Stderr, msg)
+			os.Exit(1)
+		}
+		log.Fatal(err)
 	}
 
 	command := resolveNRFUtil()
@@ -1676,14 +1890,6 @@ func main() {
 		fmt.Println(warning)
 	}
 
-	listenAddr := strings.TrimSpace(*addr)
-	if listenAddr == "" {
-		listenAddr = "127.0.0.1:0"
-	}
-	listener, err := net.Listen("tcp", listenAddr)
-	if err != nil {
-		log.Fatal(err)
-	}
 	url := "http://" + listener.Addr().String()
 	fmt.Printf("nRF Factory %s\n", version)
 	fmt.Println("nRF Factory:", url)
@@ -1759,6 +1965,7 @@ func main() {
 		log.Printf("shutdown: %v", err)
 	}
 	cancel()
+	application.removeToolDir()
 	if forced {
 		// A forced stop is not a clean exit; scripts must be able to tell.
 		os.Exit(1)

@@ -137,7 +137,7 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 1. 綁定 `127.0.0.1` 隨機 port（不對外網開放），主控台印出 `nRF Factory: http://127.0.0.1:<port>`。
 2. 找到 Chrome / Edge / Chromium / Brave 其一時，開獨立 app 視窗（專用 profile）；找不到時退回開系統預設瀏覽器分頁。
 3. 關閉 app 視窗 → 服務自動停止；Ctrl+C 亦停止服務並關閉該 app 視窗。
-4. 燒錄進行中關窗或按一次 Ctrl+C：等燒完才停止，結束碼 0，期間不再接受新的作業。等待期間關閉主控台視窗或收到系統的結束要求不算強制停止，程式不會中止 nrfutil（Windows 上關閉主控台視窗的後果見第 5 點）；只有再按一次 Ctrl+C（或 Ctrl+Break，Windows 上兩者相同）才會強制停止。再按一次 Ctrl+C 為強制停止：中止 nrfutil 及其子行程、刪除暫存韌體，結束碼 1；目標可能只寫入一部分，需重新燒錄。強制停止後 J-Link 會短暫從列舉中消失（實測 macOS 約 1 秒、Windows 約 4 秒，發生在停止後約 5 秒），不需拔插。燒錄開始時若列舉不到 J-Link，程式會自動重試列舉、最多等約 6 秒再繼續，所以真的沒接 J-Link 時要多等這幾秒才回報「找不到 J-Link」。強制停止後的頭幾秒 J-Link 列舉得到但連不上，這時燒錄（專案設為整片抹除時，抹除步驟也一樣）會自動重試，畫面顯示「J-Link 尚未就緒，等待後重試…」；約 15 秒後仍連不上就回報錯誤（期間 J-Link 若又重新列舉，會再多等幾秒）。其他種類的燒錄失敗不會自動重試，排除原因後重燒；但燒錄或抹除途中 J-Link 掉線或斷電時，目標可能進入讀取保護，重燒會被拒，見下方常見問題的「目標已啟用讀取保護」。
+4. 燒錄進行中關窗或按一次 Ctrl+C：等燒完才停止，結束碼 0，期間不再接受新的作業。等待期間關閉主控台視窗或收到系統的結束要求不算強制停止，程式不會中止 nrfutil（Windows 上關閉主控台視窗的後果見第 5 點）；只有再按一次 Ctrl+C（或 Ctrl+Break，Windows 上兩者相同）才會強制停止。再按一次 Ctrl+C 為強制停止：中止 nrfutil 及其子行程、刪除暫存韌體，結束碼 1；目標可能只寫入一部分，需重新燒錄。強制停止後 J-Link 會短暫從列舉中消失（實測 macOS 約 1 秒、Windows 約 4 秒，發生在停止後約 5 秒），不需拔插。燒錄開始時若列舉不到 J-Link，程式會自動重試列舉、最多等約 6 秒再繼續，所以真的沒接 J-Link 時要多等這幾秒才回報「找不到 J-Link」。強制停止後的頭幾秒 J-Link 列舉得到但連不上，這時燒錄（專案設為整片抹除時，重置與抹除步驟也一樣）會自動重試，畫面顯示「J-Link 尚未就緒，等待後重試…」；約 15 秒後仍連不上就回報錯誤（期間 J-Link 若又重新列舉，會再多等幾秒）。其他種類的燒錄失敗不會自動重試，排除原因後重燒。強制停止之後，`erase` 為 `ranges` 的專案可以直接重燒（2026-12-01 在 macOS 實測 10 次都成功）；`erase` 為 `all` 的專案由程式先重置目標再整片抹除，這是針對寫入被中止之後整片抹除會失敗的對策，見下方「燒錄時程式實際做的事」。萬一仍失敗，依訊息結尾的說明處理，見下方常見問題。另外，燒錄或抹除途中 J-Link 掉線或斷電時，目標可能進入讀取保護，重燒會被拒，處置同樣見下方常見問題。
 5. Windows 上燒錄進行中直接關閉主控台視窗：系統約 5 秒後強制結束程式，nrfutil 會把這次燒錄寫完，但畫面收不到結果、計數不會增加、暫存韌體檔會留在暫存目錄，下次啟動程式時才清除（只清超過燒錄逾時上限的舊檔）。燒錄中請改關 app 視窗或按 Ctrl+C。
 
 | 旗標 / 變數 | 說明 |
@@ -203,14 +203,14 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 
 1. 專案設有側別或版本規則時，先解析 `.hex`：側別判定不成功或與所選側別不符就拒絕燒錄；版本只寫進燒錄軌跡，不影響燒錄。
 2. `nrfutil device list --traits jlink --json` — 必須剛好一顆 J-Link。
-3. 只有專案設定檔把 `erase` 設為 `all` 時：`nrfutil device erase --all` 整片抹除，燒錄軌跡顯示「整片抹除…」。
+3. 只有專案設定檔把 `erase` 設為 `all` 時：先 `nrfutil device reset` 重置目標（nrfutil 預設的重置種類；重置成功時輸出不顯示在燒錄軌跡，失敗時才顯示），重置成功後 `nrfutil device erase --all` 整片抹除，燒錄軌跡顯示「整片抹除…」。前一筆寫入被中止之後，不先重置就整片抹除有一定機率失敗，且只有 recover 能恢復（2026-12-01 在 macOS 實測 52 次裡 8 次，見 [docs/PROJECT-PROFILES.md](docs/PROJECT-PROFILES.md) 的「all 的步驟與為什麼先重置」）。程式因此在整片抹除之前先重置目標。加入這個步驟之後，同樣的條件在 macOS 經程式實測 30 次全部成功（停止後 2 秒重燒 20 次、10 秒重燒 10 次）。
 4. `nrfutil device program`，選項固定為：
    - `chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE`（只清韌體觸及範圍）
    - `verify=VERIFY_READ`
    - `reset=RESET_SYSTEM`
-5. 逾時上限 5 分鐘（含整片抹除）；上傳上限 64 MiB。
+5. 逾時上限 5 分鐘（含重置與整片抹除）；上傳上限 64 MiB。
 
-整片抹除之後的任何失敗，訊息結尾都會加上「目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄」。各情況的訊息見 [docs/PROJECT-PROFILES.md](docs/PROJECT-PROFILES.md) 的「erase 怎麼選」。
+整片抹除之後的任何失敗，訊息結尾都會加上「目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄；重燒若仍失敗，可能需要由工程人員執行 nrfutil device recover」。重置以連不上 J-Link 以外的原因失敗時不會抹除，訊息結尾是「目標重置失敗，尚未抹除；接線與供電正常仍失敗時，可能需要由工程人員執行 nrfutil device recover」。各情況的訊息見 [docs/PROJECT-PROFILES.md](docs/PROJECT-PROFILES.md) 的「erase 怎麼選」。
 
 **注意**：燒錄會改寫目標 flash 並 reset 晶片。接上真機前請確認 `.hex` 與側別（L/R）正確。
 
@@ -233,12 +233,15 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 |------|----------|------|
 | 狀態紅：找不到 nrfutil | 未安裝或未進 PATH | 安裝 nRF Util；或設 `NRFUTIL_PATH` |
 | 狀態紅：缺少 device command | 只裝了 core | `nrfutil install device` |
+| 指定 nrfutil 時出現「不是 nrfutil 執行檔」 | 上傳的不是本平台的執行檔，例如腳本、捷徑或另一個平台的 nrfutil | 改選本平台的 nrfutil（Windows 為 nrfutil.exe）；上傳的檔案存放在程式專用的暫存目錄，程式結束時刪除；強制結束時可能留下，可以手動刪除暫存目錄下 nrf-factory-tool 開頭的目錄 |
 | 狀態紅：找不到 J-Link | 未裝 J-Link Software | 安裝 SEGGER 套件並確認 PATH |
 | 燒錄失敗：找不到 J-Link | USB 未接或驅動異常 | 重插、檢查 `device list` |
 | 燒錄失敗：找到多個 J-Link | 同時接了兩顆以上 | 只留一顆再燒 |
 | 開始燒錄按鈕灰的 | 尚未選 `.hex`、正在燒錄，或側別判定還沒完成 | 先選檔；等 busy 或判定結束 |
 | 開始燒錄與 L、R 全部灰的，log 有紅字 | 專案設有側別規則，韌體判定不出側別、規則衝突或不是有效的 Intel HEX | 改選這個專案的正確韌體；見 docs/PROJECT-PROFILES.md 的「side 規則」 |
 | 燒錄失敗：目標的開機區受保護，需要整片抹除 | 板子先前燒過會把開機區上鎖的韌體 | 依訊息在專案設定檔把 `erase` 設為 `all` 後重新燒錄 |
+| 失敗訊息結尾是「目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄；重燒若仍失敗，可能需要由工程人員執行 nrfutil device recover」 | 整片抹除已經動到目標之後燒錄沒有完成 | 先重燒。重燒仍失敗（不論訊息是讀取保護提示、重置失敗的說明，或 nrfutil 回報連不上目標、偵測不到支援的核心），而接線與供電都正常，就請工程人員執行 recover（會清除晶片上所有內容）。2026-12-01 實測，前一筆寫入被中止之後的整片抹除曾失敗到重燒救不回來、只有 recover 能恢復；程式的對策是在整片抹除前先重置目標，見 docs/PROJECT-PROFILES.md 的「all 的步驟與為什麼先重置」 |
+| 失敗訊息結尾是「目標重置失敗，尚未抹除；接線與供電正常仍失敗時，可能需要由工程人員執行 nrfutil device recover」 | `erase` 為 `all` 的專案，整片抹除之前的重置步驟失敗；目標還沒被抹除 | 確認 J-Link 與目標板的接線、供電後重燒。仍失敗就請工程人員執行 recover（會清除晶片上所有內容） |
 | 燒錄失敗：目標已啟用讀取保護，無法抹除或燒錄 | 晶片已啟用讀取保護；2026-12-01 實測，燒錄或抹除途中 J-Link 掉線或斷電可能造成，且掉線當下的訊息可能只是一般失敗，重燒時才出現這個提示 | 重燒或改用 `erase` 為 `all` 都救不回來；請工程人員以 nrfutil 執行 recover（會清除晶片上所有內容）後再燒。見 docs/PROJECT-PROFILES.md 的「目標已啟用讀取保護」 |
 | 非 `.hex` 被拒 | 第一版只收 hex | 換成 `.hex` |
 | macOS 打不開 | Gatekeeper quarantine | 見上方 `xattr` / 右鍵開啟 |

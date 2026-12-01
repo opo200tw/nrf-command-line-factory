@@ -130,7 +130,7 @@ func launchApp(t *testing.T, writeSeconds string, sharedPipe bool) *runningApp {
 	}
 
 	cmd := exec.Command(binary, "-no-browser", "-addr", "127.0.0.1:0")
-	cmd.Dir = t.TempDir() // no 3rd/ folder here, so only NRFUTIL_PATH can win
+	cmd.Dir = t.TempDir()
 	cmd.Env = append(os.Environ(),
 		"NRFUTIL_PATH="+script,
 		"FAKE_DIR="+fakeDir,

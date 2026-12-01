@@ -21,7 +21,7 @@ test.describe("tool setup", () => {
           defaultState({
             toolReady: true,
             toolMessage: "nrfutil 7.13.0 · device 2.7.6 · SEGGER J-Link V9.60 OK",
-            command: "/tmp/nrf-factory-nrfutil",
+            command: "/tmp/nrf-factory-tool-1234567890/nrfutil-0987654321",
           }),
         ),
       }),
@@ -34,8 +34,8 @@ test.describe("tool setup", () => {
     await expect(page.locator("#toolStatus")).toHaveClass(/ready/);
     await expect(page.locator("#toolMessage")).toContainText("SEGGER J-Link V9.60 OK");
     // renderState overwrites the picked filename with the resolved command's basename.
-    await expect(page.locator("#toolFileName")).toHaveText("nrf-factory-nrfutil");
-    await expect(page.locator("#toolFileHint")).toHaveText("/tmp/nrf-factory-nrfutil");
+    await expect(page.locator("#toolFileName")).toHaveText("nrfutil-0987654321");
+    await expect(page.locator("#toolFileHint")).toHaveText("/tmp/nrf-factory-tool-1234567890/nrfutil-0987654321");
   });
 
   test("uploading a tool file that is still missing logs the shortfall", async ({ page }) => {
