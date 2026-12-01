@@ -65,6 +65,10 @@ func TestLoadProjectsWarnsAndSkipsInvalidProfiles(t *testing.T) {
 		{"dup-side-null", `{"schema":1,"name":"DupNull","side":{"rules":[{"type":"text","left":"L","right":"R"}]},"side":null}`, "含有重複的欄位"},
 		{"dup-side-rule", `{"schema":1,"name":"DupRule","side":{"rules":[{"type":"text","left":"L","right":"R"}]},"side":{"rules":[{"type":"text","left":"LEFT","right":"RIGHT"}]}}`, "含有重複的欄位"},
 		{"dup-name", `{"schema":1,"name":"First","name":"Second"}`, "含有重複的欄位"},
+		{"dup-rules", `{"schema":1,"name":"DupRules","side":{"rules":[{"type":"text","left":"L","right":"R"}],"rules":[{"type":"text","left":"LEFT","right":"RIGHT"}]}}`, "含有重複的欄位"},
+		{"dup-rules-case", `{"schema":1,"name":"DupCase","side":{"rules":[{"type":"text","left":"L","right":"R"}],"Rules":[{"type":"text","left":"LEFT","right":"RIGHT"}]}}`, "含有重複的欄位"},
+		{"dup-rule-field", `{"schema":1,"name":"DupField","side":{"rules":[{"type":"text","left":"L","left":"LEFT","right":"R"}]}}`, "含有重複的欄位"},
+		{"dup-patterns", `{"schema":1,"name":"DupPatterns","version":{"patterns":["v(1)"],"patterns":["v(2)"]}}`, "含有重複的欄位"},
 	}
 
 	root := t.TempDir()

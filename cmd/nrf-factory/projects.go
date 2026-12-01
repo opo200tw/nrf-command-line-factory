@@ -157,6 +157,9 @@ func loadProject(dir, id string) (project, string, bool) {
 		}
 		return project{}, projectWarning(id, "含有未知的欄位"), false
 	}
+	if nestedDuplicateKey(data) {
+		return project{}, projectWarning(id, "含有重複的欄位"), false
+	}
 	name := strings.TrimSpace(profile.Name)
 	if n := utf8.RuneCountInString(name); n < 1 || n > projectNameMaxRunes {
 		return project{}, projectWarning(id, "name 必須是 1 到 40 個字元"), false
@@ -214,6 +217,47 @@ func versionPatternBounded(source string) bool {
 	}
 	prog, err := syntax.Compile(re.Simplify())
 	return err == nil && len(prog.Inst) <= versionPatternMaxInsts
+}
+
+// nestedDuplicateKey reports a key repeated inside any object of data.
+// encoding/json keeps the last of two keys that differ only in case, which
+// would let a second "Rules" silently replace the side rules.
+func nestedDuplicateKey(data []byte) bool {
+	type frame struct {
+		keys    map[string]bool
+		wantKey bool
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var stack []frame
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if delim, ok := tok.(json.Delim); ok {
+			switch delim {
+			case '{':
+				stack = append(stack, frame{keys: make(map[string]bool), wantKey: true})
+				continue
+			case '[':
+				stack = append(stack, frame{})
+				continue
+			}
+			stack = stack[:len(stack)-1]
+		} else if key, ok := tok.(string); ok && len(stack) > 0 && stack[len(stack)-1].wantKey {
+			top := &stack[len(stack)-1]
+			key = strings.ToLower(key)
+			if top.keys[key] {
+				return true
+			}
+			top.keys[key] = true
+			top.wantKey = false
+			continue
+		}
+		if len(stack) > 0 && stack[len(stack)-1].keys != nil {
+			stack[len(stack)-1].wantKey = true
+		}
+	}
 }
 
 // onlyKnownProjectKeys compares keys exactly; encoding/json matches field names
