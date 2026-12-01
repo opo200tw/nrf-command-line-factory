@@ -21,6 +21,47 @@ export type AppState = {
   toolMessage: string;
   command: string;
   version: string;
+  // Per-project counters; absent in older backends (UI falls back to the
+  // top-level leftCount/rightCount, which are the sum across projects).
+  projects?: ProjectState[];
+  projectWarnings?: string[];
+};
+
+export type ProjectState = {
+  id: string;
+  name: string;
+  leftCount: number;
+  rightCount: number;
+};
+
+// One entry of AppState.projects; counters default to zero.
+export function projectState(
+  id: string,
+  name: string,
+  leftCount = 0,
+  rightCount = 0,
+): ProjectState {
+  return { id, name, leftCount, rightCount };
+}
+
+export const INSPECT_ROUTE = "**/api/inspect";
+
+// A project entry carrying the optional sideDetection flag.
+export function detectProjectState(
+  id: string,
+  name: string,
+  sideDetection?: boolean,
+): ProjectState & { sideDetection?: boolean } {
+  const project: ProjectState & { sideDetection?: boolean } = projectState(id, name);
+  if (sideDetection !== undefined) project.sideDetection = sideDetection;
+  return project;
+}
+
+// Mirror of the /api/inspect response body.
+export type InspectResult = {
+  status: "disabled" | "detected" | "unknown" | "conflict" | "invalid";
+  side: "" | "L" | "R";
+  message: string;
 };
 
 // Mirror of the Go `apiEvent` struct emitted line-by-line by /api/flash and

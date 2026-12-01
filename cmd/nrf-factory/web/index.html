@@ -341,6 +341,40 @@
     .detect-result.found { color: #13a777; }
     .detect-result.missing { color: var(--failure); }
 
+    .project-tabs {
+      margin-bottom: 28px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .project-tabs[hidden] { display: none; }
+
+    .project-tab {
+      min-height: 42px;
+      max-width: 100%;
+      padding: 0 16px;
+      color: var(--muted);
+      border: 1px solid var(--line);
+      background: transparent;
+      cursor: pointer;
+      font-weight: 700;
+      overflow-wrap: anywhere;
+      transition: color 160ms ease, background 160ms ease, border-color 160ms ease;
+    }
+
+    .project-tab:hover:not(:disabled):not(.active) {
+      color: var(--ink);
+      border-color: var(--blue);
+    }
+
+    .project-tab.active {
+      color: white;
+      border-color: var(--blue);
+      background: var(--blue);
+      box-shadow: inset 0 -4px 0 var(--blue-dark);
+    }
+
     .setup-block {
       margin-bottom: 28px;
       padding-bottom: 24px;
@@ -462,6 +496,8 @@
         <h1 id="pageTitle">選側、載入、燒錄。</h1>
         <p class="lede">韌體只在本次燒錄期間暫存。選擇 L 或 R，確認檔名後開始作業。</p>
 
+        <div id="projectTabs" class="project-tabs" role="group" aria-label="選擇專案" hidden></div>
+
         <div class="setup-block">
           <div class="tool-setup">
             <span class="label">nRF Util</span>
@@ -556,6 +592,197 @@
     let busy = false;
     let serverOnline = false;
     let deviceReady = false;
+    const projectTabs = document.querySelector("#projectTabs");
+    const PROJECT_STORAGE_KEY = "nrf-factory.project";
+    let projects = [];
+    let projectSignature = "";
+    let selectedProject = null;
+    let lastState = null;
+    const shownWarnings = new Set();
+    let inspectSeq = 0;
+    let inspectPending = false;
+    let inspectBlocked = false;
+    let lockedSide = null;
+
+    function readStoredProject() {
+      try {
+        return window.localStorage.getItem(PROJECT_STORAGE_KEY);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function storeProject(id) {
+      try {
+        window.localStorage.setItem(PROJECT_STORAGE_KEY, id);
+      } catch (_) { /* storage unavailable */ }
+    }
+
+    function currentProject() {
+      return projects.find(project => project.id === selectedProject) || null;
+    }
+
+    function projectLabel(project) {
+      return project.name || project.id;
+    }
+
+    function renderCounts() {
+      if (!lastState) return;
+      const project = currentProject();
+      const source = project || lastState;
+      document.querySelector("#leftCount").textContent = source.leftCount;
+      document.querySelector("#rightCount").textContent = source.rightCount;
+    }
+
+    function applyProjectTabState() {
+      [...projectTabs.children].forEach(tab => {
+        const active = tab.dataset.project === selectedProject;
+        tab.classList.toggle("active", active);
+        tab.setAttribute("aria-pressed", String(active));
+        tab.disabled = busy || !serverOnline;
+      });
+    }
+
+    function renderProjects(state) {
+      projects = Array.isArray(state.projects) ? state.projects : [];
+      let forcedProject = null;
+      if (projects.length > 0 && !currentProject()) {
+        // A non-null selection means the list was loaded before; losing it here
+        // is a forced switch, not the initial pick.
+        const hadSelection = selectedProject !== null;
+        const stored = readStoredProject();
+        selectedProject = projects.some(project => project.id === stored) ? stored : projects[0].id;
+        if (hadSelection) forcedProject = currentProject();
+      } else if (projects.length === 0) {
+        selectedProject = null;
+      }
+
+      const signature = JSON.stringify(projects.map(project => [project.id, project.name]));
+      if (signature !== projectSignature) {
+        projectSignature = signature;
+        const hadFocus = projectTabs.contains(document.activeElement);
+        projectTabs.replaceChildren();
+        if (projects.length > 1) {
+          projects.forEach(project => {
+            const tab = document.createElement("button");
+            tab.className = "project-tab";
+            tab.type = "button";
+            tab.dataset.project = project.id;
+            tab.textContent = projectLabel(project);
+            tab.addEventListener("click", () => selectProject(project.id));
+            projectTabs.append(tab);
+          });
+        }
+        if (hadFocus) {
+          const active = [...projectTabs.children].find(tab => tab.dataset.project === selectedProject);
+          if (active) active.focus();
+        }
+      }
+      projectTabs.hidden = projects.length <= 1;
+      applyProjectTabState();
+
+      if (forcedProject) {
+        clearFirmware();
+        renderCounts();
+        refreshFlashButton();
+        const label = projectLabel(forcedProject);
+        appendLog(label ? `專案清單已變更，切換到專案 ${label}` : "專案清單已變更");
+      }
+
+      if (Array.isArray(state.projectWarnings)) {
+        state.projectWarnings.forEach(warning => {
+          if (shownWarnings.has(warning)) return;
+          shownWarnings.add(warning);
+          appendLog(warning, "error");
+        });
+      }
+    }
+
+    // Drop the previous project's firmware so it can't be flashed onto this one.
+    function clearFirmware() {
+      firmwareInput.value = "";
+      fileName.textContent = "選擇 .hex 韌體";
+      fileHint.textContent = "檔案不會嵌入程式";
+      resetSideDetection();
+    }
+
+    function resetSideDetection() {
+      inspectSeq += 1;
+      inspectPending = false;
+      inspectBlocked = false;
+      lockedSide = null;
+      applyStationState();
+    }
+
+    function applyStationState() {
+      stations.forEach(button => button.disabled = busy || button.dataset.side === lockedSide);
+    }
+
+    function selectSide(side) {
+      selectedSide = side;
+      stations.forEach(item => {
+        const active = item.dataset.side === side;
+        item.classList.toggle("active", active);
+        item.setAttribute("aria-pressed", String(active));
+      });
+      refreshFlashButton();
+    }
+
+    function fileSizeHint(file) {
+      return `${Math.max(1, Math.ceil(file.size / 1024))} KB · 僅本次作業`;
+    }
+
+    async function inspectSide(file) {
+      const project = currentProject();
+      if (!project || project.sideDetection !== true) return;
+      const seq = ++inspectSeq;
+      inspectPending = true;
+      fileHint.textContent = "判定側別中…";
+      refreshFlashButton();
+
+      let result = null;
+      try {
+        const form = new FormData();
+        form.append("firmware", file, file.name);
+        if (project.id) form.append("project", project.id);
+        const response = await fetch("/api/inspect", { method: "POST", body: form });
+        if (response.ok) result = await response.json();
+      } catch (_) {
+        result = null;
+      }
+      if (seq !== inspectSeq) return;
+
+      inspectPending = false;
+      const status = result && result.status;
+      const message = (result && result.message) || "";
+      if (status === "detected" && (result.side === "L" || result.side === "R")) {
+        selectSide(result.side);
+        lockedSide = result.side === "L" ? "R" : "L";
+        applyStationState();
+        fileHint.textContent = message;
+        appendLog(`${file.name}：${message}`);
+      } else if (status === "unknown" || status === "conflict" || status === "invalid") {
+        inspectBlocked = true;
+        fileHint.textContent = message;
+        appendLog(`${file.name}：${message}`, "error");
+      } else {
+        fileHint.textContent = fileSizeHint(file);
+      }
+      refreshFlashButton();
+    }
+
+    function selectProject(id) {
+      if (busy || id === selectedProject) return;
+      const project = projects.find(item => item.id === id);
+      if (!project) return;
+      selectedProject = id;
+      storeProject(id);
+      applyProjectTabState();
+      clearFirmware();
+      renderCounts();
+      refreshFlashButton();
+      appendLog(`切換到專案 ${projectLabel(project)}`);
+    }
 
     function appendLog(message, level = "info") {
       if (!message) return;
@@ -586,8 +813,9 @@
     function renderState(state) {
       if (!state) return;
       serverOnline = true;
-      document.querySelector("#leftCount").textContent = state.leftCount;
-      document.querySelector("#rightCount").textContent = state.rightCount;
+      lastState = state;
+      renderProjects(state);
+      renderCounts();
       toolStatus.classList.toggle("ready", state.toolReady);
       toolMessage.textContent = state.toolMessage;
       if (state.command && state.command !== "nrfutil") {
@@ -611,13 +839,14 @@
       installButton.disabled = busy || !serverOnline || deviceReady;
       installButton.textContent = deviceReady ? "device 命令已安裝" : "安裝 device 命令";
       detectButton.disabled = busy || !serverOnline;
-      stations.forEach(button => button.disabled = busy);
+      applyStationState();
+      applyProjectTabState();
       refreshFlashButton();
     }
 
     function refreshFlashButton() {
       flashButton.textContent = busy ? `正在燒錄 ${selectedSide}` : `開始燒錄 ${selectedSide}`;
-      flashButton.disabled = busy || !serverOnline || firmwareInput.files.length === 0;
+      flashButton.disabled = busy || !serverOnline || firmwareInput.files.length === 0 || inspectPending || inspectBlocked;
     }
 
     async function pingServer() {
@@ -627,27 +856,21 @@
     }
 
     stations.forEach(button => {
-      button.addEventListener("click", () => {
-        selectedSide = button.dataset.side;
-        stations.forEach(item => {
-          const active = item === button;
-          item.classList.toggle("active", active);
-          item.setAttribute("aria-pressed", String(active));
-        });
-        refreshFlashButton();
-      });
+      button.addEventListener("click", () => selectSide(button.dataset.side));
     });
 
     firmwareInput.addEventListener("change", () => {
+      resetSideDetection();
       const file = firmwareInput.files[0];
       fileName.textContent = file ? file.name : "選擇 .hex 韌體";
-      fileHint.textContent = file ? `${Math.max(1, Math.ceil(file.size / 1024))} KB · 僅本次作業` : "檔案不會嵌入程式";
+      fileHint.textContent = file ? fileSizeHint(file) : "檔案不會嵌入程式";
       refreshFlashButton();
+      if (file) inspectSide(file);
     });
 
     flashButton.addEventListener("click", async () => {
       const file = firmwareInput.files[0];
-      if (!file || busy) return;
+      if (!file || busy || inspectPending || inspectBlocked) return;
 
       setBusy(true);
       try {
@@ -665,6 +888,7 @@
       const form = new FormData();
       form.append("side", selectedSide);
       form.append("firmware", file, file.name);
+      if (selectedProject) form.append("project", selectedProject);
 
       try {
         const response = await fetch("/api/flash", { method: "POST", body: form });
@@ -691,11 +915,18 @@
 
     resetButton.addEventListener("click", async () => {
       try {
-        const response = await fetch("/api/reset", { method: "POST" });
+        const request = { method: "POST" };
+        if (selectedProject) {
+          const form = new FormData();
+          form.append("project", selectedProject);
+          request.body = form;
+        }
+        const response = await fetch("/api/reset", request);
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
         renderState(result);
-        appendLog("L/R 成功計數已清除");
+        const resetProject = projects.length > 1 ? currentProject() : null;
+        appendLog(resetProject ? `${projectLabel(resetProject)}：L/R 成功計數已清除` : "L/R 成功計數已清除");
       } catch (error) {
         appendLog(networkHint(error), "error");
         try {
