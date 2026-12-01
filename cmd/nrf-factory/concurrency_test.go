@@ -108,7 +108,7 @@ func TestConcurrentOperationsAreMutuallyExclusive(t *testing.T) {
 		return []raceRequest{
 			{"flash", "L", flashRequest(t, "L", "left.hex", ":00000001FF\n")},
 			{"flash", "R", flashRequest(t, "R", "right.hex", ":00000001FF\n")},
-			{"tool", "", toolRequest(t, "nrfutil", "fake-binary")},
+			{"tool", "", toolRequest(t, "nrfutil", fakeToolBinary())},
 			{"install", "", httptest.NewRequest(http.MethodPost, "/api/install-device", nil)},
 			{"reset", "", httptest.NewRequest(http.MethodPost, "/api/reset", nil)},
 			{"reset", "", httptest.NewRequest(http.MethodPost, "/api/reset", nil)},

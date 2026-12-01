@@ -18,7 +18,7 @@ func TestToolUploadResponseIsNotBusy(t *testing.T) {
 	}
 
 	recorder := httptest.NewRecorder()
-	application.handleTool(recorder, toolRequest(t, "nrfutil", "fake-binary"))
+	application.handleTool(recorder, toolRequest(t, "nrfutil", fakeToolBinary()))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())

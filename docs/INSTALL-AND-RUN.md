@@ -11,7 +11,7 @@ nRF Factory 執行檔本身**不內嵌** Nordic / SEGGER 工具（授權限制�
 
 ## A. 安裝 toolchain
 
-> nrfutil 已內附於 release（`3rd/nrfutil` / `3rd/nrfutil.exe`），程式啟動會自動採用，通常**不需**手動安裝 nrfutil core。但仍需依 A.2 安裝 `device` 子命令（可用畫面上的「安裝 device 命令」按鈕），並依 A.3 安裝 SEGGER J-Link。若要改用自己的 nrfutil，設環境變數 `NRFUTIL_PATH` 或用畫面上的選取項目指定。
+> nrfutil 已內附於 release（`3rd/nrfutil` / `3rd/nrfutil.exe`），程式啟動會自動採用，通常**不需**手動安裝 nrfutil core。但仍需依 A.2 安裝 `device` 子命令（可用畫面上的「安裝 device 命令」按鈕），並依 A.3 安裝 SEGGER J-Link。若要改用自己的 nrfutil，設環境變數 `NRFUTIL_PATH` 或用畫面上的選取項目指定。畫面上傳的檔案必須是本平台的執行檔，程式把它存放在程式專用的暫存目錄，程式結束時刪除；強制結束時可能留下，可以手動刪除暫存目錄下 nrf-factory-tool 開頭的目錄。
 
 ### A.1 已驗證版本
 
@@ -253,6 +253,7 @@ nrfutil 燒錄時不輸出進度，所以燒錄進行中的按鈕會顯示已經
 |------|----------|------|
 | 狀態紅：找不到 nrfutil | 未安裝或未進 PATH | 依 A.2 節安裝；或設定 `NRFUTIL_PATH` |
 | 狀態紅：缺少 device command | 只裝了 core | `nrfutil install device` |
+| 指定 nrfutil 時出現「不是 nrfutil 執行檔」 | 上傳的不是本平台的執行檔，例如腳本、捷徑或另一個平台的 nrfutil | 改選本平台的 nrfutil（Windows 為 nrfutil.exe）；或設定 `NRFUTIL_PATH` |
 | 狀態紅：找不到 J-Link | 未裝 J-Link Software | 依 A.3 節安裝並確認 PATH |
 | 燒錄失敗：找不到 J-Link | USB 未接或驅動異常 | 重新插拔、以 `nrfutil device list --traits jlink` 檢查 |
 | 燒錄失敗：找到多個 J-Link | 同時接了兩顆以上 probe | 只留一顆再燒 |
