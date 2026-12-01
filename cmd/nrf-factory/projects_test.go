@@ -23,7 +23,7 @@ func writeProject(t *testing.T, root, id, content string) {
 func TestLoadProjectsSortsAndIgnoresFoldersWithoutProfile(t *testing.T) {
 	root := t.TempDir()
 	writeProject(t, root, "zeta-board", `{"schema":1,"name":"  Zeta 測試板  "}`)
-	writeProject(t, root, "alpha_1.0", `{"schema":1,"name":"Alpha","future":{"x":[1,2]}}`)
+	writeProject(t, root, "alpha_1.0", `{"schema":1,"name":"Alpha"}`)
 	if err := os.Mkdir(filepath.Join(root, "no-profile"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +57,12 @@ func TestLoadProjectsWarnsAndSkipsInvalidProfiles(t *testing.T) {
 		{"too-big", `{"schema":1,"name":"Big","pad":"` + strings.Repeat("x", projectFileLimit) + `"}`, "64 KiB"},
 		{"-leading-dash", `{"schema":1,"name":"Dash"}`, "資料夾名稱"},
 		{strings.Repeat("a", 65), `{"schema":1,"name":"Long id"}`, "資料夾名稱"},
+		{"future-field", `{"schema":1,"name":"Future","future":{"x":[1,2]}}`, "含有未知的欄位"},
+		{"misspelled-side", `{"schema":1,"name":"Typo","sides":{"rules":[{"type":"text","left":"L","right":"R"}]}}`, "含有未知的欄位"},
+		{"capital-side", `{"schema":1,"name":"Caps","side":{"rules":[{"type":"text","left":"L","right":"R"}]},"Side":null}`, "含有未知的欄位"},
+		{"dup-side-null", `{"schema":1,"name":"DupNull","side":{"rules":[{"type":"text","left":"L","right":"R"}]},"side":null}`, "含有重複的欄位"},
+		{"dup-side-rule", `{"schema":1,"name":"DupRule","side":{"rules":[{"type":"text","left":"L","right":"R"}]},"side":{"rules":[{"type":"text","left":"LEFT","right":"RIGHT"}]}}`, "含有重複的欄位"},
+		{"dup-name", `{"schema":1,"name":"First","name":"Second"}`, "含有重複的欄位"},
 	}
 
 	root := t.TempDir()
@@ -162,7 +168,7 @@ func TestLoadProjectsSkipsSymlinkedFolder(t *testing.T) {
 	if want := []project{{id: "good", name: "Good"}}; !reflect.DeepEqual(projects, want) {
 		t.Fatalf("projects = %+v, want %+v", projects, want)
 	}
-	want := projectWarning("linked-folder", "資料夾是符號連結，已略過")
+	want := projectWarning("linked-folder", "資料夾是連結（符號連結或 junction），已略過")
 	if !reflect.DeepEqual(warnings, []string{want}) {
 		t.Fatalf("warnings = %q, want %q", warnings, want)
 	}
@@ -173,6 +179,113 @@ func TestLoadProjectsNameLengthCountsRunes(t *testing.T) {
 	writeProject(t, root, "forty", `{"schema":1,"name":"`+strings.Repeat("名", 40)+`"}`)
 	projects, warnings := loadProjects(root)
 	if len(projects) != 1 || len(warnings) != 0 {
+		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
+	}
+}
+
+func TestLoadProjectsSideRules(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "with-side", `{"schema":1,"name":"Side","side":{"rules":[
+		{"type":"text","left":"SIDE=L\u0000","right":"SIDE=Rÿ"},
+		{"type":"bytes","address":"0x1000","left":"4c","right":"52AA"},
+		{"type":"bytes","address":"4096","left":"00","right":"01"}]}}`)
+	writeProject(t, root, "null-side", `{"schema":1,"name":"Null","side":null}`)
+	writeProject(t, root, "no-side", `{"schema":1,"name":"None"}`)
+
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %q", warnings)
+	}
+	want := []project{
+		{id: "no-side", name: "None"},
+		{id: "null-side", name: "Null"},
+		{id: "with-side", name: "Side", side: []sideRule{
+			{kind: sideRuleText, left: []byte("SIDE=L\x00"), right: []byte("SIDE=R\xff")},
+			{kind: sideRuleBytes, address: 0x1000, left: []byte{0x4C}, right: []byte{0x52, 0xAA}},
+			{kind: sideRuleBytes, address: 4096, left: []byte{0x00}, right: []byte{0x01}},
+		}},
+	}
+	if !reflect.DeepEqual(projects, want) {
+		t.Fatalf("projects = %+v, want %+v", projects, want)
+	}
+}
+
+func TestLoadProjectsRejectsInvalidSideRules(t *testing.T) {
+	rule := `{"type":"bytes","address":"0x10","left":"01","right":"02"}`
+	cases := map[string]string{
+		"unknown-type":  `{"rules":[{"type":"regex","left":"a","right":"b"}]}`,
+		"empty-rules":   `{"rules":[]}`,
+		"no-rules":      `{}`,
+		"too-many":      `{"rules":[` + strings.TrimSuffix(strings.Repeat(rule+",", 9), ",") + `]}`,
+		"bad-hex":       `{"rules":[{"type":"bytes","address":"0x10","left":"0G","right":"02"}]}`,
+		"odd-hex":       `{"rules":[{"type":"bytes","address":"0x10","left":"012","right":"02"}]}`,
+		"empty-hex":     `{"rules":[{"type":"bytes","address":"0x10","left":"","right":"02"}]}`,
+		"long-hex":      `{"rules":[{"type":"bytes","address":"0x10","left":"` + strings.Repeat("00", 65) + `","right":"02"}]}`,
+		"same-bytes":    `{"rules":[{"type":"bytes","address":"0x10","left":"0a","right":"0A"}]}`,
+		"same-text":     `{"rules":[{"type":"text","left":"X","right":"X"}]}`,
+		"wide-text":     `{"rules":[{"type":"text","left":"Ā","right":"R"}]}`,
+		"cjk-text":      `{"rules":[{"type":"text","left":"左","right":"R"}]}`,
+		"long-text":     `{"rules":[{"type":"text","left":"` + strings.Repeat("a", 65) + `","right":"R"}]}`,
+		"empty-text":    `{"rules":[{"type":"text","left":"","right":"R"}]}`,
+		"bad-address":   `{"rules":[{"type":"bytes","address":"0xZZ","left":"01","right":"02"}]}`,
+		"big-address":   `{"rules":[{"type":"bytes","address":"0x100000000","left":"01","right":"02"}]}`,
+		"no-address":    `{"rules":[{"type":"bytes","left":"01","right":"02"}]}`,
+		"number-addr":   `{"rules":[{"type":"bytes","address":16,"left":"01","right":"02"}]}`,
+		"side-string":   `"L"`,
+		"rules-object":  `{"rules":{"type":"text"}}`,
+		"second-broken": `{"rules":[` + rule + `,{"type":"text","left":"a","right":"a"}]}`,
+		"bytes-prefix":  `{"rules":[{"type":"bytes","address":"0x10","left":"4c","right":"4c52"}]}`,
+		"bytes-prefix2": `{"rules":[{"type":"bytes","address":"0x10","left":"4C5200","right":"4c52"}]}`,
+		"text-contains": `{"rules":[{"type":"text","left":"SIDE=L","right":"XSIDE=LX"}]}`,
+		"text-inside":   `{"rules":[{"type":"text","left":"ABSIDE","right":"SIDE"}]}`,
+	}
+
+	root := t.TempDir()
+	eight := strings.TrimSuffix(strings.Repeat(rule+",", sideRulesMax), ",")
+	writeProject(t, root, "good", `{"schema":1,"name":"Good","side":{"rules":[`+eight+`]}}`)
+	for id, side := range cases {
+		writeProject(t, root, id, `{"schema":1,"name":"N","side":`+side+`}`)
+	}
+
+	projects, warnings := loadProjects(root)
+	if len(projects) != 1 || projects[0].id != "good" || len(projects[0].side) != sideRulesMax {
+		t.Fatalf("projects = %+v", projects)
+	}
+	if len(warnings) != len(cases) {
+		t.Fatalf("got %d warnings, want %d: %q", len(warnings), len(cases), warnings)
+	}
+	for id := range cases {
+		want := projectWarning(id, "side 規則不合規定")
+		found := false
+		for _, warning := range warnings {
+			if warning == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no warning %q in %q", want, warnings)
+		}
+	}
+}
+
+func TestLoadProjectsAcceptsUTF8BOM(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "bom", "\xEF\xBB\xBF"+`{"schema":1,"name":"BOM","side":{"rules":[{"type":"text","left":"SIDE=L","right":"SIDE=R"}]}}`)
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 || len(projects) != 1 || projects[0].name != "BOM" || len(projects[0].side) != 1 {
+		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
+	}
+}
+
+func TestLoadProjectsExampleProfile(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "examples", "project.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeProject(t, root, "example", string(data))
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 || len(projects) != 1 || len(projects[0].side) != 2 {
 		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
 	}
 }

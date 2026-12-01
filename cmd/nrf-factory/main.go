@@ -62,7 +62,18 @@ var (
 var (
 	jlinkSettleWait = 6 * time.Second
 	jlinkSettlePoll = 500 * time.Millisecond
+	// After a forced stop the probe still lists but cannot be opened for about
+	// 5 seconds (measured), then drops off the list for up to about 4 seconds;
+	// a var so tests can shorten it.
+	jlinkOpenRetryWait = 15 * time.Second
 )
+
+const programOutputTail = 64 << 10
+
+var probeOpenFailures = []string{
+	"cannot connect to the probe/programmer",
+	"no emulator with connection info",
+}
 
 //go:embed web/index.html
 var webFiles embed.FS
@@ -77,7 +88,9 @@ type app struct {
 	projectWarnings []string
 	// busy is the single, app-wide mutual exclusion flag: there is one J-Link,
 	// so it is shared by every project.
-	busy        bool
+	busy bool
+	// Handlers release twice (normal path, then a deferred guard), so a release must match busyGen or it frees a later holder.
+	busyGen     uint64
 	command     string
 	run         commandRunner
 	probe       func(string) toolStatus
@@ -114,10 +127,11 @@ type projectCounts struct {
 }
 
 type projectState struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	LeftCount  int    `json:"leftCount"`
-	RightCount int    `json:"rightCount"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	LeftCount     int    `json:"leftCount"`
+	RightCount    int    `json:"rightCount"`
+	SideDetection bool   `json:"sideDetection"`
 }
 
 type snapshot struct {
@@ -171,12 +185,7 @@ func (a *app) setProjects(projects []project, warnings []string) {
 	}
 }
 
-// findProjectLocked returns the index of the project with the given id, or of
-// the first project when id is empty. The caller holds a.mu.
 func (a *app) findProjectLocked(id string) (int, bool) {
-	if id == "" {
-		return 0, true
-	}
 	for i := range a.projects {
 		if a.projects[i].id == id {
 			return i, true
@@ -185,15 +194,22 @@ func (a *app) findProjectLocked(id string) (int, bool) {
 	return 0, false
 }
 
-// lookupProject resolves a requested project id; see findProjectLocked.
-func (a *app) lookupProject(id string) (project, bool) {
+// The id may be omitted only while there is a single project; otherwise the
+// request could land on the wrong project's side rules.
+func (a *app) lookupProject(id string) (project, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if id == "" {
+		if len(a.projects) != 1 {
+			return project{}, "請指定專案"
+		}
+		return a.projects[0].project, ""
+	}
 	i, ok := a.findProjectLocked(id)
 	if !ok {
-		return project{}, false
+		return project{}, "未知的專案"
 	}
-	return a.projects[i].project, true
+	return a.projects[i].project, ""
 }
 
 // opContext bounds one nrfutil operation. It is detached from the HTTP request
@@ -215,6 +231,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("/api/state", a.handleState)
 	mux.HandleFunc("/api/reset", a.handleReset)
 	mux.HandleFunc("/api/flash", a.handleFlash)
+	mux.HandleFunc("/api/inspect", a.handleInspect)
 	mux.HandleFunc("/api/tool", a.handleTool)
 	mux.HandleFunc("/api/install-device", a.handleInstallDevice)
 	mux.HandleFunc("/api/detect", a.handleDetect)
@@ -327,10 +344,9 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// An absent or empty project means the first project in the list.
-	target, ok := a.lookupProject(r.FormValue("project"))
-	if !ok {
-		writeError(w, http.StatusBadRequest, "未知的專案")
+	target, problem := a.lookupProject(r.FormValue("project"))
+	if problem != "" {
+		writeError(w, http.StatusBadRequest, problem)
 		return
 	}
 
@@ -345,6 +361,22 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	if !strings.EqualFold(filepath.Ext(displayName), ".hex") {
 		writeError(w, http.StatusBadRequest, "第一版只支援 .hex 韌體")
 		return
+	}
+
+	if len(target.side) > 0 {
+		result := inspectSide(firmware, target.side)
+		if result.Status != sideStatusDetected {
+			writeError(w, http.StatusBadRequest, result.Message)
+			return
+		}
+		if result.Side != side {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("韌體內容判定為 %s 側，與選擇的 %s 側不符", result.Side, side))
+			return
+		}
+		if _, err := firmware.Seek(0, io.SeekStart); err != nil {
+			writeError(w, http.StatusInternalServerError, "無法讀取韌體檔案")
+			return
+		}
 	}
 
 	temp, err := os.CreateTemp("", "nrf-factory-*.hex")
@@ -366,13 +398,14 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !a.beginFlash() {
+	gen, ok := a.beginFlash()
+	if !ok {
 		writeError(w, http.StatusConflict, "已有燒錄工作進行中")
 		return
 	}
 	// finishProjectFlash clears busy on the normal path; this idempotent safety net
 	// keeps a panic between here and there from wedging busy at true forever.
-	defer a.clearBusy()
+	defer a.clearBusy(gen)
 
 	stream := newEventWriter(w)
 	startMessage := fmt.Sprintf("%s 側：準備燒錄 %s", side, displayName)
@@ -380,6 +413,9 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		startMessage = target.name + " · " + startMessage
 	}
 	_ = stream.event("info", startMessage, false, false, nil)
+	if len(target.side) > 0 {
+		_ = stream.event("info", fmt.Sprintf("韌體內容判定為 %s 側", side), false, false, nil)
+	}
 
 	// Hardware writes must finish once started. a.busy prevents re-entry,
 	// while the timeout still places an upper bound on the operation.
@@ -389,7 +425,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	_ = stream.flushPending()
 
 	success := err == nil
-	state := a.finishProjectFlash(target.id, side, success)
+	state := a.finishProjectFlash(gen, target.id, side, success)
 	if success {
 		_ = stream.event("success", fmt.Sprintf("%s 側燒錄成功", side), true, true, &state)
 		return
@@ -405,6 +441,40 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	_ = stream.event("error", message, true, false, &state)
 }
 
+// handleInspect never touches busy or the stopping flag: it only reads the
+// upload and never reaches nrfutil.
+func (a *app) handleInspect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+		writeError(w, http.StatusBadRequest, "韌體上傳失敗或檔案過大")
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+
+	target, problem := a.lookupProject(r.FormValue("project"))
+	if problem != "" {
+		writeError(w, http.StatusBadRequest, problem)
+		return
+	}
+
+	firmware, _, err := r.FormFile("firmware")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "請選擇韌體檔案")
+		return
+	}
+	defer firmware.Close()
+
+	writeJSON(w, http.StatusOK, inspectSide(firmware, target.side))
+}
+
 // handleTool accepts an uploaded nrfutil executable, stores it, points the app
 // at it, and re-runs preflight so the status reflects the new tool.
 func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
@@ -413,11 +483,12 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if !a.beginFlash() {
+	gen, ok := a.beginFlash()
+	if !ok {
 		writeError(w, http.StatusConflict, "工作進行中，無法設定工具")
 		return
 	}
-	defer a.clearBusy()
+	defer a.clearBusy(gen)
 
 	r.Body = http.MaxBytesReader(w, r.Body, toolUploadBytes)
 	if err := r.ParseMultipartForm(toolUploadBytes); err != nil {
@@ -450,10 +521,11 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 	// Release busy before the snapshot is written, so the response reports the
 	// idle state the server is actually in; the deferred clearBusy still covers
 	// the early returns above.
-	a.busy = false
+	a.releaseBusyLocked(gen)
+	state := a.snapshotLocked()
 	a.mu.Unlock()
 
-	writeJSON(w, http.StatusOK, a.currentSnapshot())
+	writeJSON(w, http.StatusOK, state)
 }
 
 // handleInstallDevice streams `nrfutil install device` to the client and
@@ -464,13 +536,14 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if !a.beginFlash() {
+	gen, ok := a.beginFlash()
+	if !ok {
 		writeError(w, http.StatusConflict, "已有工作進行中")
 		return
 	}
 	// The post-install probe below clears busy on the normal path; this
 	// idempotent safety net keeps a panic from wedging busy at true forever.
-	defer a.clearBusy()
+	defer a.clearBusy(gen)
 
 	command := a.currentCommand()
 	stream := newEventWriter(w)
@@ -481,20 +554,24 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 	runErr := a.run(ctx, command, []string{"install", "device"}, stream)
 	_ = stream.flushPending()
 
+	var state snapshot
 	if errors.Is(ctx.Err(), context.Canceled) {
 		// A forced stop is ending the process; skip the slow re-probe so the
 		// handler returns inside the abort grace period.
-		a.clearBusy()
+		a.mu.Lock()
+		a.releaseBusyLocked(gen)
+		state = a.snapshotLocked()
+		a.mu.Unlock()
 	} else {
 		status := a.probe(command)
 		a.mu.Lock()
 		a.toolReady = status.ready
 		a.deviceReady = status.deviceReady
 		a.toolMessage = status.message
-		a.busy = false
+		a.releaseBusyLocked(gen)
+		state = a.snapshotLocked()
 		a.mu.Unlock()
 	}
-	state := a.currentSnapshot()
 
 	if runErr == nil {
 		_ = stream.event("success", "device 命令安裝完成", true, true, &state)
@@ -536,11 +613,12 @@ func (a *app) handleDetect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if !a.beginFlash() {
+	gen, ok := a.beginFlash()
+	if !ok {
 		writeError(w, http.StatusConflict, "工作進行中，無法偵測")
 		return
 	}
-	defer a.clearBusy()
+	defer a.clearBusy(gen)
 
 	command := a.currentCommand()
 	ctx, cancel := a.opContext(30 * time.Second)
@@ -663,59 +741,139 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		return parseJLinkSerials(discovery.Bytes())
 	}
 
-	serials, err := listJLinks()
-	if err != nil {
-		return err
+	waitForOneJLink := func() (string, error) {
+		serials, err := listJLinks()
+		if err != nil {
+			return "", err
+		}
+		if len(serials) == 0 {
+			// Zero probes is a legal transient right after a forced stop: wait a
+			// bounded time for the probe to re-enumerate.
+			_, _ = io.WriteString(output, "找不到 J-Link，等待重新列舉…\n")
+			start := time.Now()
+			timer := time.NewTimer(jlinkSettlePoll)
+			defer timer.Stop()
+			for len(serials) == 0 {
+				select {
+				case <-ctx.Done():
+					return "", fmt.Errorf("無法列舉 J-Link: %w", ctx.Err())
+				case <-timer.C:
+				}
+				serials, err = listJLinks()
+				if err != nil {
+					return "", err
+				}
+				if len(serials) == 0 && time.Since(start) >= jlinkSettleWait {
+					return "", errors.New("找不到 J-Link")
+				}
+				timer.Reset(jlinkSettlePoll)
+			}
+		}
+		if len(serials) > 1 {
+			return "", fmt.Errorf("找到多個 J-Link，請只保留一個：%s", strings.Join(serials, ", "))
+		}
+		return serials[0], nil
 	}
-	if len(serials) == 0 {
-		// Zero probes is a legal transient right after a forced stop: wait a
-		// bounded time for the probe to re-enumerate.
-		_, _ = io.WriteString(output, "找不到 J-Link，等待重新列舉…\n")
-		start := time.Now()
+
+	var openFailedSince time.Time
+	var shownSerial string
+	for {
+		serial, err := waitForOneJLink()
+		if err != nil {
+			return err
+		}
+		if serial != shownSerial {
+			_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
+			shownSerial = serial
+		}
+		args := []string{
+			"device", "program",
+			"--serial-number", serial,
+			"--firmware", firmwarePath,
+			"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM",
+		}
+		retrying := !openFailedSince.IsZero()
+		var tail tailBuffer
+		programOutput := io.MultiWriter(&tail, output)
+		if retrying {
+			programOutput = &tail
+		}
+		err = a.run(ctx, command, args, programOutput)
+		showHeld := func() {
+			if retrying {
+				_, _ = output.Write(tail.buf)
+			}
+		}
+		if err == nil {
+			showHeld()
+			return nil
+		}
+		if ctx.Err() != nil || !probeOpenFailed(tail.buf) {
+			showHeld()
+			return fmt.Errorf("nrfutil program: %w", err)
+		}
+		if !retrying {
+			openFailedSince = time.Now()
+			_, _ = io.WriteString(output, "J-Link 尚未就緒，等待後重試…\n")
+		} else if time.Since(openFailedSince) >= jlinkOpenRetryWait {
+			showHeld()
+			return &probeOpenError{err: err}
+		}
 		timer := time.NewTimer(jlinkSettlePoll)
-		defer timer.Stop()
-		for len(serials) == 0 {
-			select {
-			case <-ctx.Done():
-				return fmt.Errorf("無法列舉 J-Link: %w", ctx.Err())
-			case <-timer.C:
-			}
-			serials, err = listJLinks()
-			if err != nil {
-				return err
-			}
-			if len(serials) == 0 && time.Since(start) >= jlinkSettleWait {
-				return errors.New("找不到 J-Link")
-			}
-			timer.Reset(jlinkSettlePoll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("nrfutil program: %w", ctx.Err())
+		case <-timer.C:
 		}
 	}
-	if len(serials) > 1 {
-		return fmt.Errorf("找到多個 J-Link，請只保留一個：%s", strings.Join(serials, ", "))
-	}
-
-	serial := serials[0]
-	_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
-	args := []string{
-		"device", "program",
-		"--serial-number", serial,
-		"--firmware", firmwarePath,
-		"--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ,reset=RESET_SYSTEM",
-	}
-	if err := a.run(ctx, command, args, output); err != nil {
-		return fmt.Errorf("nrfutil program: %w", err)
-	}
-	return nil
 }
 
-func (a *app) beginFlash() bool {
+// A retry runs the same program step an operator would rerun by hand, so it
+// stays safe even if nrfutil prints one of these after a write has started.
+func probeOpenFailed(output []byte) bool {
+	text := strings.ToLower(string(output))
+	for _, phrase := range probeOpenFailures {
+		if strings.Contains(text, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+type probeOpenError struct {
+	err error
+}
+
+func (e *probeOpenError) Error() string {
+	return "J-Link 無法連線，請確認連接後再試一次"
+}
+
+func (e *probeOpenError) Unwrap() error {
+	return e.err
+}
+
+type tailBuffer struct {
+	buf []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - programOutputTail; over > 0 {
+		t.buf = t.buf[:copy(t.buf, t.buf[over:])]
+	}
+	return len(p), nil
+}
+
+func (a *app) beginFlash() (uint64, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.busy || a.stopping {
-		return false
+		return 0, false
 	}
+	a.busyGen++
 	a.busy = true
-	return true
+	return a.busyGen, true
 }
 
 // stopAccepting refuses every operation that has not started yet. main calls it
@@ -727,10 +885,11 @@ func (a *app) stopAccepting() {
 	a.mu.Unlock()
 }
 
-// finishProjectFlash credits a success to the given project's side (an empty
-// id means the first project) and releases busy.
-func (a *app) finishProjectFlash(projectID, side string, success bool) snapshot {
+// finishProjectFlash credits a success to the given project's side and
+// releases busy.
+func (a *app) finishProjectFlash(gen uint64, projectID, side string, success bool) snapshot {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	if success {
 		if i, ok := a.findProjectLocked(projectID); ok {
 			if side == "L" {
@@ -740,9 +899,8 @@ func (a *app) finishProjectFlash(projectID, side string, success bool) snapshot 
 			}
 		}
 	}
-	a.busy = false
-	a.mu.Unlock()
-	return a.currentSnapshot()
+	a.releaseBusyLocked(gen)
+	return a.snapshotLocked()
 }
 
 func (a *app) isBusy() bool {
@@ -751,10 +909,16 @@ func (a *app) isBusy() bool {
 	return a.busy
 }
 
-func (a *app) clearBusy() {
+func (a *app) clearBusy(gen uint64) {
 	a.mu.Lock()
-	a.busy = false
+	a.releaseBusyLocked(gen)
 	a.mu.Unlock()
+}
+
+func (a *app) releaseBusyLocked(gen uint64) {
+	if a.busyGen == gen {
+		a.busy = false
+	}
 }
 
 func (a *app) currentCommand() string {
@@ -766,6 +930,10 @@ func (a *app) currentCommand() string {
 func (a *app) currentSnapshot() snapshot {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.snapshotLocked()
+}
+
+func (a *app) snapshotLocked() snapshot {
 	state := snapshot{
 		Projects:    make([]projectState, len(a.projects)),
 		Busy:        a.busy,
@@ -776,7 +944,7 @@ func (a *app) currentSnapshot() snapshot {
 		Version:     version,
 	}
 	for i, p := range a.projects {
-		state.Projects[i] = projectState{ID: p.id, Name: p.name, LeftCount: p.leftCount, RightCount: p.rightCount}
+		state.Projects[i] = projectState{ID: p.id, Name: p.name, LeftCount: p.leftCount, RightCount: p.rightCount, SideDetection: len(p.side) > 0}
 		state.LeftCount += p.leftCount
 		state.RightCount += p.rightCount
 	}
