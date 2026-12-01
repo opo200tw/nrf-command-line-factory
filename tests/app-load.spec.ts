@@ -43,6 +43,32 @@ test.describe("app load", () => {
     await expect(page.locator("#installButton")).toBeDisabled();
   });
 
+  test("puts nRF Util setup and device detection above the firmware picker", async ({ page }) => {
+    await gotoApp(page);
+
+    // Visible controls, top to bottom. #toolFile and #firmware are hidden
+    // inputs, so their wrapping labels stand in for them.
+    const order = [
+      'label[for="toolFile"]',
+      "#detectButton",
+      'label.file-drop[for="firmware"]',
+      "#flashButton",
+    ];
+    const tops: number[] = [];
+    for (const selector of order) {
+      const box = await page.locator(selector).boundingBox();
+      expect(box, `${selector} should be laid out`).not.toBeNull();
+      tops.push(box!.y);
+    }
+    expect(tops, order.join(" < ")).toEqual([...tops].sort((a, b) => a - b));
+    expect(new Set(tops).size, "no two controls share a row").toBe(order.length);
+
+    // Both setup blocks live in the same wrapper, which precedes the firmware input.
+    await expect(page.locator(".setup-block #toolFile")).toHaveCount(1);
+    await expect(page.locator(".setup-block #detectButton")).toHaveCount(1);
+    await expect(page.locator(".setup-block ~ label.file-drop #firmware")).toHaveCount(1);
+  });
+
   test("flash button starts disabled with the selected side in its label", async ({ page }) => {
     await gotoApp(page);
     await expect(page.locator("#flashButton")).toBeDisabled();

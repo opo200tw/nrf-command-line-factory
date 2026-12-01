@@ -341,10 +341,10 @@
     .detect-result.found { color: #13a777; }
     .detect-result.missing { color: var(--failure); }
 
-    .tool-setup {
-      margin-top: 30px;
-      padding-top: 22px;
-      border-top: 1px solid var(--line);
+    .setup-block {
+      margin-bottom: 28px;
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--line);
     }
 
     .tool-install {
@@ -462,6 +462,32 @@
         <h1 id="pageTitle">選側、載入、燒錄。</h1>
         <p class="lede">韌體只在本次燒錄期間暫存。選擇 L 或 R，確認檔名後開始作業。</p>
 
+        <div class="setup-block">
+          <div class="tool-setup">
+            <span class="label">nRF Util</span>
+            <label class="file-drop" for="toolFile">
+              <input id="toolFile" name="tool" type="file">
+              <span class="file-tag" aria-hidden="true">EXE</span>
+              <span class="file-copy">
+                <strong id="toolFileName">指定 nrfutil 執行檔</strong>
+                <span id="toolFileHint">選 nrfutil（Windows 為 nrfutil.exe）；不在 PATH 時用這裡指定</span>
+              </span>
+            </label>
+            <button id="installButton" class="secondary tool-install" type="button">安裝 device 命令</button>
+          </div>
+
+          <div class="detect-block">
+            <span class="label">待燒錄裝置</span>
+            <div class="detect-row">
+              <button id="detectButton" class="secondary detect-button" type="button">偵測裝置</button>
+              <span class="detect-status" role="status" aria-live="polite">
+                <span id="detectJLink" class="detect-result">J-Link：尚未偵測</span>
+                <span id="detectMCU" class="detect-result">MCU：尚未偵測</span>
+              </span>
+            </div>
+          </div>
+        </div>
+
         <label class="label" for="firmware">Firmware</label>
         <label class="file-drop" for="firmware">
           <input id="firmware" name="firmware" type="file" accept=".hex" required>
@@ -488,33 +514,9 @@
           </div>
         </div>
 
-        <div class="detect-block">
-          <span class="label">待燒錄裝置</span>
-          <div class="detect-row">
-            <button id="detectButton" class="secondary detect-button" type="button">偵測裝置</button>
-            <span class="detect-status" role="status" aria-live="polite">
-              <span id="detectJLink" class="detect-result">J-Link：尚未偵測</span>
-              <span id="detectMCU" class="detect-result">MCU：尚未偵測</span>
-            </span>
-          </div>
-        </div>
-
         <div class="actions">
           <button id="flashButton" class="primary" type="button" disabled>開始燒錄 L</button>
           <button id="resetButton" class="secondary" type="button">清除計數</button>
-        </div>
-
-        <div class="tool-setup">
-          <span class="label">nRF Util</span>
-          <label class="file-drop" for="toolFile">
-            <input id="toolFile" name="tool" type="file">
-            <span class="file-tag" aria-hidden="true">EXE</span>
-            <span class="file-copy">
-              <strong id="toolFileName">指定 nrfutil 執行檔</strong>
-              <span id="toolFileHint">選 nrfutil（Windows 為 nrfutil.exe）；不在 PATH 時用這裡指定</span>
-            </span>
-          </label>
-          <button id="installButton" class="secondary tool-install" type="button">安裝 device 命令</button>
         </div>
       </section>
 
