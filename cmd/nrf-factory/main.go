@@ -1478,9 +1478,14 @@ var executablePath = os.Executable
 // bundledNRFUtilDirs lists the 3rd/ folders shipped with the release: next to
 // the executable and one level up. The working directory is never searched,
 // because launching from a shared or download folder would otherwise run (and
-// un-quarantine) whatever 3rd/nrfutil someone left there.
+// un-quarantine) whatever 3rd/nrfutil someone left there. os.Executable does
+// not resolve symlinks on macOS, so a link in such a folder is resolved first.
 func bundledNRFUtilDirs() []string {
 	exe, err := executablePath()
+	if err != nil {
+		return nil
+	}
+	exe, err = filepath.EvalSymlinks(exe)
 	if err != nil {
 		return nil
 	}

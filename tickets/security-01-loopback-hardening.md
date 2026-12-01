@@ -10,7 +10,7 @@
 2026-12-01 實測確認上述攻擊面仍成立：帶外來 Origin 與 Host 的 POST 被接受；上傳的任意腳本被存成可執行檔並執行；預先放置的 symlink 目標被覆寫並被改成可執行。另外確認了三項審查沒寫到的：
 - 監聽位址參數接受對外位址，程式會在對外網卡上監聽；說明寫的是 loopback，但沒有限制。
 - 上傳工具的端點是 multipart 表單，跨站表單不需要 DNS rebinding 就能觸發。
-- 內附工具的搜尋路徑包含目前工作目錄下的 3rd 資料夾，從含有該資料夾的目錄啟動就會執行裡面的檔案，沒有雜湊檢查。
+- 內附工具的搜尋路徑曾包含目前工作目錄下的 3rd 資料夾，從含有該資料夾的目錄啟動就會執行裡面的檔案，沒有雜湊檢查；現已不再搜尋工作目錄，只找真實執行檔旁與上一層的 3rd（由修正 PR 48 處理）。
 
 ## 驗收條件
 - [ ] 每次啟動產生高熵 session token;所有變更型 API 驗證 token、精確 Origin 與精確 Host,拒絕 cross-site 與 Origin: null
@@ -20,6 +20,7 @@
 - [ ] NRFUTIL_PATH override 限定 developer mode 並在 UI 顯示非生產警告;正式版預設只接受已驗證 digest 的絕對路徑,找不到即 fail closed
 - [ ] 生產綁定 J-Link fixture serial allowlist;program 前做 identity preflight,不退回「任選唯一裝置」
 - [ ] 背景中 2026-12-01 實測補充的三項(監聽位址、跨站 multipart 表單、工作目錄下的 3rd 資料夾)各自決定處理方式並納入本清單
+- [x] 內附工具不再搜尋工作目錄下的 3rd 資料夾(PR 48)
 - [ ] CSP 補 frame-ancestors none、object-src none、base-uri none
 - [x] 所有外部文字只用 textContent(2026-12-01 確認不成立:前端已只用 textContent 輸出,沒有 HTML 注入點)
 
