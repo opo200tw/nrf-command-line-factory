@@ -21,7 +21,28 @@ export type AppState = {
   toolMessage: string;
   command: string;
   version: string;
+  // Per-project counters; absent in older backends (UI falls back to the
+  // top-level leftCount/rightCount, which are the sum across projects).
+  projects?: ProjectState[];
+  projectWarnings?: string[];
 };
+
+export type ProjectState = {
+  id: string;
+  name: string;
+  leftCount: number;
+  rightCount: number;
+};
+
+// One entry of AppState.projects; counters default to zero.
+export function projectState(
+  id: string,
+  name: string,
+  leftCount = 0,
+  rightCount = 0,
+): ProjectState {
+  return { id, name, leftCount, rightCount };
+}
 
 // Mirror of the Go `apiEvent` struct emitted line-by-line by /api/flash and
 // /api/install-device (NDJSON: one JSON object per line).
