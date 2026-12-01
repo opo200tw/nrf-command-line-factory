@@ -58,7 +58,7 @@ func TestProgramWaitsForJLinkToReEnumerate(t *testing.T) {
 	application := newApp("nrfutil", runner.run, true, "ready")
 
 	var output bytes.Buffer
-	if err := application.program(context.Background(), &output, "app.hex"); err != nil {
+	if err := application.program(context.Background(), &output, "app.hex", false); err != nil {
 		t.Fatalf("program: %v", err)
 	}
 	if got := runner.listN.Load(); got != 3 {
@@ -80,7 +80,7 @@ func TestProgramGivesUpWhenJLinkNeverReturns(t *testing.T) {
 
 	var output bytes.Buffer
 	start := time.Now()
-	err := application.program(context.Background(), &output, "app.hex")
+	err := application.program(context.Background(), &output, "app.hex", false)
 	elapsed := time.Since(start)
 	if err == nil || err.Error() != "找不到 J-Link" {
 		t.Fatalf("err = %v, want 找不到 J-Link", err)
@@ -101,7 +101,7 @@ func TestProgramStopsWaitingWhenSeveralJLinksAppear(t *testing.T) {
 	runner := &scriptedListRunner{lists: []string{zeroDevices, twoJLinks, oneJLink}}
 	application := newApp("nrfutil", runner.run, true, "ready")
 
-	err := application.program(context.Background(), io.Discard, "app.hex")
+	err := application.program(context.Background(), io.Discard, "app.hex", false)
 	if err == nil || !strings.Contains(err.Error(), "多個") {
 		t.Fatalf("err = %v, want the multiple J-Link error", err)
 	}
@@ -119,7 +119,7 @@ func TestProgramRejectsSeveralJLinksImmediately(t *testing.T) {
 	application := newApp("nrfutil", runner.run, true, "ready")
 
 	var output bytes.Buffer
-	err := application.program(context.Background(), &output, "app.hex")
+	err := application.program(context.Background(), &output, "app.hex", false)
 	if err == nil || !strings.Contains(err.Error(), "多個") {
 		t.Fatalf("err = %v, want the multiple J-Link error", err)
 	}
@@ -136,7 +136,7 @@ func TestProgramListFailureIsNotRetried(t *testing.T) {
 	runner := &scriptedListRunner{lists: []string{oneJLink}, listErr: errors.New("exit status 1")}
 	application := newApp("nrfutil", runner.run, true, "ready")
 
-	err := application.program(context.Background(), io.Discard, "app.hex")
+	err := application.program(context.Background(), io.Discard, "app.hex", false)
 	if err == nil || !strings.Contains(err.Error(), "無法列舉 J-Link") {
 		t.Fatalf("err = %v, want the list failure", err)
 	}
@@ -159,7 +159,7 @@ func TestProgramWaitEndsWhenContextIsCanceled(t *testing.T) {
 	time.AfterFunc(50*time.Millisecond, cancel)
 
 	start := time.Now()
-	err := application.program(ctx, io.Discard, "app.hex")
+	err := application.program(ctx, io.Discard, "app.hex", false)
 	elapsed := time.Since(start)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)

@@ -97,7 +97,7 @@ make package    # 承上，另外把各平台打包成 zip 並寫出 dist/SHA256
 | `nrf-factory-windows-amd64.exe` | Windows 10/11 x64（主目標） |
 | `nrf-factory-darwin-arm64` | macOS Apple Silicon |
 
-`make package` 會為每個平台產出 `dist/nrf-factory-<version>-<os>-<arch>.zip`（內含 `dist/` 執行檔、`CHANGELOG.md`、`docs/INSTALL-AND-RUN.md`），以及對應的 `dist/SHA256SUMS`。
+`make package` 會為每個平台產出 `dist/nrf-factory-<version>-<os>-<arch>.zip`（內含 `dist/` 執行檔、`3rd/` 的內附 nrfutil、`CHANGELOG.md`、`docs/INSTALL-AND-RUN.md`、`docs/PROJECT-PROFILES.md`、`examples/project.example.json`），以及對應的 `dist/SHA256SUMS`。
 
 建置會用 `-ldflags -X` 把版本注入執行檔（`main.version` / `main.commit` / `main.date`），版本字串取自 `git describe --tags --always --dirty`；執行 `<binary> -version` 會印出目前版本。
 
@@ -137,7 +137,7 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 1. 綁定 `127.0.0.1` 隨機 port（不對外網開放），主控台印出 `nRF Factory: http://127.0.0.1:<port>`。
 2. 找到 Chrome / Edge / Chromium / Brave 其一時，開獨立 app 視窗（專用 profile）；找不到時退回開系統預設瀏覽器分頁。
 3. 關閉 app 視窗 → 服務自動停止；Ctrl+C 亦停止服務並關閉該 app 視窗。
-4. 燒錄進行中關窗或按一次 Ctrl+C：等燒完才停止，結束碼 0，期間不再接受新的作業。再按一次 Ctrl+C 為強制停止：中止 nrfutil 及其子行程、刪除暫存韌體，結束碼 1；目標可能只寫入一部分，需重新燒錄。強制停止後 J-Link 會短暫從列舉中消失（實測 macOS 約 1 秒、Windows 約 4 秒，發生在停止後約 5 秒），不需拔插。燒錄開始時若列舉不到 J-Link，程式會自動重試列舉、最多等約 6 秒再繼續，所以真的沒接 J-Link 時要多等這幾秒才回報「找不到 J-Link」。強制停止後的頭幾秒 J-Link 列舉得到但連不上，這時燒錄會自動重試，畫面顯示「J-Link 尚未就緒，等待後重試…」；約 15 秒後仍連不上就回報錯誤（期間 J-Link 若又重新列舉，會再多等幾秒）。其他種類的燒錄失敗不會自動重試，重燒即可。
+4. 燒錄進行中關窗或按一次 Ctrl+C：等燒完才停止，結束碼 0，期間不再接受新的作業。再按一次 Ctrl+C 為強制停止：中止 nrfutil 及其子行程、刪除暫存韌體，結束碼 1；目標可能只寫入一部分，需重新燒錄。強制停止後 J-Link 會短暫從列舉中消失（實測 macOS 約 1 秒、Windows 約 4 秒，發生在停止後約 5 秒），不需拔插。燒錄開始時若列舉不到 J-Link，程式會自動重試列舉、最多等約 6 秒再繼續，所以真的沒接 J-Link 時要多等這幾秒才回報「找不到 J-Link」。強制停止後的頭幾秒 J-Link 列舉得到但連不上，這時燒錄（專案設為整片抹除時，抹除步驟也一樣）會自動重試，畫面顯示「J-Link 尚未就緒，等待後重試…」；約 15 秒後仍連不上就回報錯誤（期間 J-Link 若又重新列舉，會再多等幾秒）。其他種類的燒錄失敗不會自動重試，排除原因後重燒；但燒錄或抹除途中 J-Link 掉線或斷電時，目標可能進入讀取保護，重燒會被拒，見下方常見問題的「目標已啟用讀取保護」。
 5. Windows 上燒錄進行中直接關閉主控台視窗：系統約 5 秒後強制結束程式，nrfutil 會把這次燒錄寫完，但畫面收不到結果、計數不會增加、暫存韌體檔會留在暫存目錄，下次啟動程式時才清除（只清超過燒錄逾時上限的舊檔）。燒錄中請改關 app 視窗或按 Ctrl+C。
 
 | 旗標 / 變數 | 說明 |
@@ -145,6 +145,7 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 | `-addr` | loopback 監聽位址，預設 `127.0.0.1:0`（隨機 port）；工廠可固定如 `127.0.0.1:17832` |
 | `-no-browser` | 只起服務、不開瀏覽器；用主控台印的網址自行開啟，Ctrl+C 停止 |
 | `-version` | 印出版本（`nRF Factory <version> (<commit>, built <date>)`）後結束程式，不開瀏覽器 |
+| `-projects` | 專案根目錄；未指定時依序找執行檔旁與上一層的 `sample` 資料夾，見下方「多專案」 |
 | `NRFUTIL_PATH` | `nrfutil` 不在 `PATH` 時指向完整路徑 |
 | `NRF_FACTORY_PROFILE` | 覆寫 app 視窗使用的 Chrome profile 目錄（預設在系統暫存區） |
 
@@ -176,30 +177,40 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 
 檔案總管內建的解壓會把 zip 的標記傳給裡面每個檔案（包含內附的 nrfutil.exe），所以要先處理 zip 再解壓；已經先解壓的話，刪掉解壓出來的資料夾，對 zip 解除封鎖後重新解壓。仍出現 SmartScreen 提示時選「其他資訊」→「仍要執行」；這個提示在一般操作員帳號上是否出現、長什麼樣子，尚未用真正下載的檔案驗證，以現場為準。經內部共享資料夾複製的檔案不帶標記，不需此步驟。完整說明見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 B.2 節。
 
+### 多專案（專案設定檔）
+
+同一個程式可以服務多個韌體專案：專案根目錄下每個專案一個資料夾與一份 `project.json`，畫面在專案超過一個時顯示專案切換列，L/R 成功計數依專案分開。專案設定檔也可以為專案加上從 `.hex` 內容判定 L/R 的規則、版本號顯示與整片抹除。專案根目錄用 `-projects` 指定，未指定時依序找執行檔旁與上一層的 `sample` 資料夾；都沒有時行為與 1.0 相同。
+
+資料夾結構、欄位、各種判定結果的訊息、警告訊息與驗證步驟見 [docs/PROJECT-PROFILES.md](docs/PROJECT-PROFILES.md)；release zip 內也附了這份文件。
+
 ### 畫面操作（正常燒錄）
 
 1. 確認右上狀態點為**綠**，並顯示類似：
    `nrfutil … · nrfutil-device … · SEGGER J-Link V9.60 OK`
    - 紅點：缺 nrfutil、缺 `device` command、或缺 J-Link；依訊息安裝後**重開程式**。
 2. 點選 **.hex** 韌體（僅支援 `.hex`；檔案只在本次燒錄暫存，結束後刪除，不寫進程式）。
-3. 選 **L** 或 **R**（產品側別與成功計數分類；第一版**不**對應不同 probe）。
+3. 選 **L** 或 **R**（產品側別與成功計數分類；**不**對應不同 probe）。專案設有側別規則時，選檔後畫面自動判定並選好側別、停用另一側；判定不出來時兩側與開始燒錄都停用。
 4. 確認「開始燒錄 L/R」可按後點下。
 5. 右側 terminal 串流 nrfutil 輸出：
    - 一般過程：白
    - 成功：綠（例如「L 側燒錄成功」），該側計數 +1
    - 失敗：紅，計數**不**增加
-6. **清除計數**：L/R 成功次數同時歸零（只存在記憶體，重開程式也會歸零）。
+6. **清除計數**：L/R 成功次數歸零（只存在記憶體，重開程式也會歸零）；專案超過一個時只清目前專案。
 
-燒錄中會鎖定檔案選擇、側別與清除；不可並行第二筆。
+燒錄中會鎖定檔案選擇、側別、專案切換與清除；不可並行第二筆。nrfutil 燒錄時不輸出進度，燒錄中的按鈕顯示已經過的秒數，等滿 30 秒與到逾時上限的八成時各在 log 提示一次。
 
 ### 燒錄時程式實際做的事
 
-1. `nrfutil device list --traits jlink --json` — 必須剛好一顆 J-Link。
-2. `nrfutil device program`，選項固定為：
-   - `chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE`（只清韌體觸及範圍，非整片 mass erase）
+1. 專案設有側別或版本規則時，先解析 `.hex`：側別判定不成功或與所選側別不符就拒絕燒錄；版本只寫進燒錄軌跡，不影響燒錄。
+2. `nrfutil device list --traits jlink --json` — 必須剛好一顆 J-Link。
+3. 只有專案設定檔把 `erase` 設為 `all` 時：`nrfutil device erase --all` 整片抹除，燒錄軌跡顯示「整片抹除…」。
+4. `nrfutil device program`，選項固定為：
+   - `chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE`（只清韌體觸及範圍）
    - `verify=VERIFY_READ`
    - `reset=RESET_SYSTEM`
-3. 逾時上限 5 分鐘；上傳上限 64 MiB。
+5. 逾時上限 5 分鐘（含整片抹除）；上傳上限 64 MiB。
+
+整片抹除之後的任何失敗，訊息結尾都會加上「目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄」。各情況的訊息見 [docs/PROJECT-PROFILES.md](docs/PROJECT-PROFILES.md) 的「erase 怎麼選」。
 
 **注意**：燒錄會改寫目標 flash 並 reset 晶片。接上真機前請確認 `.hex` 與側別（L/R）正確。
 
@@ -225,7 +236,10 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 | 狀態紅：找不到 J-Link | 未裝 J-Link Software | 安裝 SEGGER 套件並確認 PATH |
 | 燒錄失敗：找不到 J-Link | USB 未接或驅動異常 | 重插、檢查 `device list` |
 | 燒錄失敗：找到多個 J-Link | 同時接了兩顆以上 | 只留一顆再燒 |
-| 開始燒錄按鈕灰的 | 尚未選 `.hex`，或正在燒錄 | 先選檔；等 busy 結束 |
+| 開始燒錄按鈕灰的 | 尚未選 `.hex`、正在燒錄，或側別判定還沒完成 | 先選檔；等 busy 或判定結束 |
+| 開始燒錄與 L、R 全部灰的，log 有紅字 | 專案設有側別規則，韌體判定不出側別、規則衝突或不是有效的 Intel HEX | 改選這個專案的正確韌體；見 docs/PROJECT-PROFILES.md 的「side 規則」 |
+| 燒錄失敗：目標的開機區受保護，需要整片抹除 | 板子先前燒過會把開機區上鎖的韌體 | 依訊息在專案設定檔把 `erase` 設為 `all` 後重新燒錄 |
+| 燒錄失敗：目標已啟用讀取保護，無法抹除或燒錄 | 晶片已啟用讀取保護；2026-12-01 實測，燒錄或抹除途中 J-Link 掉線或斷電可能造成，且掉線當下的訊息可能只是一般失敗，重燒時才出現這個提示 | 重燒或改用 `erase` 為 `all` 都救不回來；請工程人員以 nrfutil 執行 recover（會清除晶片上所有內容）後再燒。見 docs/PROJECT-PROFILES.md 的「目標已啟用讀取保護」 |
 | 非 `.hex` 被拒 | 第一版只收 hex | 換成 `.hex` |
 | macOS 打不開 | Gatekeeper quarantine | 見上方 `xattr` / 右鍵開啟 |
 | Windows 被攔下或雙擊沒有反應 | 下載的 zip 帶網路來源標記（Mark-of-the-Web） | 見上方「Windows 下載後解除封鎖」 |
@@ -234,7 +248,7 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 ### 安全與範圍（第一版）
 
 - 只聽 loopback，不開對外 port。
-- 不提供 recover / 獨立 mass erase。
+- 燒錄預設只清韌體涵蓋的範圍；專案設定檔把 `erase` 設為 `all` 時才在燒錄前整片抹除。不提供 recover，也沒有獨立於燒錄之外的抹除操作。
 - 不嵌入韌體、J-Link；nrfutil 不編入執行檔，但 release zip 內附 `3rd/` 版供開箱即用（授權評估見 tickets/release-03）。
 - 同時只允許一個燒錄工作。
 - L/R 是產品側別與計數，不是雙 probe 對應；若治具改雙 probe，需另做 serial 對應。
