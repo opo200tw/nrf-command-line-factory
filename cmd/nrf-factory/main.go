@@ -77,7 +77,9 @@ type app struct {
 	projectWarnings []string
 	// busy is the single, app-wide mutual exclusion flag: there is one J-Link,
 	// so it is shared by every project.
-	busy        bool
+	busy bool
+	// Handlers release twice (normal path, then a deferred guard), so a release must match busyGen or it frees a later holder.
+	busyGen     uint64
 	command     string
 	run         commandRunner
 	probe       func(string) toolStatus
@@ -361,13 +363,14 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !a.beginFlash() {
+	gen, ok := a.beginFlash()
+	if !ok {
 		writeError(w, http.StatusConflict, "已有燒錄工作進行中")
 		return
 	}
 	// finishProjectFlash clears busy on the normal path; this idempotent safety net
 	// keeps a panic between here and there from wedging busy at true forever.
-	defer a.clearBusy()
+	defer a.clearBusy(gen)
 
 	stream := newEventWriter(w)
 	startMessage := fmt.Sprintf("%s 側：準備燒錄 %s", side, displayName)
@@ -384,7 +387,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	_ = stream.flushPending()
 
 	success := err == nil
-	state := a.finishProjectFlash(target.id, side, success)
+	state := a.finishProjectFlash(gen, target.id, side, success)
 	if success {
 		_ = stream.event("success", fmt.Sprintf("%s 側燒錄成功", side), true, true, &state)
 		return
@@ -408,11 +411,12 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if !a.beginFlash() {
+	gen, ok := a.beginFlash()
+	if !ok {
 		writeError(w, http.StatusConflict, "工作進行中，無法設定工具")
 		return
 	}
-	defer a.clearBusy()
+	defer a.clearBusy(gen)
 
 	r.Body = http.MaxBytesReader(w, r.Body, toolUploadBytes)
 	if err := r.ParseMultipartForm(toolUploadBytes); err != nil {
@@ -445,10 +449,11 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 	// Release busy before the snapshot is written, so the response reports the
 	// idle state the server is actually in; the deferred clearBusy still covers
 	// the early returns above.
-	a.busy = false
+	a.releaseBusyLocked(gen)
+	state := a.snapshotLocked()
 	a.mu.Unlock()
 
-	writeJSON(w, http.StatusOK, a.currentSnapshot())
+	writeJSON(w, http.StatusOK, state)
 }
 
 // handleInstallDevice streams `nrfutil install device` to the client and
@@ -459,13 +464,14 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if !a.beginFlash() {
+	gen, ok := a.beginFlash()
+	if !ok {
 		writeError(w, http.StatusConflict, "已有工作進行中")
 		return
 	}
 	// The post-install probe below clears busy on the normal path; this
 	// idempotent safety net keeps a panic from wedging busy at true forever.
-	defer a.clearBusy()
+	defer a.clearBusy(gen)
 
 	command := a.currentCommand()
 	stream := newEventWriter(w)
@@ -476,20 +482,24 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 	runErr := a.run(ctx, command, []string{"install", "device"}, stream)
 	_ = stream.flushPending()
 
+	var state snapshot
 	if errors.Is(ctx.Err(), context.Canceled) {
 		// A forced stop is ending the process; skip the slow re-probe so the
 		// handler returns inside the abort grace period.
-		a.clearBusy()
+		a.mu.Lock()
+		a.releaseBusyLocked(gen)
+		state = a.snapshotLocked()
+		a.mu.Unlock()
 	} else {
 		status := a.probe(command)
 		a.mu.Lock()
 		a.toolReady = status.ready
 		a.deviceReady = status.deviceReady
 		a.toolMessage = status.message
-		a.busy = false
+		a.releaseBusyLocked(gen)
+		state = a.snapshotLocked()
 		a.mu.Unlock()
 	}
-	state := a.currentSnapshot()
 
 	if runErr == nil {
 		_ = stream.event("success", "device 命令安裝完成", true, true, &state)
@@ -531,11 +541,12 @@ func (a *app) handleDetect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if !a.beginFlash() {
+	gen, ok := a.beginFlash()
+	if !ok {
 		writeError(w, http.StatusConflict, "工作進行中，無法偵測")
 		return
 	}
-	defer a.clearBusy()
+	defer a.clearBusy(gen)
 
 	command := a.currentCommand()
 	ctx, cancel := a.opContext(30 * time.Second)
@@ -703,14 +714,15 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 	return nil
 }
 
-func (a *app) beginFlash() bool {
+func (a *app) beginFlash() (uint64, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.busy || a.stopping {
-		return false
+		return 0, false
 	}
+	a.busyGen++
 	a.busy = true
-	return true
+	return a.busyGen, true
 }
 
 // stopAccepting refuses every operation that has not started yet. main calls it
@@ -724,8 +736,9 @@ func (a *app) stopAccepting() {
 
 // finishProjectFlash credits a success to the given project's side (an empty
 // id means the first project) and releases busy.
-func (a *app) finishProjectFlash(projectID, side string, success bool) snapshot {
+func (a *app) finishProjectFlash(gen uint64, projectID, side string, success bool) snapshot {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	if success {
 		if i, ok := a.findProjectLocked(projectID); ok {
 			if side == "L" {
@@ -735,9 +748,8 @@ func (a *app) finishProjectFlash(projectID, side string, success bool) snapshot 
 			}
 		}
 	}
-	a.busy = false
-	a.mu.Unlock()
-	return a.currentSnapshot()
+	a.releaseBusyLocked(gen)
+	return a.snapshotLocked()
 }
 
 func (a *app) isBusy() bool {
@@ -746,10 +758,16 @@ func (a *app) isBusy() bool {
 	return a.busy
 }
 
-func (a *app) clearBusy() {
+func (a *app) clearBusy(gen uint64) {
 	a.mu.Lock()
-	a.busy = false
+	a.releaseBusyLocked(gen)
 	a.mu.Unlock()
+}
+
+func (a *app) releaseBusyLocked(gen uint64) {
+	if a.busyGen == gen {
+		a.busy = false
+	}
 }
 
 func (a *app) currentCommand() string {
@@ -761,6 +779,10 @@ func (a *app) currentCommand() string {
 func (a *app) currentSnapshot() snapshot {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.snapshotLocked()
+}
+
+func (a *app) snapshotLocked() snapshot {
 	state := snapshot{
 		Projects:    make([]projectState, len(a.projects)),
 		Busy:        a.busy,
