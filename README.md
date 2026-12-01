@@ -203,7 +203,7 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 
 1. 專案設有側別或版本規則時，先解析 `.hex`：側別判定不成功或與所選側別不符就拒絕燒錄；版本只寫進燒錄軌跡，不影響燒錄。
 2. `nrfutil device list --traits jlink --json` — 必須剛好一顆 J-Link。
-3. 只有專案設定檔把 `erase` 設為 `all` 時：先 `nrfutil device reset` 重置目標（nrfutil 預設的重置種類，輸出不顯示在燒錄軌跡），重置成功後 `nrfutil device erase --all` 整片抹除，燒錄軌跡顯示「整片抹除…」。前一筆寫入被中止之後，不先重置就整片抹除有一定機率失敗，且只有 recover 能恢復（2026-12-01 在 macOS 實測 52 次裡 8 次，見 [docs/PROJECT-PROFILES.md](docs/PROJECT-PROFILES.md) 的「all 的步驟與為什麼先重置」）。程式因此在整片抹除之前先重置目標。加入這個步驟之後，同樣的條件經程式實測 30 次全部成功（停止後 2 秒重燒 20 次、10 秒重燒 10 次）。
+3. 只有專案設定檔把 `erase` 設為 `all` 時：先 `nrfutil device reset` 重置目標（nrfutil 預設的重置種類，輸出不顯示在燒錄軌跡），重置成功後 `nrfutil device erase --all` 整片抹除，燒錄軌跡顯示「整片抹除…」。前一筆寫入被中止之後，不先重置就整片抹除有一定機率失敗，且只有 recover 能恢復（2026-12-01 在 macOS 實測 52 次裡 8 次，見 [docs/PROJECT-PROFILES.md](docs/PROJECT-PROFILES.md) 的「all 的步驟與為什麼先重置」）。程式因此在整片抹除之前先重置目標。加入這個步驟之後，同樣的條件在 macOS 經程式實測 30 次全部成功（停止後 2 秒重燒 20 次、10 秒重燒 10 次）。
 4. `nrfutil device program`，選項固定為：
    - `chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE`（只清韌體觸及範圍）
    - `verify=VERIFY_READ`
