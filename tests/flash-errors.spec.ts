@@ -222,6 +222,50 @@ test.describe("flash stream errors", () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test("a connection reset after the final result adds no result-unknown line", async ({ page }) => {
+    const pageErrors: Error[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error));
+    await page.addInitScript(() => {
+      const realFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (!url.endsWith("/api/flash")) return realFetch(input, init);
+        const chunk = new TextEncoder().encode(
+          JSON.stringify({ level: "info", message: "L 側：準備燒錄 firmware.hex" }) +
+            "\n" +
+            JSON.stringify({
+              level: "error",
+              message: "程式即將被系統結束，這一筆燒錄的結果未確認：nrfutil 可能仍在寫入，請重新啟動程式後重新燒錄這一片確認",
+              done: true,
+            }) +
+            "\n",
+        );
+        let pulls = 0;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulls += 1;
+            if (pulls === 1) controller.enqueue(chunk);
+            else controller.error(new TypeError("network error"));
+          },
+        });
+        return Promise.resolve(
+          new Response(body, { status: 200, headers: { "Content-Type": "application/x-ndjson; charset=utf-8" } }),
+        );
+      };
+    });
+    await gotoApp(page, { leftCount: 2, rightCount: 5 });
+    await page.setInputFiles("#firmware", firmwareFile());
+
+    await page.locator("#flashButton").click();
+
+    await expect(page.locator("#terminal .log-line.error")).toHaveCount(1);
+    await expect(page.locator("#terminal .log-line.error")).toContainText("結果未確認");
+    await expectIdle(page);
+    await expect(page.locator(".log-line", { hasText: "燒錄結果不明" })).toHaveCount(0);
+    await expect(page.locator("#leftCount")).toHaveText("2");
+    expect(pageErrors).toEqual([]);
+  });
+
   test("an unparsable stream line is reported without breaking the page", async ({ page }) => {
     const pageErrors: Error[] = [];
     page.on("pageerror", (error) => pageErrors.push(error));

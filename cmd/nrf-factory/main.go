@@ -60,7 +60,10 @@ const (
 	closeUnconfirmedEvent = "程式即將被系統結束，這一筆燒錄的結果未確認：nrfutil 可能仍在寫入，請重新啟動程式後重新燒錄這一片確認"
 	closeExitNotice       = "燒錄尚未完成，程式先行結束；下次啟動時會提示重新燒錄確認"
 	closeOperationNotice  = "作業尚未完成，程式先行結束"
+	closeNoWriteMessage   = "程式即將被系統結束，這一筆沒有開始寫入，目標沒有被改動；請重新啟動程式後再燒錄"
 )
+
+var errNoWriteBeforeClose = errors.New(closeNoWriteMessage)
 
 const (
 	devModeNotice         = "開發者模式：非生產設定"
@@ -151,6 +154,10 @@ type app struct {
 	toolBlock string
 	// stopping is set once shutdown begins; no new operation may start after.
 	stopping bool
+	// writesHalted is closed, under a.mu and only once, when a stop with a
+	// system deadline begins: from then on no flash may start changing the target.
+	writesHalted       chan struct{}
+	writesHaltedClosed bool
 	// opCtx is the parent of every nrfutil run. abortOps cancels it, which
 	// kills the running nrfutil process tree; main does that on a forced stop.
 	opCtx    context.Context
@@ -238,16 +245,17 @@ type apiEvent struct {
 func newApp(command string, run commandRunner, ready bool, message string) *app {
 	opCtx, abortOps := context.WithCancel(context.Background())
 	return &app{
-		projects:    []projectCounts{{versionStalled: new(atomic.Bool)}},
-		command:     command,
-		run:         run,
-		probe:       preflight,
-		toolReady:   ready,
-		toolMessage: message,
-		opCtx:       opCtx,
-		abortOps:    abortOps,
-		runLog:      io.Discard,
-		console:     os.Stdout,
+		projects:     []projectCounts{{versionStalled: new(atomic.Bool)}},
+		command:      command,
+		run:          run,
+		probe:        preflight,
+		toolReady:    ready,
+		toolMessage:  message,
+		writesHalted: make(chan struct{}),
+		opCtx:        opCtx,
+		abortOps:     abortOps,
+		runLog:       io.Discard,
+		console:      os.Stdout,
 	}
 }
 
@@ -558,6 +566,8 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		message = "燒錄失敗：" + protectedNoProfileMessage
 	}
 	switch {
+	case errors.Is(err, errNoWriteBeforeClose):
+		message = closeNoWriteMessage
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		message = "燒錄逾時，已停止 nrfutil"
 		if eraseBegan {
@@ -1052,6 +1062,8 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 				select {
 				case <-ctx.Done():
 					return "", fmt.Errorf("無法列舉 J-Link: %w", ctx.Err())
+				case <-a.writesHalted:
+					return "", errNoWriteBeforeClose
 				case <-timer.C:
 				}
 				serials, err = listJLinks()
@@ -1091,6 +1103,11 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		serial, err := waitForOneJLink()
 		if err != nil {
 			return err
+		}
+		// On a retry the previous attempt failed to open the probe, which
+		// probeOpenFailed already treats as not having touched the target.
+		if a.newWritesHalted() {
+			return errNoWriteBeforeClose
 		}
 		if serial != shownSerial {
 			_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
@@ -1148,6 +1165,9 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		case <-ctx.Done():
 			timer.Stop()
 			return fmt.Errorf("nrfutil program: %w", ctx.Err())
+		case <-a.writesHalted:
+			timer.Stop()
+			return errNoWriteBeforeClose
 		case <-timer.C:
 		}
 	}
@@ -1249,6 +1269,24 @@ func (a *app) stopAccepting() {
 	a.mu.Lock()
 	a.stopping = true
 	a.mu.Unlock()
+}
+
+func (a *app) haltNewWrites() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.writesHaltedClosed {
+		a.writesHaltedClosed = true
+		close(a.writesHalted)
+	}
+}
+
+func (a *app) newWritesHalted() bool {
+	select {
+	case <-a.writesHalted:
+		return true
+	default:
+		return false
+	}
 }
 
 // finishProjectFlash credits a success to the given project's side and
@@ -2335,8 +2373,11 @@ func runStop(a *app, session stopSession, server stopServer, sig <-chan os.Signa
 	}
 	// nrfutil keeps writing after we exit, so it keeps its files and tool, the
 	// marker stays for the next start, and the app window keeps the last event.
-	if deadline && !finishWithinGrace(a, limits.grace, out) {
-		return 1
+	if deadline {
+		a.haltNewWrites()
+		if !finishWithinGrace(a, limits.grace, out) {
+			return 1
+		}
 	}
 
 	shutdownLimit := 5 * time.Second
