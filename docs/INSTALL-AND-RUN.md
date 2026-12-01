@@ -5,7 +5,7 @@
 - **A. 安裝 toolchain** — nRF Util（core + device）與 SEGGER J-Link。
 - **B. 執行** — 解壓 release zip 後如何啟動、操作畫面、常見問題。
 
-nRF Factory 執行檔本身**不內嵌** Nordic / SEGGER 工具。release zip 另外內附 Nordic 的 nrfutil launcher（見下方 A 節開頭）；`device` 子命令與 J-Link 須依本文件自行安裝。
+nRF Factory 執行檔本身**不內嵌** Nordic / SEGGER 工具。release zip 另外內附 Nordic 的 nrfutil 執行檔（launcher，見下方 A 節開頭）；`device` 子命令與 J-Link 須依本文件自行安裝。
 
 ---
 
@@ -13,7 +13,7 @@ nRF Factory 執行檔本身**不內嵌** Nordic / SEGGER 工具。release zip �
 
 > nrfutil 已內附於 release（`3rd/nrfutil` / `3rd/nrfutil.exe`），程式啟動會自動採用，通常**不需**手動安裝 nrfutil core。但仍需依 A.2 安裝 `device` 子命令（可用畫面上的「安裝 device 命令」按鈕），並依 A.3 安裝 SEGGER J-Link。正式啟動（沒有 `-dev`）時，nrfutil 只從工程人員以 `-set-nrfutil` 設定的那一份（見 A.5 節）與內附的 `3rd`（執行檔旁或上一層；正式版會先比對建置時記下的雜湊，不符就擋下、不回退，見 A.5 節）依序採用，PATH 上的 nrfutil 不採用，操作員也不能在畫面上換工具；環境變數 `NRFUTIL_PATH` 會被忽略，畫面上也沒有指定 nrfutil 的選取項目，找不到 nrfutil 時改顯示「找不到 nrfutil，請聯絡工程人員」。工程人員除錯時若要改用自己的 nrfutil，以開發者模式 `-dev` 啟動（見 B.2 節），再設 `NRFUTIL_PATH`、用畫面上的選取項目指定，或使用 PATH 上的 nrfutil。畫面上傳的檔案必須是本平台的執行檔，程式把它存放在程式專用的暫存目錄，程式結束時刪除；強制結束時可能留下，可以手動刪除暫存目錄下 nrf-factory-tool 開頭的目錄。
 >
-> 內附的是 Nordic 的 nrfutil launcher，core 模組由它在首次啟動時另行安裝到使用者目錄。內附檔的來源、版本與 SHA-256 見 zip 內的 `3rd/MANIFEST.json`，授權聲明見 `3rd/NOTICE`。
+> 內附的是 Nordic 的 nrfutil 執行檔（launcher），nRF Util core 由它在首次啟動時另行安裝到使用者目錄並呼叫。內附檔的來源、版本與 SHA-256 見 zip 內的 `3rd/MANIFEST.json`，授權聲明見 `3rd/NOTICE`。
 
 ### A.1 已驗證版本
 
@@ -119,7 +119,7 @@ nrfutil device list --traits jlink --json
 3. 只接一顆 probe 時，`device list` 能列出該 J-Link（serial 非空、`jlink: true`）。
 4. 啟動 nRF Factory 後右上為**綠燈**，並顯示三項版本字串。
 
-J-Link 必須依本節手動安裝。nrfutil 的 launcher 已內附；`device` 子命令可依 A.2 安裝，或用畫面上的「安裝 device 命令」按鈕。
+J-Link 必須依本節手動安裝。nrfutil 執行檔（launcher）已內附；`device` 子命令可依 A.2 安裝，或用畫面上的「安裝 device 命令」按鈕。
 
 #### 用 -check 檢查工站
 
@@ -443,4 +443,4 @@ nrfutil 燒錄時不輸出進度，所以燒錄進行中的按鈕會顯示已經
 
 ---
 
-安全與範圍：nRF Factory 只聽 loopback、不開對外 port；每個請求的 Host 都必須與程式印出的網址相符，會改變狀態的請求（POST）還必須帶相符的來源（Origin），讀取狀態的 GET 不要求；燒錄預設只清韌體涵蓋的範圍，專案設定檔把 `erase` 設為 `all` 時才整片抹除，用的是 recover 等級的抹除，會解除讀取保護並清除晶片上所有內容；沒有獨立的 recover 動作，也沒有獨立於燒錄之外的抹除操作；執行檔不嵌入韌體、nrfutil、J-Link（release zip 另外內附 nrfutil launcher，見 `3rd/NOTICE`）；同時只允許一個燒錄工作進行。
+安全與範圍：nRF Factory 只聽 loopback、不開對外 port；每個請求的 Host 都必須與程式印出的網址相符，會改變狀態的請求（POST）還必須帶相符的來源（Origin），讀取狀態的 GET 不要求；燒錄預設只清韌體涵蓋的範圍，專案設定檔把 `erase` 設為 `all` 時才整片抹除，用的是 recover 等級的抹除，會解除讀取保護並清除晶片上所有內容；沒有獨立的 recover 動作，也沒有獨立於燒錄之外的抹除操作；執行檔不嵌入韌體、nrfutil、J-Link（release zip 另外內附 nrfutil 執行檔（launcher），見 `3rd/NOTICE`）；同時只允許一個燒錄工作進行。

@@ -5,7 +5,7 @@
     {
       "file": "nrfutil",
       "platform": "darwin-universal (x86_64, arm64)",
-      "component": "nRF Util launcher executable (wraps the nRF Util core module, which it installs separately)",
+      "component": "nrfutil executable (launcher); installs and invokes nRF Util core on the station",
       "upstream_url": "https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/executables/universal-apple-darwin/nrfutil-universal-apple-darwin-1.4.0-5515776",
       "version": "1.4.0",
       "build": "5515776",
@@ -14,13 +14,13 @@
       "sha256": "f547eec13694d04a6463066122f002029a76c709785940afc622e73e46b21cce",
       "license": "LicenseRef-Nordic-1-Clause",
       "license_url": "https://docs.nordicsemi.com/r/bundle/nrfutil/page/readme.html/licenses",
-      "license_note": "Nordic's license page does not carry the text; it says to run the command with --license. The text in 3rd/NOTICE was taken from that output on 2026-12-01, which the locally installed core module 8.2.0 produced; the launcher file itself carries no readable license text.",
+      "license_note": "Nordic's license page does not carry the text; it says to run the command with --license. The text in 3rd/NOTICE was taken from that output on 2026-12-01, which the locally installed nRF Util core 8.2.0 produced; the launcher file itself carries no readable license text.",
       "signature_verification": "Apple Developer ID code signature. Verify on macOS with codesign in verbose display mode (expect Authority 'Developer ID Application: Nordic Semiconductor ASA (P3R8YQEV4L)' and TeamIdentifier P3R8YQEV4L) and with spctl assessment (observed 2026-12-01: 'Unnotarized Developer ID', origin Nordic Semiconductor ASA)."
     },
     {
       "file": "nrfutil.exe",
       "platform": "windows-x86_64",
-      "component": "nRF Util launcher executable (wraps the nRF Util core module, which it installs separately)",
+      "component": "nrfutil executable (launcher); installs and invokes nRF Util core on the station",
       "upstream_url": "https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/executables/x86_64-pc-windows-msvc/nrfutil-x86_64-pc-windows-msvc-1.4.0-5515776.exe",
       "version": "1.4.0",
       "build": "5515776",
@@ -29,7 +29,7 @@
       "sha256": "1d291d8a9d6bb5bec18454f8d95064aed7f62e8997ec1c4511f13bdf1124c037",
       "license": "LicenseRef-Nordic-1-Clause",
       "license_url": "https://docs.nordicsemi.com/r/bundle/nrfutil/page/readme.html/licenses",
-      "license_note": "Nordic's license page does not carry the text; it says to run the command with --license. The text in 3rd/NOTICE was taken from that output on 2026-12-01, which the locally installed core module 8.2.0 produced; the launcher file itself carries no readable license text.",
+      "license_note": "Nordic's license page does not carry the text; it says to run the command with --license. The text in 3rd/NOTICE was taken from that output on 2026-12-01, which the locally installed nRF Util core 8.2.0 produced; the launcher file itself carries no readable license text.",
       "signature_verification": "Authenticode. The embedded certificate chain read offline on macOS names the signer 'CN=Nordic Semiconductor, O=Nordic Semiconductor' issued by 'Microsoft ID Verified CS EOC CA 04', signingTime 2026-04-23. Chain trust and digest validity are not verified offline; verify on Windows with Get-AuthenticodeSignature (expect Status Valid) or signtool verify /pa."
     }
   ]

@@ -1,6 +1,6 @@
 Third-party binaries in 3rd/
 
-nrfutil and nrfutil.exe are the nRF Util launcher executables published by
+nrfutil and nrfutil.exe are the nrfutil executables (launcher) published by
 Nordic Semiconductor ASA. They are included unmodified; their source, version
 and SHA-256 are listed in 3rd/MANIFEST.json. They are not covered by the
 license of nRF Factory.
@@ -11,7 +11,7 @@ Licenses of the components used by an nRF Util command are printed by running
 that command with the --license option.
 
 The license text below was printed on 2026-12-01 by running the bundled
-macOS nrfutil with --license, which reported the nRF Util core module 8.2.0
+macOS nrfutil with --license, which reported the nRF Util core 8.2.0
 installed on that machine.
 
 ------------------------------------------------------------------------

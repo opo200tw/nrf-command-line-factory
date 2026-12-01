@@ -17,6 +17,11 @@ var nonBinaryFiles = map[string]bool{
 	"NOTICE":        true,
 }
 
+var osMetadataFiles = map[string]bool{
+	".DS_Store": true,
+	"Thumbs.db": true,
+}
+
 type manifest struct {
 	Files []struct {
 		File   string `json:"file"`
@@ -81,21 +86,55 @@ func TestManifestMatchesFiles(t *testing.T) {
 	}
 }
 
+func unlistedFiles(dir string, listed map[string]bool) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var unlisted []string
+	for _, de := range entries {
+		name := de.Name()
+		if listed[name] || nonBinaryFiles[name] || osMetadataFiles[name] {
+			continue
+		}
+		unlisted = append(unlisted, name)
+	}
+	return unlisted, nil
+}
+
 func TestNoUnlistedFiles(t *testing.T) {
 	m := loadManifest(t)
 	listed := map[string]bool{}
 	for _, e := range m.Files {
 		listed[e.File] = true
 	}
-	entries, err := os.ReadDir(thirdPartyDir)
+	unlisted, err := unlistedFiles(thirdPartyDir, listed)
 	if err != nil {
 		t.Fatalf("read 3rd/: %v", err)
 	}
-	for _, de := range entries {
-		name := de.Name()
-		if listed[name] || nonBinaryFiles[name] {
-			continue
-		}
+	for _, name := range unlisted {
 		t.Errorf("3rd/%s is not listed in 3rd/MANIFEST.json", name)
+	}
+}
+
+func TestUnlistedFilesSkipsOnlyOSMetadata(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"nrfutil", "NOTICE", "MANIFEST.json", ".DS_Store", "Thumbs.db", "._nrfutil", "desktop.ini", "extra.exe"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := unlistedFiles(dir, map[string]bool{"nrfutil": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"._nrfutil", "desktop.ini", "extra.exe"}
+	if len(got) != len(want) {
+		t.Fatalf("unlisted = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("unlisted = %v, want %v", got, want)
+		}
 	}
 }

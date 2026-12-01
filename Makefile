@@ -64,8 +64,9 @@ check-subsystem:
 	go run ./tools/pesubsystem $(DIST)/$(BIN_WIN)=gui $(DIST)/$(BIN_WIN_CONSOLE)=console
 
 # Zip each platform, then write SHA256SUMS. Paths are kept repo-relative so the
-# extracted zip mirrors the dev tree exactly (binary under dist/, launcher and
-# docs at the root) — debug and release layouts are identical on both OSes.
+# extracted zip mirrors the dev tree exactly (binary under dist/, the nrfutil
+# executable (launcher) with its MANIFEST.json and NOTICE under 3rd/, docs at
+# the root) — debug and release layouts are identical on both OSes.
 package: check-3rd dist
 	rm -f $(DIST)/*.zip $(DIST)/SHA256SUMS
 	zip -q $(DIST)/nrf-factory-$(VERSION)-windows-amd64.zip $(DIST)/$(BIN_WIN) $(DIST)/$(BIN_WIN_CONSOLE) 3rd/nrfutil.exe 3rd/NOTICE 3rd/MANIFEST.json CHANGELOG.md docs/INSTALL-AND-RUN.md docs/PROJECT-PROFILES.md examples/project.example.json
