@@ -1,5 +1,7 @@
 # 實機測試與不足盤點
 
+這是 2026-12-01 當時的紀錄。其中列為還沒驗證的幾項（虛擬機能否燒錄、燒錄中關閉主控台、讀取保護）之後已實測：虛擬機燒錄與燒錄中關閉主控台的結果見 docs/TESTING.md 第三層與 tickets/run-04-windows-console-close.md，讀取保護見 tickets/flash-05-readback-protection.md。以下內文維持當時的樣子，不另外更新。
+
 日期：2026-12-01
 對象：main 的 be23811 加上版面調整（PR 13），版本字串 v1.0.0-2-gbe23811。
 方式：主會話在 macOS 以真實 J-Link 與 nRF54L15 經程式燒錄；另派 subagent 分頭確認 open issues（macOS 安全與執行類、測試覆蓋與授權、Windows VM、韌體 hex 靜態分析、BLE 廣播與連線）。本檔把「實際觀察到的」與「從程式碼推論的」分開記。

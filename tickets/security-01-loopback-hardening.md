@@ -18,15 +18,15 @@
 ## 驗收條件
 - [x] Host 必須等於實際監聽的位址，防 DNS rebinding（PR #54）
 - [x] 會改變狀態的請求驗證精確的 Origin，拒絕跨站請求、Origin: null 與缺少 Origin（PR #54）
-- [ ] 本機其他帳號對服務的存取控制（每次啟動的連線金鑰）：已實作於未合併的分支，尚未排入版本
+- [ ] 本機其他帳號對服務的存取控制（每次啟動的連線金鑰）：已實作於草稿 PR 58，不在 v1.3.0
 - [x] 監聽位址只接受 loopback（PR #54）
 - [x] 內附工具不再搜尋工作目錄下的 3rd 資料夾（PR #48）
 - [x] 背景中 2026-12-01 實測補充的三項（監聽位址、跨站 multipart 表單、工作目錄下的 3rd 資料夾）各自決定處理方式並處理（PR #54、PR #54、PR #48）
 - [x] CSP 補 frame-ancestors none、object-src none、base-uri none（PR #49）
 - [x] 暫存工具改用 app 私有的隨機目錄、隨機檔名並以 O_EXCL 建立，採用前確認一次為 regular file、擁有者與內容雜湊（PR #59；Windows 不檢查擁有者，依賴 TEMP 是該帳號自己的目錄）
-- [ ] 上傳工具的執行條件：待產品負責人決定
-- [ ] NRFUTIL_PATH 與正式版的工具來源：待產品負責人決定
-- [ ] 生產工站綁定 J-Link 序號：待產品負責人決定
+- [x] 上傳工具的執行條件：產品負責人 2026-12-02 決定只在 -dev 開放（設計文件 .docs/plans/security-01-run-03-design.md 的 D1，形式見 D2），已合併於 PR 69；2026-12-02 Windows 11 虛擬機實測見進度的開發者模式一項
+- [ ] NRFUTIL_PATH 與正式版的工具來源：產品負責人 2026-12-02 決定（設計文件的 D3、D4、D5），實作已合併於 PR 69 與 PR 74。不勾的原因：D4 要求的內附 3rd 雜湊驗證還沒做（設計文件的 PR-I，等 release-03 的 manifest）
+- [ ] 生產工站綁定 J-Link 序號：產品負責人 2026-12-02 決定 v1.3.0 不做（設計文件的 D6）
 - [x] 所有外部文字只用 textContent（2026-12-01 確認不成立：前端已只用 textContent 輸出，沒有 HTML 注入點）
 
 ## 進度
@@ -34,13 +34,16 @@
 - 已完成（PR #49）：首頁的 CSP 加上 object-src、base-uri、frame-ancestors 與 form-action 皆為 none，img-src 只允許同源，並加上 Referrer-Policy no-referrer。
 - 已完成（PR #59）：上傳的檔案存在程式第一次上傳時建立的私有暫存目錄（Unix 為 0700），檔名隨機、以 O_EXCL 建立，副檔名固定（Windows 為 .exe，其他平台沒有），不再沿用上傳檔的副檔名，也不再無條件 chmod 成 0755。開頭不是本平台執行檔格式（Windows 為 MZ、macOS 為 Mach-O、Linux 為 ELF）的上傳回 400「不是 nrfutil 執行檔」。採用前確認一次是 regular file、擁有者是目前帳號、內容雜湊與寫入時相同。採用新工具後刪除前一份上傳；程式結束時刪除整個目錄；啟動時清掉舊版固定檔名 nrf-factory-nrfutil 與 nrf-factory-nrfutil.exe（只刪 regular file）。
 - 已完成（PR #54）：所有請求驗證精確 Host（必須等於實際監聽的 IP 與埠）；GET 以外的請求必須帶有完全相符的 Origin，拒絕 Origin: null、缺少 Origin 與其他來源；GET 帶 Origin 時同樣要相符。跨站 multipart 表單因此被擋下。監聽位址參數只接受 loopback 位址與 localhost，也不接受埠 80，其他位址拒絕啟動；開始監聽之後再確認一次實際位址是 loopback。
-- 連線金鑰：已實作於未合併的分支，尚未排入版本（產品負責人 2026-12-01 決定不進 v1.2.0）。
+- 連線金鑰：已實作於草稿 PR 58，尚未排入版本（產品負責人 2026-12-01 決定不進 v1.2.0），不在 v1.3.0。
 - 開發者模式（產品負責人 2026-12-02 決定，設計文件的 D1、D2、D3）：已合併於 PR 69。新增執行時旗標 -dev；畫面上傳 nrfutil 與 NRFUTIL_PATH 只在 -dev 有效，其他時候上傳回 403、NRFUTIL_PATH 被忽略並提示。這是上傳執行條件與工具來源兩項的第一步。Windows 實機驗證（2026-12-02，Windows 11 虛擬機，main 41784b3 建置的主控台版）：正式模式的畫面沒有指定 nrfutil 的選取與橫幅，直接呼叫上傳的 API 回 403，設了 NRFUTIL_PATH 時主控台與畫面都有「已忽略 NRFUTIL_PATH（需 -dev）」；加 -dev 後有橫幅與選取，上傳 nrfutil 後偵測與燒錄成功。這只記開發者模式的閘門；那一版的正式模式仍採用 PATH，之後的 main 已不採用。
-- 正式版的工具來源（產品負責人 2026-12-02 決定，設計文件的 D4、D5）：已實作於 PR 74，尚未合併。正式模式只採用工程師以 -set-nrfutil 釘選的 nrfutil（路徑加 SHA-256，存在帳號的設定檔）與內附的 3rd，PATH 上的 nrfutil 只在 -dev 採用；釘選的檔雜湊不符或設定檔壞掉時 fail closed，燒錄、偵測與安裝 device 命令回 409，不執行任何 nrfutil；沒有任何 HTTP API 能寫設定檔。內附 3rd 的雜湊驗證尚未做（設計文件 PR-I），所以工具來源一項仍不算完成。
+- 正式版的工具來源（產品負責人 2026-12-02 決定，設計文件的 D4、D5）：已合併於 PR 74。正式模式只採用工程師以 -set-nrfutil 釘選的 nrfutil（路徑加 SHA-256，存在帳號的設定檔）與內附的 3rd，PATH 上的 nrfutil 只在 -dev 採用；釘選的檔雜湊不符或設定檔壞掉時 fail closed，燒錄、偵測與安裝 device 命令回 409，不執行任何 nrfutil；沒有任何 HTTP API 能寫設定檔。內附 3rd 的雜湊驗證尚未做（設計文件 PR-I），所以工具來源一項仍不算完成。
 - PR #59 的已知限制（操作面）：
   - 強制停止或行程被結束（例如被系統殺掉）時可能留下專用目錄，啟動時不清，因為無法確認它不屬於另一個仍在執行的實例。
   - 啟動時會刪除舊版固定檔名的副本；同一台電腦上若還有舊版程式在執行並用著那個副本，它下一次燒錄會找不到工具。
-- 未完成：上表未勾的各項。
+- v1.3.0 之後仍未完成：
+  - 連線金鑰：草稿 PR 58，不在 v1.3.0。
+  - 內附的 nrfutil 沒有雜湊驗證：等 release-03 的 manifest（設計文件的 PR-I）。
+  - 生產工站綁定 J-Link 序號：已決定 v1.3.0 不做（D6）。
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go、cmd/nrf-factory/guard.go

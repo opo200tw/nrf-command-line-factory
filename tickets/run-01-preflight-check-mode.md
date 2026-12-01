@@ -38,18 +38,23 @@
 - 有缺失時程序的結束碼為 1，全部通過時為 0。
 - 接上一個 J-Link 時 `J-Link` 一項為 `[PASS]` 並印出序號；沒接、接兩個、probe 被其他程式占用時的輸出。
 - 列舉 probe 是否影響正在使用同一個 probe 的其他程式（與上面的決策有關）。
+- 以上各項在 Windows 上的部分結果見下方「實機驗證（2026-12-02）」。
 
 實機紀錄（2026-12-01，macOS）：
 - 接著 J-Link 時結束碼 0，輸出是 nrfutil、nrfutil device、J-Link 軟體三行 `[PASS]`、一行 `[INFO]` 的 J-Link 建議版本、J-Link 一行 `[PASS]`，最後是「檢查通過」。找不到 nrfutil 時四行 `[FAIL]`、「檢查未通過」、結束碼 1。
 - J-Link 列得到但連不上（把它的 USB 埠斷電，或交給虛擬機使用）時，`-check` 的輸出與接著時相同，結束碼 0。原因是只列舉、不開啟 probe。要不要讓 `-check` 實際開啟一次 probe，與上面「工站是否允許檢查時碰 probe」是同一個決定。產品負責人 2026-12-02 決定要做，排在 v1.3.0；在那之前文件列為已知限制。實測（2026-12-02，macOS）沒有找到只開啟 probe、完全不接觸目標的 nrfutil 子命令：能分辨這種情況的子命令都會經 SWD 讀目標的識別資訊，執行後量不到重置或停住核心的痕跡。已照產品負責人選擇的「實際連一次 J-Link」實作，讀取目標識別資訊這一點已在 PR 說明提出。
 
-實作狀態（分支 feat/check/jlink-probe-open，部分已實機驗證，見下方）：
+實作狀態（連線一步已合併於 PR 76，燒錄中略過連線已合併於 PR 78；實機驗證見下方）：
 - 前面各項都通過、而且恰好列到一顆 J-Link 時，-check 以 `nrfutil device device-info --serial-number` 加上該序號執行一次，逾時 10 秒，經既有的 nrfutil 執行路徑（行程隔離、隱藏主控台、逾時時結束整棵行程樹）。列到零顆、多顆、nrfutil 未就緒或 J-Link 軟體檢查失敗時不執行；正常啟動、畫面偵測與燒錄流程不變。
 - 結果緊接在 J-Link 一行之後印一行，分類規則：成功為 `[PASS]`；逾時、probe 開啟失敗或找不到序號為 `[FAIL]`；符合實測的目標沒上電措辭（Coresight、LOW_VOLTAGE）為 `[INFO]`「目標沒有回應」，不影響結束碼；其餘一律 `[FAIL]`「J-Link 連線檢查失敗」並附上 nrfutil 的訊息（fail closed）。
 - 涵蓋測試：check_test.go 的 TestRunCheckJLinkConnect、TestCheckConnectResult，以及既有測試補上的「不執行 device-info」斷言；startup_process_unix_test.go 的兩個 -check 行程層測試；pin_process_unix_test.go 確認正常啟動不執行 device-info。
 - 實機驗證（2026-12-02，macOS，nrfutil-device 2.19.1）：板子接著且有電時 0.66 秒通過，之後重置原因暫存器仍為 0、目標未停住；J-Link 列得到但連不上（USB 埠斷電）時 0.66 秒判定無法連線；燒錄中兩次 Ctrl+C 強制停止後立刻檢查，約 4.8 秒後判定無法連線，約 7 秒後恢復通過（2 輪相同）。另一個實例燒錄中執行 -check 會讓那筆燒錄失敗（3 次裡 3 次，-check 約 10.6 秒後連線逾時；目標兩次寫到一半，重燒即恢復），原因是兩個 nrfutil 同時使用同一顆 J-Link。
-- 修正（分支 fix/check/skip-connect-while-flashing）：連線之前先看狀態目錄的 inflight 資料夾，有開始時間在燒錄逾時上限再加 1 分鐘內（與殘留暫存韌體檔的清除門檻相同，涵蓋逾時後的收尾）、尚未標記完成的標記時（不論有沒有行程持有）不連線，改印 `[INFO]` 的略過一行，不影響結束碼；判定只讀目錄項目（檔名中的開始時間、大小），不開啟、不改動任何標記。判斷完到連線之間另一個實例仍可能開始燒錄，這個窗口不在 -check 這一側消除，文件寫明不要在燒錄進行中執行 -check。「目標沒有回應」、「連線逾時」與「列得到但無法連線」三行的措辭改為點出 J-Link 可能正被其他程式使用、強制停止後等約 10 秒再檢查。涵蓋測試：check_test.go 的 TestRunCheckSkipsConnectWhileFlashMayBeRunning、inflight_test.go 的 TestInflightActive、inflight_process_unix_test.go 的 TestCheckSkipsConnectWhileAnotherInstanceFlashes、inflight_windows_test.go 的 TestInflightActiveLeavesHeldMarkerToItsHolder。
-- 待實機確認：加上略過之後另一個實例燒錄中執行 -check（預期略過、燒錄不受影響）；不接板子、板子沒上電、J-Link 被其他程式佔用各看一次輸出落在哪一類；Windows 上全部項目（docs/TESTING.md 第三層）。
+- 修正（PR 78）：連線之前先看狀態目錄的 inflight 資料夾，有開始時間在燒錄逾時上限再加 1 分鐘內（與殘留暫存韌體檔的清除門檻相同，涵蓋逾時後的收尾）、尚未標記完成的標記時（不論有沒有行程持有）不連線，改印 `[INFO]` 的略過一行，不影響結束碼；判定只讀目錄項目（檔名中的開始時間、大小），不開啟、不改動任何標記。判斷完到連線之間另一個實例仍可能開始燒錄，這個窗口不在 -check 這一側消除，文件寫明不要在燒錄進行中執行 -check。「目標沒有回應」、「連線逾時」與「列得到但無法連線」三行的措辭改為點出 J-Link 可能正被其他程式使用、強制停止後等約 10 秒再檢查。涵蓋測試：check_test.go 的 TestRunCheckSkipsConnectWhileFlashMayBeRunning、inflight_test.go 的 TestInflightActive、inflight_process_unix_test.go 的 TestCheckSkipsConnectWhileAnotherInstanceFlashes、inflight_windows_test.go 的 TestInflightActiveLeavesHeldMarkerToItsHolder。
+- 實機驗證（2026-12-02，Windows 11 虛擬機，主控台版，PR 78 之前的 main a62f7cc）：板子接著時 2 次都是「[PASS] J-Link 可連線，目標有回應」（1.02 與 1.11 秒），前後目標沒有被重置或停住；完全沒有 J-Link 時「[FAIL] J-Link：找不到 J-Link」（0.58 秒），沒有連線檢查那一行；另一個只是開著、沒有在寫入的 J-Link 軟體佔用探針時，-check 仍然 PASS（2 次）；「列得到但連不上」在 Windows 虛擬機上做不出來。
+- 實機驗證略過連線（2026-12-02，PR 78 合併後的 main ae7ef0a，兩個實例用同一個狀態目錄）：
+  - macOS：另一個實例燒錄中執行 6 次，每次都印略過那一行、結束碼 0、0.50 到 0.58 秒；那 6 筆燒錄都成功（12.61 到 12.77 秒，與平常相同）、驗證相符，標記資料夾是空的。修正前同樣做法 3 次都讓燒錄失敗。略過之前的列舉與版本查詢照常執行，沒有影響燒錄。燒錄結束後立刻再檢查 5 次都是 PASS（0.60 到 0.76 秒）。燒錄中把程式硬結束後立刻檢查：略過；等 nrfutil 寫完再檢查仍略過（殘留標記還在）；正常啟動一次（出現未確認燒錄的提示）之後不再略過、PASS。修正後「列得到但無法連線」的措辭實際看到一次（結束碼 1），與程式裡的字串一致。
+  - Windows 11 虛擬機，主控台版：燒錄中執行 3 次都略過、結束碼 0（0.69 到 2.0 秒）；三筆燒錄都成功（13.5 到 14.2 秒）、驗證相符；每次燒錄結束後立刻檢查 3 次都是 PASS（0.85 到 1.19 秒）；每次之後標記資料夾是空的，正常重啟沒有多餘的提示。燒錄中強制結束程式後約 0.9 秒檢查：略過；nrfutil 在 9.7 秒後做完，之後再檢查仍略過；正常啟動一次出現提示之後不再略過、PASS。
+- 仍未驗證：經 -check 的「不接板子」與「板子沒上電」各落在哪一類；修正後「連線逾時」與「目標沒有回應」兩句的實際輸出（修正後沒有觸發出來）；Windows 上的「列得到但無法連線」；Windows 10；原生 x64 的 Windows（虛擬機是 ARM64 上以模擬執行 x64）。
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go, docs/INSTALL-AND-RUN.md
