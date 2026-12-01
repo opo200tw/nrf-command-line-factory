@@ -28,6 +28,20 @@ jobs:
       - name: cross build
         run: make dist
 
+  windows-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.22'
+          # Stdlib-only module (no go.sum); default cache would warn and no-op.
+          cache: false
+      - name: vet
+        run: go vet ./...
+      - name: test
+        run: go test ./...
+
   ui-test:
     runs-on: ubuntu-latest
     steps:
