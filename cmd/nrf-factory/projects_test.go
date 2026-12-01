@@ -267,8 +267,16 @@ func TestLoadProjectsRejectsInvalidSideRules(t *testing.T) {
 	if len(warnings) != len(cases) {
 		t.Fatalf("got %d warnings, want %d: %q", len(warnings), len(cases), warnings)
 	}
+	badAddress := map[string]bool{
+		"bad-address": true, "big-address": true, "no-address": true, "decimal-addr": true,
+		"padded-addr": true, "bare-0x": true, "bare-upper-0x": true, "0x-garbage": true,
+		"0x-underscore": true, "0x-sign": true, "0x-spaced": true, "0o-octal": true,
+	}
 	for id := range cases {
 		want := projectWarning(id, "side 規則不合規定")
+		if badAddress[id] {
+			want = projectWarning(id, "side 規則的 address 必須是 0x 開頭、32 位元以內的十六進位")
+		}
 		found := false
 		for _, warning := range warnings {
 			if warning == want {

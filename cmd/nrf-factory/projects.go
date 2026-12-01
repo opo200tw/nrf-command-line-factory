@@ -172,9 +172,9 @@ func loadProject(dir, id string) (project, string, bool) {
 	if strings.IndexFunc(name, isHiddenNameRune) >= 0 {
 		return project{}, projectWarning(id, "name 不可包含控制字元或不可見的格式字元"), false
 	}
-	rules, ok := parseSideRules(profile.Side)
-	if !ok {
-		return project{}, projectWarning(id, "side 規則不合規定"), false
+	rules, reason := parseSideRules(profile.Side)
+	if reason != "" {
+		return project{}, projectWarning(id, reason), false
 	}
 	patterns, ok := parseVersionPatterns(profile.Version)
 	if !ok {
@@ -296,18 +296,23 @@ func onlyKnownProjectKeys(data []byte) (ok, duplicate bool) {
 	return true, false
 }
 
-// ok is false when side is present but invalid, so the project must not load
-// at all.
-func parseSideRules(raw json.RawMessage) ([]sideRule, bool) {
+const (
+	sideRulesInvalid = "side 規則不合規定"
+	sideAddressBad   = "side 規則的 address 必須是 0x 開頭、32 位元以內的十六進位"
+)
+
+// reason is non-empty when side is present but invalid, so the project must
+// not load at all.
+func parseSideRules(raw json.RawMessage) ([]sideRule, string) {
 	if len(raw) == 0 || string(raw) == "null" {
-		return nil, true
+		return nil, ""
 	}
 	var side sideFile
 	if err := json.Unmarshal(raw, &side); err != nil {
-		return nil, false
+		return nil, sideRulesInvalid
 	}
 	if len(side.Rules) < 1 || len(side.Rules) > sideRulesMax {
-		return nil, false
+		return nil, sideRulesInvalid
 	}
 	rules := make([]sideRule, 0, len(side.Rules))
 	for _, file := range side.Rules {
@@ -317,7 +322,7 @@ func parseSideRules(raw json.RawMessage) ([]sideRule, bool) {
 		case sideRuleBytes:
 			address, ok := parseSideAddress(file.Address)
 			if !ok {
-				return nil, false
+				return nil, sideAddressBad
 			}
 			rule.address = address
 			rule.left, leftOK = decodeSideHex(file.Left)
@@ -326,20 +331,20 @@ func parseSideRules(raw json.RawMessage) ([]sideRule, bool) {
 			rule.left, leftOK = decodeSideText(file.Left)
 			rule.right, rightOK = decodeSideText(file.Right)
 		default:
-			return nil, false
+			return nil, sideRulesInvalid
 		}
 		if !leftOK || !rightOK {
-			return nil, false
+			return nil, sideRulesInvalid
 		}
 		if rule.kind == sideRuleBytes && (bytes.HasPrefix(rule.left, rule.right) || bytes.HasPrefix(rule.right, rule.left)) {
-			return nil, false
+			return nil, sideRulesInvalid
 		}
 		if rule.kind == sideRuleText && (bytes.Contains(rule.left, rule.right) || bytes.Contains(rule.right, rule.left)) {
-			return nil, false
+			return nil, sideRulesInvalid
 		}
 		rules = append(rules, rule)
 	}
-	return rules, true
+	return rules, ""
 }
 
 // Base 0 would read a zero-padded address as octal and accept underscores, so
