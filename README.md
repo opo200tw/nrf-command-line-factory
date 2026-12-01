@@ -142,7 +142,7 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" \
 
 | 旗標 / 變數 | 說明 |
 |-------------|------|
-| `-addr` | loopback 監聽位址，預設 `127.0.0.1:0`（隨機 port）；工廠可固定如 `127.0.0.1:17832` |
+| `-addr` | loopback 監聽位址，預設 `127.0.0.1:0`（隨機 port）；工廠可固定如 `127.0.0.1:17832`；只接受 loopback 位址，其他位址會拒絕啟動 |
 | `-no-browser` | 只起服務、不開瀏覽器；用主控台印的網址自行開啟，Ctrl+C 停止 |
 | `-version` | 印出版本（`nRF Factory <version> (<commit>, built <date>)`）後結束程式，不開瀏覽器 |
 | `-projects` | 專案根目錄；未指定時依序找執行檔旁與上一層的 `sample` 資料夾，見下方「多專案」 |
@@ -248,6 +248,7 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 ### 安全與範圍（第一版）
 
 - 只聽 loopback，不開對外 port。
+- 後端只接受 Host 與來源（Origin）都和程式印出的網址相符的請求，其他網頁送來的跨站請求一律拒絕。
 - 燒錄預設只清韌體涵蓋的範圍；專案設定檔把 `erase` 設為 `all` 時才在燒錄前整片抹除。不提供 recover，也沒有獨立於燒錄之外的抹除操作。
 - 不嵌入韌體、J-Link；nrfutil 不編入執行檔，但 release zip 內附 `3rd/` 版供開箱即用（授權評估見 tickets/release-03）。
 - 同時只允許一個燒錄工作。

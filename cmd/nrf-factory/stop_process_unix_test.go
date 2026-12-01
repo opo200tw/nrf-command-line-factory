@@ -188,6 +188,18 @@ func (a *runningApp) pid(level string) (int, bool) {
 	return pid, pid > 0
 }
 
+// post sends the Origin a browser on the app's own page would send, which the
+// server requires on every POST.
+func (a *runningApp) post(path, contentType string, body io.Reader) (*http.Response, error) {
+	request, err := http.NewRequest(http.MethodPost, a.url+path, body)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Content-Type", contentType)
+	request.Header.Set("Origin", a.url)
+	return http.DefaultClient.Do(request)
+}
+
 // startFlash posts a firmware and returns a channel with the full NDJSON body.
 func (a *runningApp) startFlash() <-chan string {
 	a.t.Helper()
@@ -200,7 +212,7 @@ func (a *runningApp) startFlash() <-chan string {
 
 	result := make(chan string, 1)
 	go func() {
-		response, err := http.Post(a.url+"/api/flash", writer.FormDataContentType(), &form)
+		response, err := a.post("/api/flash", writer.FormDataContentType(), &form)
 		if err != nil {
 			result <- "POST failed: " + err.Error()
 			return
@@ -284,7 +296,7 @@ func TestCtrlCOnceWaitsForRunningFlash(t *testing.T) {
 	}
 
 	// Shutdown has begun: nothing new may start while the flash finishes.
-	response, err := http.Post(app.url+"/api/detect", "application/json", nil)
+	response, err := app.post("/api/detect", "application/json", nil)
 	if err != nil {
 		t.Fatalf("detect during shutdown: %v", err)
 	}

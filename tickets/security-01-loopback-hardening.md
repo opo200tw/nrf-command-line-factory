@@ -14,7 +14,7 @@
 
 ## 驗收條件
 - [ ] 每次啟動產生高熵 session token;所有變更型 API 驗證 token、精確 Origin 與精確 Host,拒絕 cross-site 與 Origin: null
-- [ ] Host 必須等於實際的 127.0.0.1:<port>,防 DNS rebinding
+- [x] Host 必須等於實際的 127.0.0.1:<port>,防 DNS rebinding
 - [ ] /api/tool 不再無條件執行上傳檔:改為隨包已驗證工具,或僅接受簽章 / allowlisted SHA-256,驗證通過前不執行
 - [ ] 暫存工具改用 app 私有 0700 隨機目錄 + 隨機檔名 + O_EXCL,執行前確認為 regular file、owner 與 digest
 - [ ] NRFUTIL_PATH override 限定 developer mode 並在 UI 顯示非生產警告;正式版預設只接受已驗證 digest 的絕對路徑,找不到即 fail closed
@@ -22,6 +22,11 @@
 - [ ] 背景中 2026-12-01 實測補充的三項(監聽位址、跨站 multipart 表單、工作目錄下的 3rd 資料夾)各自決定處理方式並納入本清單
 - [ ] CSP 補 frame-ancestors none、object-src none、base-uri none
 - [x] 所有外部文字只用 textContent(2026-12-01 確認不成立:前端已只用 textContent 輸出,沒有 HTML 注入點)
+
+## 進度
+- 已完成：所有請求驗證精確 Host（必須等於實際監聽的 IP 與埠）；POST 等非 GET／HEAD 請求必須帶有完全相符的 Origin，拒絕 Origin: null、缺少 Origin 與其他來源；GET／HEAD 帶 Origin 時同樣要相符。跨站 multipart 表單因此被擋下。
+- 已完成：監聽位址參數只接受 loopback 位址，其他位址拒絕啟動。
+- 未完成：session token（第一項的 token 部分）、工作目錄下 3rd 資料夾的處理方式，以及其餘各項。
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go
