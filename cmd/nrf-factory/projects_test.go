@@ -258,6 +258,80 @@ func TestLoadProjectsRejectsInvalidSideRules(t *testing.T) {
 	}
 }
 
+func TestLoadProjectsVersionPatterns(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "with-version", `{"schema":1,"name":"Version","version":{"patterns":[
+		"FWVER=([0-9.]+)",
+		"APPV:(?P<v>[^;]+);",
+		"(?:BUILD)-([A-Z])",
+		"`+strings.Repeat("a", versionPatternMax-3)+`(b)"]}}`)
+	writeProject(t, root, "null-version", `{"schema":1,"name":"Null","version":null}`)
+	writeProject(t, root, "no-version", `{"schema":1,"name":"None"}`)
+
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %q", warnings)
+	}
+	if len(projects) != 3 {
+		t.Fatalf("projects = %+v", projects)
+	}
+	for _, p := range projects[:2] {
+		if p.version != nil {
+			t.Errorf("%s: version = %v, want nil", p.id, p.version)
+		}
+	}
+	got := []string{}
+	for _, pattern := range projects[2].version {
+		got = append(got, pattern.String())
+	}
+	want := []string{"FWVER=([0-9.]+)", "APPV:(?P<v>[^;]+);", "(?:BUILD)-([A-Z])", strings.Repeat("a", versionPatternMax-3) + "(b)"}
+	if projects[2].id != "with-version" || !reflect.DeepEqual(got, want) {
+		t.Fatalf("version patterns = %q, want %q", got, want)
+	}
+}
+
+func TestLoadProjectsRejectsInvalidVersion(t *testing.T) {
+	cases := map[string]string{
+		"empty-patterns": `{"patterns":[]}`,
+		"no-patterns":    `{}`,
+		"too-many":       `{"patterns":["a(1)","a(2)","a(3)","a(4)","a(5)"]}`,
+		"bad-regexp":     `{"patterns":["FWVER=([0-9]+"]}`,
+		"no-group":       `{"patterns":["FWVER=[0-9.]+"]}`,
+		"two-groups":     `{"patterns":["FWVER=([0-9]+)\\.([0-9]+)"]}`,
+		"too-long":       `{"patterns":["` + strings.Repeat("a", versionPatternMax-2) + `(b)"]}`,
+		"empty-pattern":  `{"patterns":[""]}`,
+		"second-broken":  `{"patterns":["FWVER=([0-9.]+)","APPV"]}`,
+		"version-string": `"FWVER=(.*)"`,
+		"pattern-number": `{"patterns":[1]}`,
+	}
+
+	root := t.TempDir()
+	writeProject(t, root, "good", `{"schema":1,"name":"Good","version":{"patterns":["a(1)","a(2)","a(3)","a(4)"]}}`)
+	for id, version := range cases {
+		writeProject(t, root, id, `{"schema":1,"name":"N","version":`+version+`}`)
+	}
+
+	projects, warnings := loadProjects(root)
+	if len(projects) != 1 || projects[0].id != "good" || len(projects[0].version) != versionPatternsMax {
+		t.Fatalf("projects = %+v", projects)
+	}
+	if len(warnings) != len(cases) {
+		t.Fatalf("got %d warnings, want %d: %q", len(warnings), len(cases), warnings)
+	}
+	for id := range cases {
+		want := projectWarning(id, "version 規則不合規定")
+		found := false
+		for _, warning := range warnings {
+			if warning == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no warning %q in %q", want, warnings)
+		}
+	}
+}
+
 func TestLoadProjectsMissingRoot(t *testing.T) {
 	for _, root := range []string{"", filepath.Join(t.TempDir(), "absent")} {
 		projects, warnings := loadProjects(root)

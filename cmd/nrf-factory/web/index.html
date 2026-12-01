@@ -734,11 +734,15 @@
 
     async function inspectSide(file) {
       const project = currentProject();
-      if (!project || project.sideDetection !== true) return;
+      if (!project) return;
+      const sideDetection = project.sideDetection === true;
+      if (!sideDetection && project.versionDetection !== true) return;
       const seq = ++inspectSeq;
-      inspectPending = true;
-      fileHint.textContent = "判定側別中…";
-      refreshFlashButton();
+      if (sideDetection) {
+        inspectPending = true;
+        fileHint.textContent = "判定側別中…";
+        refreshFlashButton();
+      }
 
       let result = null;
       try {
@@ -767,6 +771,14 @@
         appendLog(`${file.name}：${message}`, "error");
       } else {
         fileHint.textContent = fileSizeHint(file);
+      }
+      const versionStatus = result && result.versionStatus;
+      if (versionStatus === "detected" && typeof result.version === "string" && result.version) {
+        fileHint.textContent += ` · 版本 ${result.version}`;
+        appendLog(`${file.name}：韌體版本 ${result.version}`);
+      } else if (versionStatus === "unknown" || versionStatus === "conflict") {
+        fileHint.textContent += " · 讀不到版本";
+        appendLog(`${file.name}：讀不到韌體版本`);
       }
       refreshFlashButton();
     }

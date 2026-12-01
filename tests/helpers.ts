@@ -64,6 +64,22 @@ export type InspectResult = {
   message: string;
 };
 
+// A project entry carrying the optional sideDetection and versionDetection flags.
+export function versionProjectState(
+  id: string,
+  name: string,
+  flags: { sideDetection?: boolean; versionDetection?: boolean } = {},
+): ProjectState & { sideDetection?: boolean; versionDetection?: boolean } {
+  return { ...projectState(id, name), ...flags };
+}
+
+// Mirror of the /api/inspect response body including the version fields; they
+// are optional so a response from an older backend can be simulated.
+export type VersionInspectResult = InspectResult & {
+  versionStatus?: "disabled" | "detected" | "unknown" | "conflict" | "invalid";
+  version?: string;
+};
+
 // Mirror of the Go `apiEvent` struct emitted line-by-line by /api/flash and
 // /api/install-device (NDJSON: one JSON object per line).
 export type ApiEvent = {

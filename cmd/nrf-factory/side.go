@@ -1,9 +1,6 @@
 package main
 
-import (
-	"bytes"
-	"io"
-)
+import "bytes"
 
 const (
 	sideStatusDisabled = "disabled"
@@ -66,14 +63,7 @@ func detectSide(img *hexImage, rules []sideRule) (string, string) {
 	return sideStatusDetected, vote
 }
 
-func inspectSide(firmware io.Reader, rules []sideRule) sideResult {
-	if len(rules) == 0 {
-		return sideResult{Status: sideStatusDisabled}
-	}
-	img, err := parseIntelHex(firmware)
-	if err != nil {
-		return sideResult{Status: sideStatusInvalid, Message: "韌體不是有效的 Intel HEX"}
-	}
+func sideResultFor(img *hexImage, rules []sideRule) sideResult {
 	status, side := detectSide(img, rules)
 	switch status {
 	case sideStatusDetected:

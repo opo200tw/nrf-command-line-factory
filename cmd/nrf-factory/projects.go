@@ -29,6 +29,8 @@ const (
 	projectNameMaxRunes = 40
 	sideRulesMax        = 8
 	sidePatternMaxBytes = 64
+	versionPatternsMax  = 4
+	versionPatternMax   = 200
 )
 
 // projectIDPattern is what a project folder name (the project id) must match.
@@ -37,17 +39,23 @@ var projectIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 // project is one firmware project loaded from its project profile. The zero
 // value is the implicit default project used when no profile is loaded.
 type project struct {
-	id   string
-	name string
-	side []sideRule
+	id      string
+	name    string
+	side    []sideRule
+	version []*regexp.Regexp
 }
 
 // projectFile is the on-disk project profile. Unknown fields are ignored so
 // later schema additions do not break older builds.
 type projectFile struct {
-	Schema int             `json:"schema"`
-	Name   string          `json:"name"`
-	Side   json.RawMessage `json:"side"`
+	Schema  int             `json:"schema"`
+	Name    string          `json:"name"`
+	Side    json.RawMessage `json:"side"`
+	Version json.RawMessage `json:"version"`
+}
+
+type versionFile struct {
+	Patterns []string `json:"patterns"`
 }
 
 type sideFile struct {
@@ -145,7 +153,38 @@ func loadProject(dir, id string) (project, string, bool) {
 	if !ok {
 		return project{}, projectWarning(id, "side 規則不合規定"), false
 	}
-	return project{id: id, name: name, side: rules}, "", true
+	patterns, ok := parseVersionPatterns(profile.Version)
+	if !ok {
+		return project{}, projectWarning(id, "version 規則不合規定"), false
+	}
+	return project{id: id, name: name, side: rules, version: patterns}, "", true
+}
+
+// parseVersionPatterns returns nil for an absent or null version; ok is false
+// when version is present but invalid, so the project must not load at all.
+func parseVersionPatterns(raw json.RawMessage) ([]*regexp.Regexp, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, true
+	}
+	var version versionFile
+	if err := json.Unmarshal(raw, &version); err != nil {
+		return nil, false
+	}
+	if len(version.Patterns) < 1 || len(version.Patterns) > versionPatternsMax {
+		return nil, false
+	}
+	patterns := make([]*regexp.Regexp, 0, len(version.Patterns))
+	for _, source := range version.Patterns {
+		if n := utf8.RuneCountInString(source); n < 1 || n > versionPatternMax {
+			return nil, false
+		}
+		pattern, err := regexp.Compile(source)
+		if err != nil || pattern.NumSubexp() != 1 {
+			return nil, false
+		}
+		patterns = append(patterns, pattern)
+	}
+	return patterns, true
 }
 
 // parseSideRules returns nil rules for an absent or null side; ok is false

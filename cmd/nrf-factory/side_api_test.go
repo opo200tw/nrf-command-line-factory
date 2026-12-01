@@ -65,7 +65,7 @@ func inspect(t *testing.T, handler http.Handler, projectID, firmware string) (in
 		if err := json.Unmarshal(recorder.Body.Bytes(), &fields); err != nil {
 			t.Fatal(err)
 		}
-		if len(fields) != 3 {
+		if len(fields) != 5 {
 			t.Fatalf("inspect fields = %v", fields)
 		}
 		if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
