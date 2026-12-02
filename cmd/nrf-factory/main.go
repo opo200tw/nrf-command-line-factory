@@ -429,7 +429,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.isBusy() {
-		writeError(w, http.StatusConflict, "已有燒錄工作進行中")
+		writeError(w, http.StatusConflict, a.refusalMessage("已有燒錄工作進行中"))
 		return
 	}
 	if message := a.toolBlockMessage(); message != "" {
@@ -519,7 +519,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 
 	gen, ok := a.beginFlash()
 	if !ok {
-		writeError(w, http.StatusConflict, "已有燒錄工作進行中")
+		writeError(w, http.StatusConflict, a.refusalMessage("已有燒錄工作進行中"))
 		return
 	}
 	// finishProjectFlash clears busy on the normal path; this idempotent safety net
@@ -651,7 +651,7 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 	}
 	gen, ok := a.beginFlash()
 	if !ok {
-		writeError(w, http.StatusConflict, "工作進行中，無法設定工具")
+		writeError(w, http.StatusConflict, a.refusalMessage("工作進行中，無法設定工具"))
 		return
 	}
 	defer a.clearBusy(gen)
@@ -731,7 +731,7 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	gen, ok := a.beginFlash()
 	if !ok {
-		writeError(w, http.StatusConflict, "已有工作進行中")
+		writeError(w, http.StatusConflict, a.refusalMessage("已有工作進行中"))
 		return
 	}
 	// The post-install probe below clears busy on the normal path; this
@@ -812,7 +812,7 @@ func (a *app) handleDetect(w http.ResponseWriter, r *http.Request) {
 	}
 	gen, ok := a.beginFlash()
 	if !ok {
-		writeError(w, http.StatusConflict, "工作進行中，無法偵測")
+		writeError(w, http.StatusConflict, a.refusalMessage("工作進行中，無法偵測"))
 		return
 	}
 	defer a.clearBusy(gen)
@@ -1315,6 +1315,17 @@ func (a *app) isBusy() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.busy
+}
+
+const stoppingRefusedText = "程式正在結束，這一筆沒有開始；請重新啟動程式後再操作"
+
+func (a *app) refusalMessage(busyMessage string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopping {
+		return stoppingRefusedText
+	}
+	return busyMessage
 }
 
 func (a *app) clearBusy(gen uint64) {

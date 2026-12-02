@@ -2,6 +2,11 @@
 
 本專案採 SemVer；git tag 慣例 `vMAJOR.MINOR.PATCH`。版號與 bump 規則見 `tickets/release-01-versioning-policy.md`。
 
+## [Unreleased]
+
+### Fixed
+- 程式已收到結束要求之後才送到的燒錄、偵測、安裝 device 命令或設定 nrfutil 的請求，原本得到「已有燒錄工作進行中」這類工作進行中的訊息，現在改為「程式正在結束，這一筆沒有開始；請重新啟動程式後再操作」；請求一樣被拒絕，沒有工作開始，目標不受影響。
+
 ## [1.3.0]
 
 記錄檔、未確認燒錄的提示、燒錄中關閉主控台視窗時的自行收尾、開發者模式、以 `-set-nrfutil` 設定的 nrfutil（`-unset-nrfutil` 清除；正式模式只採用設定的或內附的 nrfutil）、`-check` 實際連一次 J-Link，以及沒有主控台視窗的 Windows GUI 版（主控台版改名加 `-console`）。標明「行為改變」的項目，原本的用法需要調整，條目內寫了該怎麼做。
