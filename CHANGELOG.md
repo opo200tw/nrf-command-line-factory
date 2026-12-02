@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Added
+- release zip（Windows 與 macOS）內附 nrfutil 的清單與聲明：`3rd/MANIFEST.json` 記錄內附 nrfutil 執行檔（launcher）的來源、版本、大小與 SHA-256，`3rd/NOTICE` 是 nrfutil 的版權與授權聲明；Release workflow 檢查兩個 zip 都含這兩個檔。程式執行時仍不驗證內附 nrfutil 的雜湊。
+- `make check-3rd`：比對 `3rd/MANIFEST.json` 列出的每個檔案的 SHA-256 與大小，並確認 `3rd/` 沒有清單以外的檔案（`MANIFEST.json`、`NOTICE` 與作業系統的中繼資料檔除外）。`make package` 先跑這一步，CI 的 build-test job 與 Release workflow 也各跑一次，不符時就失敗。
+
 ### Changed
 - 行為改變：畫面的「安裝 device 命令」改為安裝固定的 nrfutil-device 2.19.4（`nrfutil install device=2.19.4`），先前是安裝當下最新版；畫面訊息與缺少 device 命令的提示也帶上這個版本。已安裝其他版本 device 命令的工站不受影響，程式也不會提示；要用別的版本請自行以命令列安裝。說明見 docs/INSTALL-AND-RUN.md 的 A.1 與 A.2 節。
 - 行為改變：正式版（以 `make dist` 或 `make package` 建置）會比對內附的 `3rd` nrfutil。建置時把各平台內附 nrfutil 的 SHA-256 寫進執行檔，啟動時採用內附的那份之前先比對；內容不符或無法讀取時不執行任何 nrfutil，不改用 PATH 上的 nrfutil（加 `-dev` 也一樣），工具狀態未就緒，顯示「nrfutil 已被更換（雜湊不符），請工程師重新設定」，燒錄、偵測與安裝 device 命令都回 409；`-check` 與記錄檔標出「nrfutil 來源：內附（3rd/），未採用：」加上那個檔的路徑。設定的 nrfutil 存在且驗證通過時照舊優先採用，不看內附的那份；設定的檔案不存在而改找內附、內附又不符時同樣擋下，另顯示「設定的 nrfutil 不存在」。和設定的 nrfutil 一樣，只在啟動時比對一次。以 `make build` 或直接 `go build` 建置的開發版不比對。遇到時請重新解壓同一版的 release zip，或由工程人員以 `-set-nrfutil` 設定一份可信的 nrfutil；對內附的 nrfutil 執行 `nrfutil self-upgrade` 之類的更新也會被擋下。macOS 上以建置產物實測過相符時採用、多改一個位元組後擋下；Windows 11 虛擬機上以這個改動的測試建置實測過第一次啟動採用、換掉後擋下、以 `-set-nrfutil` 恢復、燒錄後重新啟動仍採用（GUI 版與主控台版），成功安裝 device 命令之後內附檔不變、重新啟動仍採用，另在 GitHub 代管的 x64 Windows runner 上經程式的安裝功能確認（虛擬機沒有外網）。說明見 docs/INSTALL-AND-RUN.md 的 A.5 節。
