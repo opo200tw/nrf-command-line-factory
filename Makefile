@@ -8,9 +8,16 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 PKG     := ./cmd/nrf-factory
 DIST    := dist
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
-LDFLAGS_GUI := $(LDFLAGS) -H windowsgui
-GOBUILD     := CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)"
-GOBUILD_GUI := CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS_GUI)"
+GOBUILD := CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)"
+
+sha256_of = $(firstword $(shell ( command -v sha256sum >/dev/null 2>&1 && sha256sum $(1) || shasum -a 256 $(1) ) 2>/dev/null))
+NRFUTIL_SHA256_WIN = $(call sha256_of,3rd/nrfutil.exe)
+NRFUTIL_SHA256_MAC = $(call sha256_of,3rd/nrfutil)
+LDFLAGS_WIN = $(LDFLAGS) -X main.bundledNRFUtilSHA256=$(NRFUTIL_SHA256_WIN)
+LDFLAGS_MAC = $(LDFLAGS) -X main.bundledNRFUtilSHA256=$(NRFUTIL_SHA256_MAC)
+GOBUILD_WIN     = CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS_WIN)"
+GOBUILD_WIN_GUI = CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS_WIN) -H windowsgui"
+GOBUILD_MAC     = CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS_MAC)"
 
 BIN_WIN         := nrf-factory-windows-amd64.exe
 BIN_WIN_CONSOLE := nrf-factory-windows-amd64-console.exe
@@ -34,12 +41,16 @@ build:
 	mkdir -p $(DIST)
 	$(GOBUILD) -o $(DIST)/nrf-factory $(PKG)
 
-# Cross-compile every release target into dist/.
+# Cross-compile every release target into dist/. Each binary embeds the SHA-256
+# of the 3rd/ nrfutil shipped beside it; an empty hash would silently produce a
+# release that accepts any bundled copy, so the build stops instead.
 dist:
+	@test -n "$(NRFUTIL_SHA256_WIN)" || { echo "cannot hash 3rd/nrfutil.exe" >&2; exit 1; }
+	@test -n "$(NRFUTIL_SHA256_MAC)" || { echo "cannot hash 3rd/nrfutil" >&2; exit 1; }
 	mkdir -p $(DIST)
-	GOOS=windows GOARCH=amd64 $(GOBUILD_GUI) -o $(DIST)/$(BIN_WIN) $(PKG)
-	GOOS=windows GOARCH=amd64 $(GOBUILD) -o $(DIST)/$(BIN_WIN_CONSOLE) $(PKG)
-	GOOS=darwin  GOARCH=arm64 $(GOBUILD) -o $(DIST)/$(BIN_MAC_ARM) $(PKG)
+	GOOS=windows GOARCH=amd64 $(GOBUILD_WIN_GUI) -o $(DIST)/$(BIN_WIN) $(PKG)
+	GOOS=windows GOARCH=amd64 $(GOBUILD_WIN) -o $(DIST)/$(BIN_WIN_CONSOLE) $(PKG)
+	GOOS=darwin  GOARCH=arm64 $(GOBUILD_MAC) -o $(DIST)/$(BIN_MAC_ARM) $(PKG)
 
 # Checks what is already in dist/, without rebuilding: run it after make dist or
 # make package, so CI and the release check the binaries they actually ship.

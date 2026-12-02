@@ -51,7 +51,7 @@ nrfutil device list --traits jlink --json
 正式模式（沒有 `-dev`）依序只找兩個來源：
 
 1. 設定的 nrfutil：工程師執行一次 `-set-nrfutil <路徑>`，程式把那個檔的實際路徑與 SHA-256 記在本帳號的設定檔。每次啟動時，在第一次執行之前先比對雜湊。驗證的範圍只有入口這一個執行檔，nrfutil 自己再啟動的子命令與元件不在驗證範圍內。Windows 上請用主控台版 `nrf-factory-windows-amd64-console.exe` 執行 `-set-nrfutil`、`-unset-nrfutil` 與 `-check` 這些命令，GUI 版看不到輸出。
-2. 內附的 nrfutil：執行檔旁或上一層的 `3rd`。內附檔目前還不做雜湊驗證。
+2. 內附的 nrfutil：執行檔旁或上一層的 `3rd`。以 `make dist` 或 `make package` 建置的正式版會先比對建置時記下的 SHA-256，不符就擋下、不改用其他來源；自行以 `go build` 建置的開發版不比對。
 
 PATH 上的 nrfutil 在正式模式不採用。沒有設定、也沒有內附時，畫面與主控台顯示「找不到 nrfutil，請聯絡工程人員」，燒錄、偵測與安裝 device 命令都會被拒絕；這時 PATH 上若有 nrfutil，主控台與畫面的燒錄軌跡另顯示一行「PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev」。
 
