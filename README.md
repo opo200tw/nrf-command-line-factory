@@ -106,8 +106,9 @@ nrfutil 會註明 tested 版**非強制**：裝較新的 J-Link 通常照跑；�
 `dist/` 不進版控（已 gitignore）。權威建置方式是 `Makefile`（在已安裝 Go 的機器上）：
 
 ```bash
+make check-3rd  # 比對 3rd/MANIFEST.json 列出的每個檔案的 SHA-256 與大小，並確認 3rd/ 沒有清單以外的檔案
 make dist       # 交叉編譯 windows/amd64（GUI 版與主控台版）、darwin/arm64 到 dist/
-make package    # 承上，另外把各平台打包成 zip 並寫出 dist/SHA256SUMS
+make package    # 先跑 make check-3rd 與 make dist，另外把各平台打包成 zip 並寫出 dist/SHA256SUMS
 ```
 
 | 檔名 | 平台 |

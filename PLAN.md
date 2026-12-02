@@ -11,7 +11,7 @@
 - UI 以上傳方式送入外部 `.hex` 韌體；後端寫入權限受限的暫存檔，燒錄結束後刪除。
 - 燒錄後端使用 Nordic 現行的 `nrfutil device`，由 `os/exec.CommandContext` 直接傳入參數，不經 shell。合併 stdout/stderr 後串流到畫面。不得改用已淘汰的 `nrfjprog`。
 - `nrfutil`、`device` command 與 `SEGGER J-Link` 皆不編入執行檔；啟動時 preflight 偵測是否安裝，缺哪一項就在畫面明確顯示缺什麼與安裝指引。firmware 同樣不嵌入，runtime 由使用者外部選取。
-  - 現況：v0.1.2 起 release zip 內附 Nordic 的 nrfutil 執行檔（launcher，`3rd/`），由它安裝與呼叫工站上的 nRF Util core；清單、雜湊與授權見 `3rd/MANIFEST.json` 與 `3rd/NOTICE`，打包前由 CI 比對雜湊。`device` command 與 J-Link 仍由工站自行安裝。授權條款的查證結果、內附的決定與未排程的替代方案見 `.docs/decisions/2026-12-01-nrfutil-redistribution.md`。
+  - 現況：v0.1.2 起 release zip 內附 Nordic 的 nrfutil 執行檔（launcher，`3rd/`），由它安裝與呼叫工站上的 nRF Util core；清單、雜湊與授權見 `3rd/MANIFEST.json` 與 `3rd/NOTICE`，打包前由 `make check-3rd` 比對雜湊（`make package` 會先跑它，CI 與 Release workflow 也各跑一次）。`device` command 與 J-Link 仍由工站自行安裝。授權條款的查證結果、內附的決定與未排程的替代方案見 `.docs/decisions/2026-12-01-nrfutil-redistribution.md`。
 - 第一版只支援 J-Link 連接與 `.hex`。若偵測不到相容裝置或同時存在多個裝置，直接顯示錯誤，不先做裝置設定頁。
 - L/R 暫定為產品側別與計數分類，不映射不同 probe。若實際治具是雙 probe，再加入 serial number 對應。
 - TinyGo 不採用：它的 `flash` 流程面向「編譯指定 board target 的 Go 原始碼」，不是工廠端任意外部韌體燒錄器。
