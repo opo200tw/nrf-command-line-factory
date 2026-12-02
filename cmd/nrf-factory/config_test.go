@@ -866,9 +866,40 @@ func TestResolveNRFUtilBundledHash(t *testing.T) {
 		}
 		setBundledSHA256ForTest(t, sum)
 		choice := resolveNRFUtil(false, noConfigPath(t))
-		assertResolvesTo(t, choice.command, f.bundled)
+		info := assertResolvesTo(t, choice.command, f.bundled)
 		if choice.source != toolSourceBundled || choice.block != "" || len(choice.warnings) != 0 {
 			t.Fatalf("choice = %+v, want the bundled copy", choice)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm()&0o100 == 0 {
+			t.Errorf("adopted bundled copy mode = %v, want it made executable", info.Mode().Perm())
+		}
+	})
+	t.Run("unreadable bundled copy blocks", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("os.Chmod cannot make a file unreadable on Windows")
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root can read a mode 000 file")
+		}
+		f := newResolveFixture(t, true, false, true)
+		sum, err := hashFile(f.bundled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBundledSHA256ForTest(t, sum)
+		if err := os.Chmod(f.bundled, 0); err != nil {
+			t.Fatal(err)
+		}
+		choice := resolveNRFUtil(false, noConfigPath(t))
+		if choice.block != nrfutilReplacedText || choice.command != "" || choice.source != "" {
+			t.Fatalf("choice = %+v, want block %q with no command", choice, nrfutilReplacedText)
+		}
+		info := assertResolvesTo(t, choice.rejectedPath, f.bundled)
+		if choice.rejectedSource != toolSourceBundled {
+			t.Errorf("rejectedSource = %q, want %q", choice.rejectedSource, toolSourceBundled)
+		}
+		if info.Mode().Perm() != 0 {
+			t.Errorf("rejected bundled copy mode = %v, want it left untouched", info.Mode().Perm())
 		}
 	})
 	for _, dev := range []bool{false, true} {
