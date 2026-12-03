@@ -304,6 +304,20 @@ func TestPinNRFUtilWritesPathHashAndVersion(t *testing.T) {
 	}
 }
 
+func TestPinNRFUtilAcceptsReleaseVersionLine(t *testing.T) {
+	tool := writeFakeToolFile(t, t.TempDir())
+	configPath := filepath.Join(t.TempDir(), "nrf-factory", configFileName)
+	var calls atomic.Int32
+
+	result, err := pinNRFUtil(tool, configPath, toolMagics(runtime.GOOS), fakeNRFUtilProbe(&calls, "nrfutil 8.2.0 (c910332 2026-04-21)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.version != "nrfutil 8.2.0 (c910332 2026-04-21)" {
+		t.Errorf("version = %q, want the whole version line", result.version)
+	}
+}
+
 func TestPinNRFUtilResolvesSymlinks(t *testing.T) {
 	tool := writeFakeToolFile(t, t.TempDir())
 	link := filepath.Join(t.TempDir(), "nrfutil-link")
@@ -352,6 +366,8 @@ func TestPinNRFUtilRejectsWithoutWriting(t *testing.T) {
 		{"not an executable", script, "nrfutil 9.9.9", false},
 		{"does not run", tool, "", true},
 		{"not nrfutil", tool, "some-other-tool 1.0", true},
+		{"nrfutil notice without a version", tool, "A new version of nrfutil is available", true},
+		{"device version line", tool, "nrfutil-device 2.19.4", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

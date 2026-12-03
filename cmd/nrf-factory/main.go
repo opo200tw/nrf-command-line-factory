@@ -1606,7 +1606,7 @@ func probeNRFUtilCore(command string) toolStatus {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
-	coreVersion, err := firstOutputLine(ctx, path, "--version")
+	coreVersion, err := versionOutputLine(ctx, coreVersionLine, path, "--version")
 	if err != nil {
 		return toolStatus{message: nrfutilCannotRunText, path: path}
 	}
@@ -1622,7 +1622,7 @@ func probeNRFUtil(command string) toolStatus {
 
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
-	deviceVersion, err := firstOutputLine(ctx, path, "device", "--version")
+	deviceVersion, err := versionOutputLine(ctx, deviceVersionLine, path, "device", "--version")
 	if err != nil {
 		return toolStatus{message: "缺少 nrfutil device command；請執行 nrfutil install device=" + testedDeviceVersion, path: path, coreVersion: coreVersion}
 	}
@@ -1951,10 +1951,28 @@ func preflight(command string) toolStatus {
 	return status
 }
 
-// firstOutputLine shares execCommand's isolation and tree kill: a candidate
+var (
+	coreVersionLine   = regexp.MustCompile(`^nrfutil\s+\d+\.\d+\.\d+`)
+	deviceVersionLine = regexp.MustCompile(`^nrfutil-device\s+\d+\.\d+\.\d+`)
+)
+
+// findVersionLine searches every line because the launcher can print other
+// notices before the version line, on its first run or when a newer version
+// is available.
+func findVersionLine(output string, pattern *regexp.Regexp) (string, bool) {
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if pattern.MatchString(line) {
+			return line, true
+		}
+	}
+	return "", false
+}
+
+// versionOutputLine shares execCommand's isolation and tree kill: a candidate
 // that leaves a descendant holding its output would otherwise block
 // CombinedOutput long after the timeout.
-func firstOutputLine(ctx context.Context, name string, args ...string) (string, error) {
+func versionOutputLine(ctx context.Context, pattern *regexp.Regexp, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	var output bytes.Buffer
 	cmd.Stdout = &output
@@ -1972,14 +1990,11 @@ func firstOutputLine(ctx context.Context, name string, args ...string) (string, 
 	if err != nil {
 		return "", err
 	}
-	scanner := bufio.NewScanner(bytes.NewReader(output.Bytes()))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line != "" {
-			return line, nil
-		}
+	line, ok := findVersionLine(output.String(), pattern)
+	if !ok {
+		return "", errors.New("no version line in output")
 	}
-	return "", errors.New("empty version output")
+	return line, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
