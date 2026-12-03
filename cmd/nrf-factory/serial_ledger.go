@@ -44,10 +44,10 @@ const (
 )
 
 var (
-	errSerialLedgerInvalid   = errors.New("serial ledger content is not valid")
-	errSerialLedgerSchema    = errors.New("serial ledger schema is not supported")
-	errSerialLedgerConflict  = errors.New("serial ledger content contradicts itself")
-	errSerialLedgerTooLarge  = errors.New("serial ledger is too large")
+	errSerialLedgerInvalid   = errors.New("配號紀錄檔的內容無效")
+	errSerialLedgerSchema    = errors.New("配號紀錄檔的格式版本不支援")
+	errSerialLedgerConflict  = errors.New("配號紀錄檔的內容自相矛盾")
+	errSerialLedgerTooLarge  = errors.New("配號紀錄檔超過大小上限")
 	errSerialLockHeld        = errors.New("serial ledger directory is locked by another process")
 	errSerialProjectID       = errors.New("not a valid project id for a serial ledger")
 	errSerialSide            = errors.New("side must be L or R")
@@ -598,30 +598,30 @@ func (l serialLedger) validate() error {
 	}
 	if l.Start == nil {
 		if len(l.Done) > 0 || len(l.Void) > 0 || len(l.Hold) > 0 || len(l.Pending) > 0 || l.Rework != nil {
-			return fmt.Errorf("%w: records without a start serial", errSerialLedgerConflict)
+			return fmt.Errorf("%w：沒有起始流水號卻有紀錄", errSerialLedgerConflict)
 		}
 		return nil
 	}
 	if *l.Start > maxSerialValue {
-		return fmt.Errorf("%w: start serial out of range", errSerialLedgerConflict)
+		return fmt.Errorf("%w：起始流水號超出範圍", errSerialLedgerConflict)
 	}
 	for n, d := range l.Done {
 		if n > maxSerialValue || (d.L == nil && d.R == nil) || !validSerialChip(d.Chip) ||
 			(d.L == nil && strings.Contains(d.Chip, "L")) || (d.R == nil && strings.Contains(d.Chip, "R")) {
-			return fmt.Errorf("%w: done entry %d", errSerialLedgerConflict, n)
+			return fmt.Errorf("%w：流水號 %d 的完成紀錄", errSerialLedgerConflict, n)
 		}
 	}
 	for n, h := range l.Hold {
 		if n > maxSerialValue || (h.L == nil && h.R == nil) || (h.L != nil && l.doneOn(n, "L")) ||
 			(h.R != nil && l.doneOn(n, "R")) || l.voided(n) || l.pendingSerial(n) ||
 			(l.Rework != nil && l.Rework.New == n) {
-			return fmt.Errorf("%w: hold entry %d", errSerialLedgerConflict, n)
+			return fmt.Errorf("%w：流水號 %d 的保留清單項目", errSerialLedgerConflict, n)
 		}
 	}
 	for n, v := range l.Void {
 		if n > maxSerialValue || v.At.IsZero() || slices.ContainsFunc(v.Replacements, func(r uint64) bool { return r > maxSerialValue }) ||
 			v.From != nil && (*v.From == n || *v.From > maxSerialValue) {
-			return fmt.Errorf("%w: void entry %d", errSerialLedgerConflict, n)
+			return fmt.Errorf("%w：流水號 %d 的作廢紀錄", errSerialLedgerConflict, n)
 		}
 	}
 	if r := l.Rework; r != nil {
@@ -629,13 +629,13 @@ func (l serialLedger) validate() error {
 		if r.Old == r.New || r.Old > maxSerialValue || r.New > maxSerialValue || l.voided(r.New) ||
 			(l.doneOn(r.New, "L") && l.doneOn(r.New, "R")) ||
 			slices.Contains(l.Void[r.Old].Replacements, r.New) != partial {
-			return fmt.Errorf("%w: rework %d to %d", errSerialLedgerConflict, r.Old, r.New)
+			return fmt.Errorf("%w：舊號 %d、新號 %d 的重工", errSerialLedgerConflict, r.Old, r.New)
 		}
 	}
 	for side, p := range l.Pending {
 		if !validSerialSide(side) || p.Serial > maxSerialValue || p.Started.IsZero() ||
 			l.doneOn(p.Serial, side) || l.voided(p.Serial) {
-			return fmt.Errorf("%w: pending entry %q", errSerialLedgerConflict, side)
+			return fmt.Errorf("%w：側別 %q 的尚未確認的那一筆", errSerialLedgerConflict, side)
 		}
 	}
 	return nil

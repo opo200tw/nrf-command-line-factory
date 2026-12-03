@@ -220,7 +220,20 @@ func TestParseIdentityRejects(t *testing.T) {
 		{name: "not an object", raw: json.RawMessage(`"0x000FE000"`), reason: identityInvalid},
 		{name: "unknown field", edit: func(m map[string]any) { m["extra"] = 1 }, reason: identityInvalid},
 		{name: "unknown nested field", edit: func(m map[string]any) { identitySub(m, "checksum")["reflect"] = true }, reason: identityInvalid},
-		{name: "fractional offset", edit: func(m map[string]any) { identitySub(m, "serial")["offset"] = 6.5 }, reason: identityInvalid},
+		{name: "fractional offset", edit: func(m map[string]any) { identitySub(m, "serial")["offset"] = 6.5 }, reason: identityTypeBad("serial.offset")},
+		{name: "unknown key under cover", edit: func(m map[string]any) { identitySub(identitySub(m, "checksum"), "cover")["end"] = 18 }, reason: identityInvalid},
+		{name: "address in upper case", edit: func(m map[string]any) { m["ADDRESS"] = m["address"]; delete(m, "address") }, reason: identityInvalid},
+		{name: "serial key with a folding character", edit: func(m map[string]any) { m["ſerial"] = m["serial"]; delete(m, "serial") }, reason: identityInvalid},
+		{name: "serial field in another case", edit: func(m map[string]any) { s := identitySub(m, "serial"); s["Offset"] = s["offset"]; delete(s, "offset") }, reason: identityInvalid},
+		{name: "sideField field in another case", edit: func(m map[string]any) { s := identitySub(m, "sideField"); s["LEFT"] = s["left"]; delete(s, "left") }, reason: identityInvalid},
+		{name: "checksum field in another case", edit: func(m map[string]any) { c := identitySub(m, "checksum"); c["refIn"] = c["refin"]; delete(c, "refin") }, reason: identityInvalid},
+		{name: "cover field with a folding character", edit: func(m map[string]any) {
+			c := identitySub(identitySub(m, "checksum"), "cover")
+			c["offſet"] = c["offset"]
+			delete(c, "offset")
+		}, reason: identityInvalid},
+		{name: "checksum key with the Kelvin sign", edit: func(m map[string]any) { m["checKsum"] = m["checksum"]; delete(m, "checksum") }, reason: identityInvalid},
+		{name: "sideField of the wrong type", edit: func(m map[string]any) { m["sideField"] = "01" }, reason: identityTypeBad("sideField")},
 		{name: "no side rules", noSide: true, reason: identityNeedsSide},
 
 		{name: "address missing", edit: func(m map[string]any) { delete(m, "address") }, reason: "identity 缺少 address"},
@@ -684,16 +697,14 @@ func TestLoadProjectsSkipsInvalidIdentity(t *testing.T) {
 	}{
 		{"no-side", `{"schema":1,"name":"NoSide","identity":` + withEdit(nil) + `}`, identityNeedsSide},
 		{"not-object", identityProfile("Str", `"0x000FE000"`), identityInvalid},
-		{"unknown-key", identityProfile("Unknown", withEdit(func(m map[string]any) { m["extra"] = 1 })), identityInvalid},
-		{"unknown-nested", identityProfile("Nested", withEdit(func(m map[string]any) { identitySub(m, "checksum")["reflect"] = true })), identityInvalid},
-		{"wrong-type", identityProfile("Typed", withEdit(func(m map[string]any) { identitySub(m, "serial")["offset"] = "6" })), identityInvalid},
-		{"missing-field", identityProfile("Missing", withEdit(func(m map[string]any) { delete(identitySub(m, "sideField"), "right") })), "identity 缺少 sideField.right"},
-		{"out-of-range", identityProfile("Range", withEdit(func(m map[string]any) { identitySub(m, "serial")["length"] = 9 })), "identity 的 serial.length 必須是 1 到 8"},
-		{"bad-address", identityProfile("Address", withEdit(func(m map[string]any) { m["address"] = "1040384" })), identityAddressBad},
-		{"overlap", identityProfile("Overlap", withEdit(func(m map[string]any) { identitySub(m, "sideField")["offset"] = 8 })), identityOverlap("serial", "sideField")},
-		{"same-sides", identityProfile("Same", withEdit(func(m map[string]any) { identitySub(m, "sideField")["right"] = "01" })), identitySideSame},
-		{"bad-template", identityProfile("Template", withEdit(withTemplate(func(b []byte) { b[18] ^= 0xFF }))), identityTemplateCRCBad},
 		{"dup-key", identityProfile("Dup", strings.Replace(withEdit(nil), `"address":`, `"Address":"0x000FE000","address":`, 1)), "含有重複的欄位"},
+		{"case-key", identityProfile("Case", withEdit(func(m map[string]any) {
+			s := identitySub(m, "serial")
+			s["Encoding"] = s["encoding"]
+			delete(s, "encoding")
+		})), identityInvalid},
+		{"wrong-type", identityProfile("Typed", withEdit(func(m map[string]any) { identitySub(m, "serial")["offset"] = "6" })), identityTypeBad("serial.offset")},
+		{"parse-reason", identityProfile("Template", withEdit(withTemplate(func(b []byte) { b[18] ^= 0xFF }))), identityTemplateCRCBad},
 	}
 	root := t.TempDir()
 	writeProject(t, root, "good", identityProfile("Good", withEdit(nil)))

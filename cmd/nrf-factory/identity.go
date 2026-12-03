@@ -136,16 +136,66 @@ func identityOverlap(a, b string) string {
 	return "identity 的 " + a + " 與 " + b + " 重疊"
 }
 
+func identityTypeBad(field string) string {
+	return "identity 的 " + field + " 型別不合規定"
+}
+
+type identityKeys map[string]identityKeys
+
+// encoding/json matches field names by Unicode case folding, so "Address" or
+// "ſerial" would load as address or serial; the top level of a profile is
+// compared exactly, and so is every level of identity.
+var identityAllowedKeys = identityKeys{
+	"address":   nil,
+	"template":  nil,
+	"serial":    {"offset": nil, "length": nil, "encoding": nil},
+	"sideField": {"offset": nil, "left": nil, "right": nil},
+	"checksum": {
+		"offset": nil, "length": nil, "byteOrder": nil, "cover": {"offset": nil, "length": nil},
+		"width": nil, "poly": nil, "init": nil, "refin": nil, "refout": nil, "xorout": nil,
+	},
+}
+
+// A value that is not an object is left to the decoder, which reports its
+// type with the field path.
+func (allowed identityKeys) exact(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return true
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return true
+	}
+	for key, value := range fields {
+		nested, ok := allowed[key]
+		if !ok {
+			return false
+		}
+		if nested != nil && !nested.exact(value) {
+			return false
+		}
+	}
+	return true
+}
+
 // parseIdentity returns nil for an absent or null identity; reason is non-empty
 // when identity is present but invalid, so the project must not load at all.
 func parseIdentity(raw json.RawMessage, hasSideRules bool) (*identitySpec, string) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, ""
 	}
+	if !identityAllowedKeys.exact(raw) {
+		return nil, identityInvalid
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var file identityFile
 	if err := dec.Decode(&file); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) && typeErr.Field != "" {
+			return nil, identityTypeBad(typeErr.Field)
+		}
 		return nil, identityInvalid
 	}
 	if !hasSideRules {
