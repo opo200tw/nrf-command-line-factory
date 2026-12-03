@@ -115,9 +115,36 @@ func serialExploreCheck(l, out serialLedger, e serialExploreEvent, serial uint64
 			}
 		}
 	}
-	for n := range l.Void {
+	for n, v := range l.Void {
 		if !out.voided(n) {
 			fail("void %d undone", n)
+		}
+		if w := out.Void[n]; v.From != nil && (w.From == nil || *w.From != *v.From) {
+			fail("from of void %d changed", n)
+		}
+	}
+	for n, v := range out.Void {
+		if l.voided(n) {
+			continue
+		}
+		cancelled := l.Rework != nil && l.Rework.New == n
+		if cancelled && (v.From == nil || *v.From != l.Rework.Old) || !cancelled && v.From != nil {
+			fail("void %d from %v, rework before %+v", n, v.From, l.Rework)
+		}
+	}
+	if r := out.Rework; r != nil {
+		for n, v := range out.Void {
+			if v.From != nil && *v.From == r.Old && !out.reworkLinked(n) {
+				fail("void %d from the rework's old %d is not linked", n, r.Old)
+			}
+			if root, live := out.liveReworkSource(n); live && root != r.Old && out.reworkLinked(n) {
+				fail("void %d is linked to the rework of %d but its from leads to the live %d", n, r.Old, root)
+			}
+		}
+	}
+	if e.kind == "rework" {
+		if _, live := l.liveReworkSource(out.Rework.Old); live {
+			fail("rework of %d started although its from leads to a live serial", out.Rework.Old)
 		}
 	}
 	for n, d := range out.Done {
@@ -181,7 +208,7 @@ func TestSerialExploreAllEvents(t *testing.T) {
 		l    serialLedger
 		path []string
 	}
-	// Without -race depth 6 reaches 111,805 states in about 8 seconds on an
+	// Without -race depth 6 reaches 118,353 states in about 8 seconds on an
 	// Apple silicon Mac; depth 7 would take several times longer. The explore
 	// runs on one goroutine, so -race finds nothing here and only slows it:
 	// depth 6 took 142 seconds and depth 5 took 29, so race builds stop at 5.

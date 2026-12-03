@@ -65,7 +65,20 @@ var (
 	errSerialAdoptPending    = errors.New("serial on the chip is a pending flash")
 	errSerialAdoptDone       = errors.New("serial on the chip is already done on this side")
 	errSerialNotReserved     = errors.New("serial on the chip is not reserved on this side")
+	errSerialReworkFromLive  = errors.New("old serial was handed out by a rework whose old serial is still in use")
 )
+
+type serialReworkFromError struct {
+	Old, From, Root uint64
+}
+
+func (e *serialReworkFromError) Error() string {
+	return fmt.Sprintf("serial %d was handed out by the rework of %d; rework %d instead", e.Old, e.From, e.Root)
+}
+
+func (e *serialReworkFromError) Unwrap() error {
+	return errSerialReworkFromLive
+}
 
 var renameSerialLedger = replaceSerialLedger
 
@@ -84,9 +97,13 @@ type serialDone struct {
 	Chip string     `json:"chip,omitempty"`
 }
 
+// From is the old serial of the rework that handed this serial out, set when
+// the rework's new serial is voided by a cancel, so a board that may carry it
+// is still known to belong to that pair (design 7.2).
 type serialVoid struct {
 	At           time.Time `json:"at"`
 	Replacements []uint64  `json:"replacements,omitempty"`
+	From         *uint64   `json:"from,omitempty"`
 }
 
 type serialRework struct {
@@ -150,7 +167,7 @@ func (l serialLedger) clone() serialLedger {
 	if l.Void != nil {
 		out.Void = make(map[uint64]serialVoid, len(l.Void))
 		for n, v := range l.Void {
-			out.Void[n] = serialVoid{At: v.At, Replacements: slices.Clone(v.Replacements)}
+			out.Void[n] = serialVoid{At: v.At, Replacements: slices.Clone(v.Replacements), From: clonePtr(v.From)}
 		}
 	}
 	if l.Hold != nil {
@@ -492,9 +509,30 @@ func (l serialLedger) startRework(old, limit uint64) (serialLedger, uint64, erro
 	if err != nil {
 		return l, 0, err
 	}
+	// Reworking the void serial would leave the live old serial on the other
+	// board of the pair valid in the ledger after that board is renumbered.
+	if root, ok := l.liveReworkSource(old); ok {
+		return l, 0, &serialReworkFromError{Old: old, From: *l.Void[old].From, Root: root}
+	}
 	out := l.clone()
 	out.Rework = &serialRework{Old: old, New: serial}
 	return out, serial, nil
+}
+
+// The seen set guards against a ledger file whose From links form a loop.
+func (l serialLedger) liveReworkSource(serial uint64) (uint64, bool) {
+	seen := map[uint64]bool{}
+	for {
+		v, ok := l.Void[serial]
+		if !ok {
+			return serial, len(seen) > 0
+		}
+		if v.From == nil || seen[serial] {
+			return 0, false
+		}
+		seen[serial] = true
+		serial = *v.From
+	}
 }
 
 // Once the new serial has been flashed on either side, or may have been
@@ -510,7 +548,7 @@ func (l serialLedger) cancelRework(now time.Time) (serialLedger, error) {
 		if out.Void == nil {
 			out.Void = make(map[uint64]serialVoid)
 		}
-		out.Void[r.New] = serialVoid{At: serialTime(now)}
+		out.Void[r.New] = serialVoid{At: serialTime(now), From: &r.Old}
 		delete(out.Hold, r.New)
 		maps.DeleteFunc(out.Pending, func(_ string, p serialPending) bool { return p.Serial == r.New })
 	}
@@ -565,7 +603,8 @@ func (l serialLedger) validate() error {
 		}
 	}
 	for n, v := range l.Void {
-		if n > maxSerialValue || v.At.IsZero() || slices.ContainsFunc(v.Replacements, func(r uint64) bool { return r > maxSerialValue }) {
+		if n > maxSerialValue || v.At.IsZero() || slices.ContainsFunc(v.Replacements, func(r uint64) bool { return r > maxSerialValue }) ||
+			v.From != nil && (*v.From == n || *v.From > maxSerialValue) {
 			return fmt.Errorf("%w: void entry %d", errSerialLedgerConflict, n)
 		}
 	}

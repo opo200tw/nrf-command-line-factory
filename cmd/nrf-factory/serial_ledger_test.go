@@ -692,6 +692,180 @@ func TestSerialAbandonPending(t *testing.T) {
 	}
 }
 
+func TestSerialCancelledNewRecordsFrom(t *testing.T) {
+	tests := []struct {
+		name        string
+		doneSide    string
+		pendingSide string
+		unconfirmed bool
+		abandon     bool
+		wantVoid    bool
+	}{
+		{"cancel, nothing flashed", "", "", false, false, false},
+		{"cancel, L begun", "", "L", false, false, true},
+		{"cancel, L unconfirmed", "", "L", true, false, true},
+		{"cancel after L", "L", "", false, false, true},
+		{"cancel after L, R unconfirmed", "L", "R", true, false, true},
+		{"abandon L begun", "", "L", false, true, true},
+		{"abandon L unconfirmed", "", "L", true, true, true},
+		{"abandon R after L", "L", "R", true, true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := serialPairs(t, serialWithStart(t, 1), 40)
+			l, serial, err := l.startRework(30, serialTestLimit)
+			if err != nil || serial != 41 {
+				t.Fatalf("startRework = %d, %v", serial, err)
+			}
+			if tt.doneSide != "" {
+				l, _ = serialFlash(t, l, tt.doneSide)
+			}
+			if tt.pendingSide != "" {
+				l, _ = serialBegin(t, l, tt.pendingSide)
+				if tt.unconfirmed {
+					if l, err = l.unconfirmed(tt.pendingSide, 41, "flash failed"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if tt.abandon {
+				l, err = l.abandonPending(tt.pendingSide, serialTestNow)
+			} else {
+				l, err = l.cancelRework(serialTestNow)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			l = serialRoundTrip(t, l)
+			v, ok := l.Void[41]
+			if ok != tt.wantVoid {
+				t.Fatalf("void(41) = %v, want %v: %s", ok, tt.wantVoid, serialMustJSON(t, l))
+			}
+			if ok && (v.From == nil || *v.From != 30 || len(v.Replacements) != 0) {
+				t.Errorf("void[41] = %+v, want from 30 and no replacements", v)
+			}
+			if old := l.Void[30]; old.From != nil {
+				t.Errorf("void[30] = %+v, want no from", old)
+			}
+			if tt.doneSide != "" && !slices.Equal(l.Void[30].Replacements, []uint64{41}) {
+				t.Errorf("void[30] = %+v, want replaced by 41", l.Void[30])
+			}
+		})
+	}
+	t.Run("plain abandon", func(t *testing.T) {
+		l, serial := serialBegin(t, serialWithStart(t, 5), "L")
+		l, err := l.abandonPending("L", serialTestNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := l.Void[serial]; v.From != nil {
+			t.Errorf("void[%d] = %+v, want no from", serial, v)
+		}
+	})
+	t.Run("old serial zero", func(t *testing.T) {
+		l := serialPairs(t, serialWithStart(t, 0), 3)
+		l, serial, err := l.startRework(0, serialTestLimit)
+		if err != nil || serial != 3 {
+			t.Fatalf("startRework(0) = %d, %v; want 3", serial, err)
+		}
+		l, _ = serialBegin(t, l, "R")
+		if l, err = l.cancelRework(serialTestNow); err != nil {
+			t.Fatal(err)
+		}
+		if data := serialMustJSON(t, l); !strings.Contains(data, `"3":{"at":"2031-04-04T22:07:08Z","from":0}`) {
+			t.Errorf("source old 0 not written: %s", data)
+		}
+		if v := serialRoundTrip(t, l).Void[3]; v.From == nil || *v.From != 0 {
+			t.Errorf("void[3] read back = %+v, want from 0", v)
+		}
+	})
+}
+
+func TestSerialReworkOfCancelledNew(t *testing.T) {
+	cancelled := func(t *testing.T, doneFirst bool) serialLedger {
+		t.Helper()
+		l := serialPairs(t, serialWithStart(t, 1), 3)
+		l, serial, err := l.startRework(2, serialTestLimit)
+		if err != nil || serial != 4 {
+			t.Fatalf("startRework(2) = %d, %v; want 4", serial, err)
+		}
+		if doneFirst {
+			l, _ = serialFlash(t, l, "R")
+		}
+		l, _ = serialBegin(t, l, "L")
+		if l, err = l.unconfirmed("L", 4, "flash failed"); err != nil {
+			t.Fatal(err)
+		}
+		if l, err = l.cancelRework(serialTestNow); err != nil {
+			t.Fatal(err)
+		}
+		return serialRoundTrip(t, l)
+	}
+
+	t.Run("source old still in use", func(t *testing.T) {
+		l := cancelled(t, false)
+		before := serialMustJSON(t, l)
+		_, _, err := l.startRework(4, serialTestLimit)
+		var fromLive *serialReworkFromError
+		if !errors.As(err, &fromLive) || !errors.Is(err, errSerialReworkFromLive) || *fromLive != (serialReworkFromError{Old: 4, From: 2, Root: 2}) {
+			t.Fatalf("startRework(4) = %v, want refused toward 2", err)
+		}
+		if serialMustJSON(t, l) != before {
+			t.Error("refused rework changed its input")
+		}
+		again, serial, err := l.startRework(2, serialTestLimit)
+		if err != nil || serial != 5 {
+			t.Fatalf("startRework(2) = %d, %v; want 5", serial, err)
+		}
+		if !again.reworkLinked(4) {
+			t.Error("the cancelled new serial 4 is not linked to the rework of 2")
+		}
+	})
+	t.Run("source old void", func(t *testing.T) {
+		l := cancelled(t, true)
+		if !l.voided(2) {
+			t.Fatalf("2 not void after a side succeeded: %s", serialMustJSON(t, l))
+		}
+		again, serial, err := l.startRework(4, serialTestLimit)
+		if err != nil || serial != 5 {
+			t.Fatalf("startRework(4) = %d, %v; want 5", serial, err)
+		}
+		if !again.reworkLinked(2) {
+			t.Error("the old serial 2 is not linked to the rework of 4")
+		}
+	})
+
+	const at = `"2031-04-05T06:07:08Z"`
+	tests := []struct {
+		name string
+		void string
+		old  uint64
+		want *serialReworkFromError
+	}{
+		{"two links to a live serial", `"4":{"at":` + at + `,"from":2},"6":{"at":` + at + `,"from":4}`, 6, &serialReworkFromError{Old: 6, From: 4, Root: 2}},
+		{"two links to a void serial", `"2":{"at":` + at + `},"4":{"at":` + at + `,"from":2},"6":{"at":` + at + `,"from":4}`, 6, nil},
+		{"links in a loop", `"4":{"at":` + at + `,"from":6},"6":{"at":` + at + `,"from":4}`, 6, nil},
+		{"void without from", `"4":{"at":` + at + `}`, 4, nil},
+		{"live old", `"4":{"at":` + at + `,"from":2}`, 2, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l, err := decodeSerialLedger([]byte(`{"schema":1,"start":1,"void":{` + tt.void + `}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = l.startRework(tt.old, serialTestLimit)
+			var fromLive *serialReworkFromError
+			switch {
+			case tt.want == nil && err != nil:
+				t.Errorf("startRework(%d) = %v, want accepted", tt.old, err)
+			case tt.want != nil && (!errors.As(err, &fromLive) || *fromLive != *tt.want):
+				t.Errorf("startRework(%d) = %v, want %+v", tt.old, err, *tt.want)
+			}
+		})
+	}
+}
+
 func TestSerialSaveFailureKeepsPending(t *testing.T) {
 	dir := t.TempDir()
 	store := openTestSerialStore(t, dir)
@@ -1240,6 +1414,17 @@ func TestSerialLedgerDecode(t *testing.T) {
 		{"rework half done", `{"schema":1,"start":1,"done":{"7":{"R":` + at + `}},` +
 			`"void":{"3":{"at":` + at + `,"replacements":[7]}},"rework":{"old":3,"new":7}}`, nil},
 		{"rework of a void serial", `{"schema":1,"start":1,"void":{"3":{"at":` + at + `,"replacements":[5]}},"rework":{"old":3,"new":7}}`, nil},
+		{"void with a source old", `{"schema":1,"start":1,"void":{"4":{"at":` + at + `,"from":2}}}`, nil},
+		{"source old zero", `{"schema":1,"start":0,"void":{"4":{"at":` + at + `,"from":0}}}`, nil},
+		{"source old beside replacements", `{"schema":1,"start":1,"done":{"7":{"L":` + at + `}},` +
+			`"void":{"3":{"at":` + at + `,"replacements":[7]},"7":{"at":` + at + `,"from":3}}}`, nil},
+		{"source old before the time", `{"schema":1,"start":1,"void":{"4":{"from":2,"at":` + at + `}}}`, errSerialLedgerInvalid},
+		{"source old null", `{"schema":1,"start":1,"void":{"4":{"at":` + at + `,"from":null}}}`, errSerialLedgerInvalid},
+		{"source old as text", `{"schema":1,"start":1,"void":{"4":{"at":` + at + `,"from":"2"}}}`, errSerialLedgerInvalid},
+		{"source old in another case", `{"schema":1,"start":1,"void":{"4":{"at":` + at + `,"From":2}}}`, errSerialLedgerInvalid},
+		{"source old twice", `{"schema":1,"start":1,"void":{"4":{"at":` + at + `,"from":2,"from":3}}}`, errSerialLedgerInvalid},
+		{"source old is itself", `{"schema":1,"start":1,"void":{"4":{"at":` + at + `,"from":4}}}`, errSerialLedgerConflict},
+		{"source old above the limit", `{"schema":1,"start":1,"void":{"4":{"at":` + at + `,"from":9007199254740992}}}`, errSerialLedgerConflict},
 		{"not JSON", `{"schema":1,`, errSerialLedgerInvalid},
 		{"empty file", ``, errSerialLedgerInvalid},
 		{"trailing data", `{"schema":1} {}`, errSerialLedgerInvalid},
@@ -1733,13 +1918,41 @@ type serialRandomChecker struct {
 
 func (c *serialRandomChecker) check(step int, kind, side string, before, out serialLedger, serial uint64, startChanged bool) {
 	t := c.t
-	for n := range before.Void {
+	for n, v := range before.Void {
 		if !out.voided(n) {
 			t.Fatalf("step %d %s: void serial %d came back", step, kind, n)
 		}
+		if w := out.Void[n]; v.From != nil && (w.From == nil || *w.From != *v.From) {
+			t.Fatalf("step %d %s: from of void serial %d changed", step, kind, n)
+		}
 	}
-	for n := range out.Void {
+	for n, v := range out.Void {
 		c.everVoided[n] = true
+		if before.voided(n) {
+			continue
+		}
+		cancelled := before.Rework != nil && before.Rework.New == n
+		if cancelled && (v.From == nil || *v.From != before.Rework.Old) || !cancelled && v.From != nil {
+			t.Fatalf("step %d %s: void serial %d has from %v, rework before %+v", step, kind, n, v.From, before.Rework)
+		}
+		if cancelled {
+			c.depth["cancelled new with from"]++
+		}
+	}
+	if r := out.Rework; r != nil {
+		for n, v := range out.Void {
+			if v.From != nil && *v.From == r.Old && !out.reworkLinked(n) {
+				t.Fatalf("step %d %s: void serial %d from the rework's old %d is not linked", step, kind, n, r.Old)
+			}
+			if root, live := out.liveReworkSource(n); live && root != r.Old && out.reworkLinked(n) {
+				t.Fatalf("step %d %s: void serial %d is linked to the rework of %d but its from leads to the live %d", step, kind, n, r.Old, root)
+			}
+		}
+	}
+	if kind == "rework" {
+		if _, live := before.liveReworkSource(out.Rework.Old); live {
+			t.Fatalf("step %d: rework of %d started although its from leads to a live serial", step, out.Rework.Old)
+		}
 	}
 	for n := range before.Hold {
 		if _, ok := out.Hold[n]; !ok && out.voided(n) {
@@ -1917,7 +2130,7 @@ func TestSerialRandomEvents(t *testing.T) {
 		case k < 84:
 			kind = "rework"
 			old := *l.Start + uint64(rng.Intn(60))
-			switch rng.Intn(4) {
+			switch rng.Intn(5) {
 			case 0:
 				old = *l.Start - min(*l.Start, 1)
 			case 1:
@@ -1928,8 +2141,28 @@ func TestSerialRandomEvents(t *testing.T) {
 				if errL == nil && errR == nil {
 					old = max(nextL, nextR)
 				}
+			case 3:
+				var voids []uint64
+				for n, v := range l.Void {
+					if v.From != nil {
+						voids = append(voids, n)
+					}
+				}
+				if len(voids) > 0 {
+					slices.Sort(voids)
+					old = voids[rng.Intn(len(voids))]
+				}
 			}
 			out, serial, err = l.startRework(old, serialTestLimit)
+			var fromLive *serialReworkFromError
+			if errors.As(err, &fromLive) {
+				if root, live := l.liveReworkSource(old); !live || root != fromLive.Root || l.voided(root) {
+					t.Fatalf("step %d: rework of %d refused with %v, from leads to %d (live %t)", step, old, err, root, live)
+				}
+				c.depth["rework refused for a live from"]++
+			} else if err == nil && l.voided(old) && l.Void[old].From != nil {
+				c.depth["rework of a void with from"]++
+			}
 		case k < 88:
 			kind = "cancel"
 			out, err = l.cancelRework(now)
@@ -1994,7 +2227,7 @@ func TestSerialRandomEvents(t *testing.T) {
 		t.Errorf("random run too shallow: %d done, %d void", len(l.Done), len(l.Void))
 	}
 	t.Logf("depth: %v", c.depth)
-	for _, name := range []string{"reserve", "adoptSucceed", "adopted on both sides", "reserved then void"} {
+	for _, name := range []string{"reserve", "adoptSucceed", "adopted on both sides", "reserved then void", "cancelled new with from", "rework refused for a live from"} {
 		if c.depth[name] == 0 {
 			t.Errorf("random run never reached %q: %v", name, c.depth)
 		}
