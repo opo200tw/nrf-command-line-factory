@@ -381,6 +381,102 @@ func TestIdentityFlashForcedStop(t *testing.T) {
 			t.Errorf("stages = %q", e.runner.stages())
 		}
 	})
+	abortPreRead := func(e *identityEnv) {
+		e.runner.reads = []fakeRead{func(context.Context, []string, io.Writer) error {
+			e.app.abortOperations()
+			return context.Canceled
+		}}
+	}
+	for _, c := range []struct {
+		name string
+		seed func(e *identityEnv)
+	}{
+		{"pre-read after an earlier attempt on record", func(e *identityEnv) {
+			l, _ := identityPendingFlashed(t, serialWithStart(t, 1021), "L", "讀回未完成")
+			e.seed(l)
+		}},
+		{"pre-read after an earlier attempt in this process", func(e *identityEnv) {
+			l, _ := serialBegin(t, serialWithStart(t, 1021), "L")
+			e.seed(l)
+			e.sp().markFlashed("L", 1021)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newIdentityEnv(t, false)
+			c.seed(e)
+			before := e.disk()
+			abortPreRead(e)
+
+			last, _ := e.flashDone("L")
+			want := "燒錄已被強制中止，這一次沒有開始寫入；先前的嘗試可能已寫入目標"
+			if last.Success || last.Message != want {
+				t.Fatalf("last event = %+v", last)
+			}
+			if !strings.Contains(e.log.String(), "燒錄結果："+want+"\n") {
+				t.Errorf("run log = %q", e.log.String())
+			}
+			if e.programs() != 0 || !bytes.Equal(e.disk(), before) {
+				t.Errorf("stages = %q", e.runner.stages())
+			}
+		})
+	}
+	t.Run("timed out during pre-read", func(t *testing.T) {
+		e := newIdentityEnv(t, false)
+		e.seed(serialWithStart(t, 1021))
+		before := e.disk()
+		deadline, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		t.Cleanup(cancel)
+		e.app.opCtx = deadline
+		e.runner.reads = []fakeRead{func(ctx context.Context, _ []string, _ io.Writer) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}}
+
+		last, _ := e.flashDone("L")
+		want := "燒錄逾時，這一筆沒有開始寫入，目標沒有被改動"
+		if last.Success || last.Message != want {
+			t.Fatalf("last event = %+v", last)
+		}
+		if !strings.Contains(e.log.String(), "燒錄結果："+want+"\n") {
+			t.Errorf("run log = %q", e.log.String())
+		}
+		if e.programs() != 0 || !bytes.Equal(e.disk(), before) {
+			t.Errorf("stages = %q", e.runner.stages())
+		}
+	})
+	t.Run("while waiting for the J-Link after taking a serial", func(t *testing.T) {
+		shortenJLinkSettle(t, 5*time.Second, 5*time.Millisecond)
+		e := newIdentityEnv(t, false)
+		e.seed(serialWithStart(t, 1021))
+		e.runner.lists = []string{eraseTestJLink, noJLinkListing}
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			for {
+				e.runner.mu.Lock()
+				waiting := e.runner.listN >= 3
+				e.runner.mu.Unlock()
+				if waiting {
+					e.app.abortOperations()
+					return
+				}
+				select {
+				case <-stop:
+					return
+				case <-time.After(time.Millisecond):
+				}
+			}
+		}()
+
+		last, _ := e.flashDone("L")
+		want := "燒錄已被強制中止，這一筆沒有開始寫入，目標沒有被改動（流水號 1021 沒有使用）"
+		if last.Success || last.Message != want {
+			t.Fatalf("last event = %+v", last)
+		}
+		if e.programs() != 0 || len(e.diskLedger().Pending) != 0 {
+			t.Errorf("stages = %q, ledger = %s", e.runner.stages(), e.disk())
+		}
+	})
 }
 
 func TestIdentityFlashReadbackUnreadableKeepsPending(t *testing.T) {
@@ -1035,8 +1131,12 @@ func TestIdentityFlashRefusesAnotherJLink(t *testing.T) {
 		e.runner.lists = []string{eraseTestJLink, otherTestJLink}
 
 		last, _ := e.flashDone("L")
-		if last.Success || !strings.Contains(last.Message, "J-Link 與燒錄前讀取時不同，未燒錄；請確認只接著一顆 J-Link 後重試") || !strings.Contains(last.Message, "流水號 1021 沒有使用") {
+		want := "燒錄失敗：J-Link 與燒錄前讀取時不同；請確認只接著一顆 J-Link 後重試（燒錄前讀取用 " + eraseTestSerial + "，現在是 " + otherTestSerial + "）；這一筆沒有開始寫入（流水號 1021 沒有使用）"
+		if last.Success || last.Message != want {
 			t.Fatalf("last event = %+v", last)
+		}
+		if !strings.Contains(e.log.String(), "燒錄結果："+want+"\n") {
+			t.Errorf("run log = %q", e.log.String())
 		}
 		if e.programs() != 0 || len(e.runner.callsOf("read")) != 1 {
 			t.Errorf("stages = %q", e.runner.stages())
@@ -1053,10 +1153,15 @@ func TestIdentityFlashRefusesAnotherJLink(t *testing.T) {
 		e.runner.programs = []programStep{{output: probeFailure + "\n", err: errFakeProgram}}
 
 		last, _ := e.flashDone("L")
-		if last.Success || !strings.Contains(last.Message, "J-Link 與燒錄前讀取時不同") || !strings.Contains(last.Message, "流水號 1021 保留給 L 側") {
+		changed := "J-Link 與燒錄前讀取時不同；請確認只接著一顆 J-Link 後重試（燒錄前讀取用 " + eraseTestSerial + "，現在是 " + otherTestSerial + "）"
+		want := "燒錄失敗：" + changed + "；先前的嘗試已執行燒錄指令，目標可能已被寫入（流水號 1021 保留給 L 側）"
+		if last.Success || last.Message != want {
 			t.Fatalf("last event = %+v", last)
 		}
-		if p := e.diskLedger().Pending["L"]; p.Serial != 1021 || !p.Flashed {
+		if !strings.Contains(e.log.String(), "燒錄結果："+want+"\n") {
+			t.Errorf("run log = %q", e.log.String())
+		}
+		if p := e.diskLedger().Pending["L"]; p.Serial != 1021 || !p.Flashed || p.Reason != "燒錄未完成："+changed {
 			t.Errorf("pending = %+v", p)
 		}
 		for _, call := range append(e.runner.callsOf("program"), e.runner.callsOf("read")...) {
@@ -1683,6 +1788,11 @@ func TestSerialPathProblem(t *testing.T) {
 	}
 	if s := projects[1].Serials; s == nil || !strings.Contains(s.Problem, "配號紀錄檔的路徑過長") {
 		t.Errorf("long id = %+v", s)
+	}
+	recorder = httptest.NewRecorder()
+	both.handleFlash(recorder, projectFlashRequest(t, longID, "L", "shared.hex", identityShared("L")))
+	if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), "配號紀錄檔的路徑過長") {
+		t.Errorf("long id flash = %d %s", recorder.Code, recorder.Body.String())
 	}
 }
 

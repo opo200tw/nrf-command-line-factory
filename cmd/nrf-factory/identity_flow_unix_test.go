@@ -65,7 +65,9 @@ func TestIdentityKillDuringFlashKeepsPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
+	stop := make(chan struct{})
 	t.Cleanup(func() {
+		close(stop)
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-done
 	})
@@ -73,7 +75,10 @@ func TestIdentityKillDuringFlashKeepsPending(t *testing.T) {
 	go func() {
 		scanner := bufio.NewScanner(stdout)
 		for scanner.Scan() {
-			lines <- scanner.Text()
+			select {
+			case lines <- scanner.Text():
+			case <-stop:
+			}
 		}
 		close(lines)
 		_, _ = io.Copy(io.Discard, stdout)

@@ -1127,7 +1127,7 @@ type programTrace struct {
 	onRun  func()
 }
 
-var errJLinkChanged = errors.New("J-Link 與燒錄前讀取時不同，未燒錄；請確認只接著一顆 J-Link 後重試")
+var errJLinkChanged = errors.New("J-Link 與燒錄前讀取時不同；請確認只接著一顆 J-Link 後重試")
 
 func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string, eraseAll bool) error {
 	return a.programTraced(ctx, output, firmwarePath, eraseAll, &programTrace{})

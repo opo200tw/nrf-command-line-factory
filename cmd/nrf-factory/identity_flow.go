@@ -489,6 +489,13 @@ type identityOutcome struct {
 	cause     error
 	note      string
 	untouched bool
+	priorRan  bool
+}
+
+func (sp *serialProject) pendingFlashed(side string) bool {
+	l, problem := sp.current()
+	p, ok := l.Pending[side]
+	return problem == "" && ok && (p.Flashed || sp.wasFlashed(side, p.Serial))
 }
 
 func (a *app) logIdentity(output io.Writer, message string) {
@@ -520,11 +527,11 @@ func (a *app) runIdentityFlash(ctx context.Context, output io.Writer, target pro
 	command := a.currentCommand()
 	jlink, err := a.waitForOneJLink(ctx, command, output, a.writesHalted)
 	if err != nil {
-		return identityOutcome{cause: err, untouched: true}
+		return identityOutcome{cause: err, untouched: true, priorRan: sp.pendingFlashed(side)}
 	}
 	chip, readErr := readChipBytes(ctx, a.run, command, jlink, spec.address, len(spec.template))
 	if ctx.Err() != nil {
-		return identityOutcome{cause: ctx.Err(), untouched: true}
+		return identityOutcome{cause: ctx.Err(), untouched: true, priorRan: sp.pendingFlashed(side)}
 	}
 	ledger, problem := sp.current()
 	if problem != "" {
@@ -602,9 +609,16 @@ func (a *app) runIdentityFlash(ctx context.Context, output io.Writer, target pro
 
 	trace := &programTrace{expect: jlink, onRun: func() { sp.markFlashed(side, serial) }}
 	if err := a.programTraced(ctx, output, tempPath, target.eraseAll, trace); err != nil {
+		if errors.Is(err, errJLinkChanged) {
+			if !trace.ran {
+				return fail("燒錄失敗："+err.Error()+"；這一筆沒有開始寫入", nil, false, "")
+			}
+			return fail("燒錄失敗："+err.Error()+"；先前的嘗試已執行燒錄指令，目標可能已被寫入", nil, true, serialReason("燒錄未完成："+err.Error()))
+		}
 		if !trace.ran {
+			priorRan := sp.pendingFlashed(side)
 			out := fail("", err, false, "")
-			out.untouched = true
+			out.untouched, out.priorRan = true, priorRan
 			return out
 		}
 		return fail("", err, true, serialReason("燒錄未完成："+err.Error()))
@@ -785,11 +799,17 @@ func (a *app) flashIdentity(w http.ResponseWriter, firmware io.Reader, target pr
 	if message == "" && outcome.cause != nil {
 		message = flashFailureMessage(ctx, outcome.cause, target.id)
 		if outcome.untouched {
+			lead := ""
 			switch {
 			case errors.Is(ctx.Err(), context.DeadlineExceeded):
-				message = "燒錄逾時，這一筆沒有開始寫入，目標沒有被改動"
+				lead = "燒錄逾時"
 			case errors.Is(ctx.Err(), context.Canceled):
-				message = "燒錄已被強制中止，這一筆沒有開始寫入，目標沒有被改動"
+				lead = "燒錄已被強制中止"
+			}
+			if lead != "" && outcome.priorRan {
+				message = lead + "，這一次沒有開始寫入；先前的嘗試可能已寫入目標"
+			} else if lead != "" {
+				message = lead + "，這一筆沒有開始寫入，目標沒有被改動"
 			}
 		}
 	}
