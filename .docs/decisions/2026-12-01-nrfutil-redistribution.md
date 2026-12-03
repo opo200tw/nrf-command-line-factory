@@ -31,6 +31,7 @@ release zip 內附 3rd 資料夾中的 nrfutil（macOS）與 nrfutil.exe（Windo
 
 - macOS 版：codesign 顯示簽署者為 Developer ID Application: Nordic Semiconductor ASA，Team ID P3R8YQEV4L，簽章時間戳 2026-04-23；spctl 的評估結果是「Unnotarized Developer ID」，也就是有 Nordic 的開發者簽章但沒有經 Apple 公證。
 - Windows 版：在 macOS 上離線取出 Authenticode 區塊，憑證鏈的簽署者是 CN=Nordic Semiconductor（挪威 Trondheim），由 Microsoft ID Verified CS EOC CA 04 簽發，簽署時間 2026-04-23。這只讀出了憑證內容，沒有驗證憑證鏈信任與檔案摘要；完整驗證要在 Windows 上用 Get-AuthenticodeSignature 或 signtool 執行。另據 .docs/reviews/2026-12-01-hardware-test-and-gaps.md，在 Windows VM 上看到內附的 nrfutil.exe 有 Nordic 的有效簽章。
+- Windows 版在 Windows 上的完整驗證（2026-12-03，GitHub 代管的 runner，Windows Server 組建 10.0.26100，x64）：檔案的 SHA-256 與 3rd/MANIFEST.json 記錄的相同；Get-AuthenticodeSignature 的狀態是 Valid；signtool verify /pa /all /v 驗證成功，1 個簽章、0 個警告、0 個錯誤。簽署憑證 CN=Nordic Semiconductor 由 Microsoft ID Verified CS EOC CA 04 簽發，上接 Microsoft ID Verified Code Signing PCA 2021 與 Microsoft Identity Verification Root Certificate Authority 2020；時間戳來自 Microsoft Public RSA Time Stamping Authority。簽署憑證的有效期只有三天（2026-04-22 到 2026-04-25），簽章靠時間戳在憑證到期後維持有效；每次發行的簽署憑證都會不同，所以不能用憑證指紋來認這個檔，要用簽署者名稱加檔案雜湊。
 
 ## 查證結果
 
@@ -71,5 +72,4 @@ release zip 內附 3rd 資料夾中的 nrfutil（macOS）與 nrfutil.exe（Windo
 
 - LicenseRef-Nordic-1-Clause 的正式官方網頁出處；目前條文只來自工具輸出與論壇引用。
 - launcher 1.4.0 檔案本身是否帶有不同的授權條款（檔案內沒有可讀的授權文字）。
-- Windows 版簽章在 Windows 上的完整驗證結果（憑證鏈信任、摘要比對、時間戳）。
-- 沒有安裝 nRF Util core 的工站首次執行內附 launcher 時，是否一定需要連網下載 core。
+- 沒有安裝 nRF Util core 的工站首次執行內附 launcher 時，有沒有不連網的正式作法。2026-12-03 的實測：安裝目錄全空又沒有網路時，內附的 launcher 無法執行；有網路時它自行取得當下最新的 core（當天是 9.0.0）。core 版本沒有固定這件事另在 issue #92 追蹤。
