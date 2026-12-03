@@ -2331,6 +2331,9 @@ func main() {
 	application.attachRunLog(logs)
 	fmt.Fprintln(application.runLog, application.toolCheckLog("工具檢查："))
 	projects, projectWarnings := loadProjects(resolveProjectsDir(*projectsFlag))
+	if warning := projectsFlagWarning(*projectsFlag); warning != "" {
+		projectWarnings = append([]string{warning}, projectWarnings...)
+	}
 	application.setProjects(projects, projectWarnings)
 	for _, p := range projects {
 		fmt.Fprintf(stdout, "專案：%s（%s）\n", p.name, p.id)

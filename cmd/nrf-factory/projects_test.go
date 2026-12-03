@@ -572,3 +572,30 @@ func TestResolveProjectsDir(t *testing.T) {
 		t.Fatalf("flag wins: got %q", got)
 	}
 }
+
+func TestProjectsFlagWarning(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "demo", `{"schema":1,"name":"Demo"}`)
+	projectDir := filepath.Join(root, "demo")
+	empty := t.TempDir()
+	cases := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{"not given", "", ""},
+		{"blank", "  ", ""},
+		{"project root", root, ""},
+		{"empty directory", empty, ""},
+		{"missing", filepath.Join(root, "missing"), "-projects 指定的路徑不存在：要給專案根目錄（放各專案資料夾的上層目錄）"},
+		{"file", filepath.Join(projectDir, projectFileName), "-projects 指定的路徑不是目錄：要給專案根目錄（放各專案資料夾的上層目錄）"},
+		{"project folder", projectDir, "-projects 指定的是單一專案的資料夾：要給它的上層目錄（專案根目錄）"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := projectsFlagWarning(tc.value); got != tc.want {
+				t.Errorf("projectsFlagWarning(%q) = %q, want %q", tc.value, got, tc.want)
+			}
+		})
+	}
+}

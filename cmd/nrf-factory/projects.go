@@ -452,6 +452,26 @@ func resolveProjectsDir(flagValue string) string {
 	return projectsDirFrom(flagValue, exeDir)
 }
 
+func projectsFlagWarning(flagValue string) string {
+	dir := strings.TrimSpace(flagValue)
+	if dir == "" {
+		return ""
+	}
+	info, err := os.Stat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "-projects 指定的路徑不存在：要給專案根目錄（放各專案資料夾的上層目錄）"
+	case err != nil:
+		return ""
+	case !info.IsDir():
+		return "-projects 指定的路徑不是目錄：要給專案根目錄（放各專案資料夾的上層目錄）"
+	}
+	if _, err := os.Lstat(filepath.Join(dir, projectFileName)); err == nil {
+		return "-projects 指定的是單一專案的資料夾：要給它的上層目錄（專案根目錄）"
+	}
+	return ""
+}
+
 // projectsDirFrom is resolveProjectsDir with the executable directory given,
 // so the search order can be tested without moving the test binary.
 func projectsDirFrom(flagValue, exeDir string) string {
