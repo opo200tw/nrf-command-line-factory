@@ -184,6 +184,8 @@ type app struct {
 	notices     []string
 	flashStream *eventWriter
 	pageServed  atomic.Bool
+	// Holds the ledger directory lock for the life of the process.
+	serials *serialBook
 }
 
 // toolStatus is what a preflight probe reports. deviceReady tracks the nrfutil
@@ -218,13 +220,14 @@ type projectCounts struct {
 }
 
 type projectState struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	LeftCount        int    `json:"leftCount"`
-	RightCount       int    `json:"rightCount"`
-	SideDetection    bool   `json:"sideDetection"`
-	VersionDetection bool   `json:"versionDetection"`
-	Erase            string `json:"erase"`
+	ID               string         `json:"id"`
+	Name             string         `json:"name"`
+	LeftCount        int            `json:"leftCount"`
+	RightCount       int            `json:"rightCount"`
+	SideDetection    bool           `json:"sideDetection"`
+	VersionDetection bool           `json:"versionDetection"`
+	Erase            string         `json:"erase"`
+	Serials          *serialSummary `json:"serials,omitempty"`
 }
 
 type snapshot struct {
@@ -337,6 +340,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("/api/tool", a.handleTool)
 	mux.HandleFunc("/api/install-device", a.handleInstallDevice)
 	mux.HandleFunc("/api/detect", a.handleDetect)
+	mux.HandleFunc("/api/serial-start", a.handleSerialStart)
 	return mux
 }
 
@@ -507,6 +511,10 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if target.identity != nil {
+		a.flashIdentity(w, firmware, target, side, displayName, versionMessage)
+		return
+	}
 
 	temp, err := os.CreateTemp("", "nrf-factory-*.hex")
 	if err != nil {
@@ -544,18 +552,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		stream.finish()
 		a.setActiveStream(nil)
 	}()
-	startMessage := fmt.Sprintf("%s 側：準備燒錄 %s", side, displayName)
-	if target.name != "" {
-		startMessage = target.name + " · " + startMessage
-	}
-	fmt.Fprintln(a.runLog, "燒錄開始："+logSafe(startMessage))
-	_ = stream.event("info", startMessage, false, false, nil)
-	if len(target.side) > 0 {
-		_ = stream.event("info", fmt.Sprintf("韌體內容判定為 %s 側", side), false, false, nil)
-	}
-	if versionMessage != "" {
-		_ = stream.event("info", versionMessage, false, false, nil)
-	}
+	a.announceFlash(stream, target, side, displayName, versionMessage)
 
 	// Hardware writes must finish once started. a.busy prevents re-entry,
 	// while the timeout still places an upper bound on the operation.
@@ -574,9 +571,31 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	message := flashFailureMessage(ctx, err, target.id)
+	fmt.Fprintln(a.runLog, "燒錄結果："+logSafe(message))
+	marker.release()
+	_ = stream.event("error", message, true, false, &state)
+}
+
+func (a *app) announceFlash(stream *eventWriter, target projectCounts, side, displayName, versionMessage string) {
+	startMessage := fmt.Sprintf("%s 側：準備燒錄 %s", side, displayName)
+	if target.name != "" {
+		startMessage = target.name + " · " + startMessage
+	}
+	fmt.Fprintln(a.runLog, "燒錄開始："+logSafe(startMessage))
+	_ = stream.event("info", startMessage, false, false, nil)
+	if len(target.side) > 0 {
+		_ = stream.event("info", fmt.Sprintf("韌體內容判定為 %s 側", side), false, false, nil)
+	}
+	if versionMessage != "" {
+		_ = stream.event("info", versionMessage, false, false, nil)
+	}
+}
+
+func flashFailureMessage(ctx context.Context, err error, projectID string) string {
 	eraseBegan := errors.As(err, new(*erasedError))
 	message := "燒錄失敗：" + err.Error()
-	if target.id == "" && errors.As(err, new(*protectedRegionError)) {
+	if projectID == "" && errors.As(err, new(*protectedRegionError)) {
 		message = "燒錄失敗：" + protectedNoProfileMessage
 	}
 	switch {
@@ -593,9 +612,7 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 			message = "燒錄已被強制中止" + erasedNotice
 		}
 	}
-	fmt.Fprintln(a.runLog, "燒錄結果："+logSafe(message))
-	marker.release()
-	_ = stream.event("error", message, true, false, &state)
+	return message
 }
 
 // markInflight never blocks a flash: without a marker the only loss is the
@@ -644,7 +661,16 @@ func (a *app) handleInspect(w http.ResponseWriter, r *http.Request) {
 	}
 	defer firmware.Close()
 
-	writeJSON(w, http.StatusOK, inspectFirmware(firmware, target.project, target.versionStalled, a.console))
+	result := inspectFirmware(firmware, target.project, target.versionStalled, a.console)
+	if target.identity == nil {
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if _, err := firmware.Seek(0, io.SeekStart); err != nil {
+		writeError(w, http.StatusInternalServerError, "無法讀取韌體檔案")
+		return
+	}
+	writeJSON(w, http.StatusOK, inspectResponse{result, checkSharedFile(firmware, target.identity)})
 }
 
 // handleTool accepts an uploaded nrfutil executable, stores it, points the app
@@ -1043,8 +1069,7 @@ func (a *app) removeToolDir() {
 	}
 }
 
-func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string, eraseAll bool) error {
-	command := a.currentCommand()
+func (a *app) waitForOneJLink(ctx context.Context, command string, output io.Writer, halted <-chan struct{}) (string, error) {
 	listArgs := []string{"device", "list", "--traits", "jlink", "--json"}
 	listJLinks := func() ([]string, error) {
 		// A fresh buffer per attempt so earlier output never leaks into the parse.
@@ -1058,46 +1083,63 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		}
 		return parseJLinkSerials(discovery.Bytes())
 	}
+	serials, err := listJLinks()
+	if err != nil {
+		return "", err
+	}
+	if len(serials) == 0 {
+		// Zero probes is a legal transient right after a forced stop: wait a
+		// bounded time for the probe to re-enumerate.
+		_, _ = io.WriteString(output, "找不到 J-Link，等待重新列舉…\n")
+		start := time.Now()
+		timer := time.NewTimer(jlinkSettlePoll)
+		defer timer.Stop()
+		for len(serials) == 0 {
+			select {
+			case <-ctx.Done():
+				return "", fmt.Errorf("無法列舉 J-Link: %w", ctx.Err())
+			case <-halted:
+				return "", errNoWriteBeforeClose
+			case <-timer.C:
+			}
+			serials, err = listJLinks()
+			if err != nil {
+				return "", err
+			}
+			if len(serials) == 0 && time.Since(start) >= jlinkSettleWait {
+				return "", errors.New("找不到 J-Link")
+			}
+			timer.Reset(jlinkSettlePoll)
+		}
+	}
+	if len(serials) > 1 {
+		return "", fmt.Errorf("找到多個 J-Link，請只保留一個：%s", strings.Join(serials, ", "))
+	}
+	return serials[0], nil
+}
+
+type programTrace struct {
+	// expect is the J-Link the pre-flash read used; a program step on any
+	// other probe would write a board whose record was never read.
+	expect string
+	ran    bool
+	serial string
+	onRun  func()
+}
+
+var errJLinkChanged = errors.New("J-Link 與燒錄前讀取時不同；請確認只接著一顆 J-Link 後重試")
+
+func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string, eraseAll bool) error {
+	return a.programTraced(ctx, output, firmwarePath, eraseAll, &programTrace{})
+}
+
+func (a *app) programTraced(ctx context.Context, output io.Writer, firmwarePath string, eraseAll bool, trace *programTrace) error {
+	command := a.currentCommand()
 
 	// Once any device program has run, however it failed, a halt no longer
 	// stops this flash: we cannot be sure that attempt left the target
 	// untouched, so the flash goes on and an unfinished one stays unconfirmed.
 	halted := a.writesHalted
-	waitForOneJLink := func() (string, error) {
-		serials, err := listJLinks()
-		if err != nil {
-			return "", err
-		}
-		if len(serials) == 0 {
-			// Zero probes is a legal transient right after a forced stop: wait a
-			// bounded time for the probe to re-enumerate.
-			_, _ = io.WriteString(output, "找不到 J-Link，等待重新列舉…\n")
-			start := time.Now()
-			timer := time.NewTimer(jlinkSettlePoll)
-			defer timer.Stop()
-			for len(serials) == 0 {
-				select {
-				case <-ctx.Done():
-					return "", fmt.Errorf("無法列舉 J-Link: %w", ctx.Err())
-				case <-halted:
-					return "", errNoWriteBeforeClose
-				case <-timer.C:
-				}
-				serials, err = listJLinks()
-				if err != nil {
-					return "", err
-				}
-				if len(serials) == 0 && time.Since(start) >= jlinkSettleWait {
-					return "", errors.New("找不到 J-Link")
-				}
-				timer.Reset(jlinkSettlePoll)
-			}
-		}
-		if len(serials) > 1 {
-			return "", fmt.Errorf("找到多個 J-Link，請只保留一個：%s", strings.Join(serials, ", "))
-		}
-		return serials[0], nil
-	}
 
 	// Once an eraseAll attempt ends other than by failing to open the probe or
 	// being refused for readback protection, every failure is reported as
@@ -1117,7 +1159,7 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 	var shownSerial string
 	announced := false
 	for {
-		serial, err := waitForOneJLink()
+		serial, err := a.waitForOneJLink(ctx, command, output, halted)
 		if err != nil {
 			return err
 		}
@@ -1125,6 +1167,9 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		case <-halted:
 			return errNoWriteBeforeClose
 		default:
+		}
+		if trace.expect != "" && serial != trace.expect {
+			return fmt.Errorf("%w（燒錄前讀取用 %s，現在是 %s）", errJLinkChanged, trace.expect, serial)
 		}
 		if serial != shownSerial {
 			_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
@@ -1145,6 +1190,11 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 		stepOutput := io.MultiWriter(&tail, output)
 		if retrying {
 			stepOutput = &tail
+		}
+		trace.ran = true
+		trace.serial = serial
+		if trace.onRun != nil {
+			trace.onRun()
 		}
 		err = a.run(ctx, command, args, stepOutput)
 		halted = nil
@@ -1405,6 +1455,11 @@ func (a *app) snapshotLocked() snapshot {
 			erase = eraseAll
 		}
 		state.Projects[i] = projectState{ID: p.id, Name: p.name, LeftCount: p.leftCount, RightCount: p.rightCount, SideDetection: len(p.side) > 0, VersionDetection: len(p.version) > 0, Erase: erase}
+		if a.serials != nil {
+			if sp := a.serials.projects[p.id]; sp != nil {
+				state.Projects[i].Serials = sp.view.Load()
+			}
+		}
 		state.LeftCount += p.leftCount
 		state.RightCount += p.rightCount
 	}
@@ -2352,15 +2407,17 @@ func main() {
 	for _, warning := range projectWarnings {
 		fmt.Fprintln(stdout, warning)
 	}
-	if dir, err := stateDir(); err == nil {
-		application.inflightDir = filepath.Join(dir, inflightDirName)
+	state, stateErr := stateDir()
+	if stateErr == nil {
+		application.inflightDir = filepath.Join(state, inflightDirName)
 		application.notices = scanInflight(application.inflightDir)
 		for _, notice := range application.notices {
 			fmt.Fprintln(stdout, notice)
 		}
 	} else {
-		fmt.Fprintf(stderr, "無法取得狀態目錄，本次執行不寫未確認燒錄標記：%v\n", err)
+		fmt.Fprintf(stderr, "無法取得狀態目錄，本次執行不寫未確認燒錄標記：%v\n", stateErr)
 	}
+	application.attachSerials(state, stateErr, stdout)
 
 	url := "http://" + authority + "/#token=" + token
 	fmt.Fprintf(stdout, "nRF Factory %s\n", version)

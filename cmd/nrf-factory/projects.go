@@ -50,6 +50,7 @@ type project struct {
 	side     []sideRule
 	version  []*regexp.Regexp
 	eraseAll bool
+	identity *identitySpec
 }
 
 const (
