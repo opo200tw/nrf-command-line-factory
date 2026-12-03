@@ -395,6 +395,34 @@ func TestReworkAfterCancelledNewFlashedOnOneBoard(t *testing.T) {
 	}
 }
 
+func TestReworkOfCancelledNewNamesEveryLink(t *testing.T) {
+	from2, from4 := uint64(2), uint64(4)
+	for _, c := range []struct {
+		name string
+		void map[uint64]serialVoid
+		old  uint64
+		want string
+	}{
+		{"two links", map[uint64]serialVoid{4: {At: serialTestNow, From: &from2}, 6: {At: serialTestNow, From: &from4}}, 6,
+			"流水號 6 是重工 4 時配的新號，而 4 又是重工 2 時配的新號，請以 2 為舊號開始重工"},
+		{"one link", map[uint64]serialVoid{4: {At: serialTestNow, From: &from2}}, 4,
+			"流水號 4 是重工 2 時配的新號，請以 2 為舊號開始重工"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, h := reworkEnv(t)
+			l := e.ledger().clone()
+			l.Void = c.void
+			e.seed(l)
+			before := e.disk()
+			code, _, body := serialAction[reworkStartConfirm](t, h, reworkStartPath, reworkForm(identityTestID, c.old, ""))
+			if code != http.StatusConflict || errorText(t, body) != c.want {
+				t.Fatalf("rework of %d = %d %s", c.old, code, body)
+			}
+			e.unchanged(before, "a refused rework")
+		})
+	}
+}
+
 func TestReworkRefusedWhilePending(t *testing.T) {
 	e, h := reworkEnv(t)
 	l, _ := identityPendingFlashed(t, e.ledger(), "R", "讀回未完成")

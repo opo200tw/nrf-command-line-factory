@@ -1944,6 +1944,9 @@ func (c *serialRandomChecker) check(step int, kind, side string, before, out ser
 			if v.From != nil && *v.From == r.Old && !out.reworkLinked(n) {
 				t.Fatalf("step %d %s: void serial %d from the rework's old %d is not linked", step, kind, n, r.Old)
 			}
+			if root, live := out.liveReworkSource(n); live && root != r.Old && out.reworkLinked(n) {
+				t.Fatalf("step %d %s: void serial %d is linked to the rework of %d but its from leads to the live %d", step, kind, n, r.Old, root)
+			}
 		}
 	}
 	if kind == "rework" {

@@ -137,6 +137,9 @@ func serialExploreCheck(l, out serialLedger, e serialExploreEvent, serial uint64
 			if v.From != nil && *v.From == r.Old && !out.reworkLinked(n) {
 				fail("void %d from the rework's old %d is not linked", n, r.Old)
 			}
+			if root, live := out.liveReworkSource(n); live && root != r.Old && out.reworkLinked(n) {
+				fail("void %d is linked to the rework of %d but its from leads to the live %d", n, r.Old, root)
+			}
 		}
 	}
 	if e.kind == "rework" {
