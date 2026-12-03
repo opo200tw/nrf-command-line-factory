@@ -6,6 +6,10 @@ import (
 	"encoding/json"
 	"hash/crc32"
 	"math/rand"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -632,14 +636,80 @@ func TestCRCMatchesLongDivision(t *testing.T) {
 	}
 }
 
-func TestLoadProjectsStillSkipsIdentity(t *testing.T) {
+const identityProfileSide = `"side":{"rules":[{"type":"text","left":"SIDE=L","right":"SIDE=R"}]}`
+
+func identityProfile(name, identity string) string {
+	return `{"schema":1,"name":"` + name + `",` + identityProfileSide + `,"identity":` + identity + `}`
+}
+
+func TestLoadProjectsReadsIdentity(t *testing.T) {
 	root := t.TempDir()
-	writeProject(t, root, "demo-earbud", `{"schema":1,"name":"Demo","side":{"rules":[{"type":"text","left":"L","right":"R"}]},"identity":`+string(identityJSON(t, nil))+`}`)
+	writeProject(t, root, "demo-earbud", identityProfile("Demo", string(identityJSON(t, nil))))
+	writeProject(t, root, "null-identity", identityProfile("Null", "null"))
 	projects, warnings := loadProjects(root)
-	if len(projects) != 0 {
-		t.Fatalf("projects = %+v, want none", projects)
+	if len(warnings) != 0 || len(projects) != 2 {
+		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "含有未知的欄位") {
-		t.Fatalf("warnings = %q, want one 含有未知的欄位", warnings)
+	if got, want := projects[0].identity, mustDemoSpec(t); got == nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("identity = %+v, want %+v", got, want)
+	}
+	if projects[1].id != "null-identity" || projects[1].identity != nil {
+		t.Errorf("null identity loaded as %+v", projects[1])
+	}
+}
+
+func TestLoadProjectsIdentityExampleProfile(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "examples", "project.identity.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeProject(t, root, "example", string(data))
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 || len(projects) != 1 || projects[0].identity == nil || len(projects[0].side) != 1 {
+		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
+	}
+	spec := projects[0].identity
+	if spec.address != 0x000FE000 || len(spec.template) != 20 || spec.serialMax() != 1<<24-1 {
+		t.Errorf("identity = %+v", spec)
+	}
+}
+
+func TestLoadProjectsSkipsInvalidIdentity(t *testing.T) {
+	withEdit := func(edit func(m map[string]any)) string { return string(identityJSON(t, edit)) }
+	cases := []struct {
+		id      string
+		content string
+		reason  string
+	}{
+		{"no-side", `{"schema":1,"name":"NoSide","identity":` + withEdit(nil) + `}`, identityNeedsSide},
+		{"not-object", identityProfile("Str", `"0x000FE000"`), identityInvalid},
+		{"unknown-key", identityProfile("Unknown", withEdit(func(m map[string]any) { m["extra"] = 1 })), identityInvalid},
+		{"unknown-nested", identityProfile("Nested", withEdit(func(m map[string]any) { identitySub(m, "checksum")["reflect"] = true })), identityInvalid},
+		{"wrong-type", identityProfile("Typed", withEdit(func(m map[string]any) { identitySub(m, "serial")["offset"] = "6" })), identityInvalid},
+		{"missing-field", identityProfile("Missing", withEdit(func(m map[string]any) { delete(identitySub(m, "sideField"), "right") })), "identity 缺少 sideField.right"},
+		{"out-of-range", identityProfile("Range", withEdit(func(m map[string]any) { identitySub(m, "serial")["length"] = 9 })), "identity 的 serial.length 必須是 1 到 8"},
+		{"bad-address", identityProfile("Address", withEdit(func(m map[string]any) { m["address"] = "1040384" })), identityAddressBad},
+		{"overlap", identityProfile("Overlap", withEdit(func(m map[string]any) { identitySub(m, "sideField")["offset"] = 8 })), identityOverlap("serial", "sideField")},
+		{"same-sides", identityProfile("Same", withEdit(func(m map[string]any) { identitySub(m, "sideField")["right"] = "01" })), identitySideSame},
+		{"bad-template", identityProfile("Template", withEdit(withTemplate(func(b []byte) { b[18] ^= 0xFF }))), identityTemplateCRCBad},
+		{"dup-key", identityProfile("Dup", strings.Replace(withEdit(nil), `"address":`, `"Address":"0x000FE000","address":`, 1)), "含有重複的欄位"},
+	}
+	root := t.TempDir()
+	writeProject(t, root, "good", identityProfile("Good", withEdit(nil)))
+	for _, c := range cases {
+		writeProject(t, root, c.id, c.content)
+	}
+	projects, warnings := loadProjects(root)
+	if len(projects) != 1 || projects[0].id != "good" || projects[0].identity == nil {
+		t.Fatalf("projects = %+v", projects)
+	}
+	if len(warnings) != len(cases) {
+		t.Fatalf("got %d warnings, want %d: %q", len(warnings), len(cases), warnings)
+	}
+	for _, c := range cases {
+		if want := projectWarning(c.id, c.reason); !slices.Contains(warnings, want) {
+			t.Errorf("no warning %q in %q", want, warnings)
+		}
 	}
 }

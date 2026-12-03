@@ -217,6 +217,7 @@ CHANGELOG.md
 docs/INSTALL-AND-RUN.md
 docs/PROJECT-PROFILES.md
 examples/project.example.json        （專案設定檔的範例）
+examples/project.identity.example.json  （帶裝置識別設定的專案設定檔範例，內容虛構）
 3rd/
   nrfutil.exe                        （Windows 版才有）
   nrfutil                            （macOS 版才有）

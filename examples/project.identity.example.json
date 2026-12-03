@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "name": "範例專案（配號）",
+  "side": {
+    "rules": [
+      { "type": "text", "left": "SIDE=L", "right": "SIDE=R" }
+    ]
+  },
+  "erase": "ranges",
+  "identity": {
+    "address": "0x000FE000",
+    "template": "d0d1d2d3d4d50003fde0e1e2e301f0f1f2f35c2a",
+    "serial": { "offset": 6, "length": 3, "encoding": "uint-be" },
+    "sideField": { "offset": 13, "left": "01", "right": "02" },
+    "checksum": {
+      "offset": 18,
+      "length": 2,
+      "byteOrder": "little",
+      "cover": { "offset": 0, "length": 18 },
+      "width": 16,
+      "poly": "0x1021",
+      "init": "0xFFFF",
+      "refin": false,
+      "refout": false,
+      "xorout": "0x0000"
+    }
+  }
+}
