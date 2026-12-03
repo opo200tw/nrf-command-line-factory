@@ -35,3 +35,12 @@ Windows-side checks run against the local Parallels VM named `Windows 11`, drive
   - Console-close cases: one case script from start to end (start, flash, close, compare after 25 s, restart to see the notice) 44 to 59 s.
   - Per-round in-guest script time, excluding dispatch, copying the zip and switching USB: a 27-case functional round about 35 min; a pinning and `-check` round about 8 min; a `-check` skip round about 4 min; a console-close timing round about 15 min; a no-flash message check round about 4 min; an RC smoke about 3.5 min.
   - Not measured: copying the zip into the VM and switching the J-Link to the VM and back.
+- Timings measured 2026-12-03 for estimates (GUI round; Windows 11 build 10.0.26200 ARM64 guest on the interactive desktop, v1.3.0 release zip, bundled nrfutil 8.2.0, nrfutil-device 2.19.4, J-Link EDU Mini):
+  - The part of the GUI round that needs no flashing: about 4.5 min.
+  - GUI build start until usable: about 3.4 to 3.9 s.
+  - Flashing one board: 13.1 to 14.5 s.
+  - Closing the app window until the process exits: 0.1 to 0.9 s.
+  - `-check` of the console build with a board attached: 3.8 s.
+- GUI round script traps (2026-12-03):
+  - Compile any helper program the test script uses only after TEMP has been pointed at the test directory. Once the helper was compiled first and used the user's real temp directory.
+  - A variable name collision in the script that reads the page made it read an entirely empty page. Discard such a result and rerun; do not count it as an observation.
