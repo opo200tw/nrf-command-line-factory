@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -27,11 +28,31 @@ var packageNames = map[string]bool{
 	"nrfutil-device": true,
 }
 
+type platformInfo struct {
+	triple       string
+	zipName      string
+	expectedList string
+}
+
+var releasePlatforms = map[string]platformInfo{
+	"windows-x86_64": {
+		triple:       "x86_64-pc-windows-msvc",
+		zipName:      "windows-amd64.zip",
+		expectedList: "for expected in dist/nrf-factory-windows-amd64.exe ",
+	},
+	"darwin-arm64": {
+		triple:       "aarch64-apple-darwin",
+		zipName:      "darwin-arm64.zip",
+		expectedList: "for expected in dist/nrf-factory-darwin-arm64 ",
+	},
+}
+
 type manifest struct {
 	Files []struct {
 		File     string `json:"file"`
 		Platform string `json:"platform"`
 		Package  string `json:"package"`
+		Version  string `json:"version"`
 		SHA256   string `json:"sha256"`
 		Size     int64  `json:"size"`
 	} `json:"files"`
@@ -95,23 +116,113 @@ func TestManifestMatchesFiles(t *testing.T) {
 
 func TestPackageEntriesIdentifiable(t *testing.T) {
 	m := loadManifest(t)
-	seen := map[[2]string]string{}
+	count := map[string]map[string]int{}
 	for _, e := range m.Files {
 		if e.Package == "" {
+			if strings.HasPrefix(e.File, "nrfutil-") && strings.HasSuffix(e.File, ".tar.gz") {
+				t.Errorf("%s looks like a package file but has no package field", e.File)
+			}
 			continue
 		}
 		if !packageNames[e.Package] {
 			t.Errorf("%s: package %q is not nrfutil or nrfutil-device", e.File, e.Package)
+			continue
 		}
-		if e.Platform == "" {
-			t.Errorf("%s: package entry has no platform", e.File)
+		info, ok := releasePlatforms[e.Platform]
+		if !ok {
+			t.Errorf("%s: platform %q is not a release platform", e.File, e.Platform)
+			continue
 		}
-		key := [2]string{e.Platform, e.Package}
-		if prev, ok := seen[key]; ok {
-			t.Errorf("%s and %s are both package %s for platform %s", prev, e.File, e.Package, e.Platform)
+		if want := e.Package + "-" + info.triple + "-" + e.Version + ".tar.gz"; e.File != want {
+			t.Errorf("%s: package, platform and version name %s", e.File, want)
 		}
-		seen[key] = e.File
+		if count[e.Platform] == nil {
+			count[e.Platform] = map[string]int{}
+		}
+		count[e.Platform][e.Package]++
 	}
+	for platform := range releasePlatforms {
+		for pkg := range packageNames {
+			if n := count[platform][pkg]; n != 1 {
+				t.Errorf("platform %s has %d %s package entries, want 1", platform, n, pkg)
+			}
+		}
+	}
+}
+
+func readBlock(t *testing.T, path, start string, inBlock func(string) bool) (string, []string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var block []string
+	started := false
+	for _, line := range strings.Split(string(data), "\n") {
+		if !started {
+			started = strings.HasPrefix(strings.TrimSpace(line), start)
+			continue
+		}
+		if !inBlock(line) {
+			break
+		}
+		block = append(block, line)
+	}
+	if !started {
+		t.Fatalf("%s: no line starting with %q", path, start)
+	}
+	return string(data), block
+}
+
+func checkPackaging(t *testing.T, m manifest, path, whole string, block []string, marker func(platformInfo) string) {
+	t.Helper()
+	lines := map[string]string{}
+	for platform, info := range releasePlatforms {
+		var found []string
+		for _, line := range block {
+			if strings.Contains(line, marker(info)) {
+				found = append(found, line)
+			}
+		}
+		if len(found) != 1 {
+			t.Errorf("%s: %d lines for platform %s containing %q, want 1", path, len(found), platform, marker(info))
+			continue
+		}
+		lines[platform] = found[0]
+		for other, otherInfo := range releasePlatforms {
+			if other != platform && strings.Contains(found[0], otherInfo.triple) {
+				t.Errorf("%s: the %s line names a %s file (%s)", path, platform, other, otherInfo.triple)
+			}
+		}
+	}
+	for _, e := range m.Files {
+		if e.Package == "" {
+			continue
+		}
+		if n := strings.Count(whole, e.File); n != 1 {
+			t.Errorf("%s names %s %d times, want 1", path, e.File, n)
+		}
+		line, ok := lines[e.Platform]
+		if ok && !strings.Contains(line, "3rd/"+e.File) {
+			t.Errorf("%s: the %s line does not include 3rd/%s", path, e.Platform, e.File)
+		}
+	}
+}
+
+func TestPackageFilesInMakefile(t *testing.T) {
+	m := loadManifest(t)
+	whole, block := readBlock(t, "../../Makefile", "package:", func(line string) bool {
+		return strings.HasPrefix(line, "\t")
+	})
+	checkPackaging(t, m, "Makefile", whole, block, func(p platformInfo) string { return p.zipName })
+}
+
+func TestPackageFilesInReleaseWorkflow(t *testing.T) {
+	m := loadManifest(t)
+	whole, block := readBlock(t, "../../.github/workflows/release.yml", "- name: verify package contents", func(line string) bool {
+		return !strings.HasPrefix(strings.TrimSpace(line), "- name:")
+	})
+	checkPackaging(t, m, "release.yml", whole, block, func(p platformInfo) string { return p.expectedList })
 }
 
 func unlistedFiles(dir string, listed map[string]bool) ([]string, error) {

@@ -82,6 +82,14 @@ jobs:
           for expected in dist/nrf-factory-darwin-arm64 3rd/nrfutil 3rd/nrfutil-aarch64-apple-darwin-8.2.0.tar.gz 3rd/nrfutil-device-aarch64-apple-darwin-2.19.4.tar.gz 3rd/NOTICE 3rd/MANIFEST.json CHANGELOG.md docs/INSTALL-AND-RUN.md docs/PROJECT-PROFILES.md examples/project.example.json; do
             awk -v expected="$expected" '$NF == expected { found=1 } END { exit !found }' <<<"$macos_listing"
           done
+          if awk '$NF ~ /apple-darwin/ { found=1 } END { exit !found }' <<<"$windows_listing"; then
+            echo "$windows_zip contains a macOS package file" >&2
+            exit 1
+          fi
+          if awk '$NF ~ /windows-msvc/ { found=1 } END { exit !found }' <<<"$macos_listing"; then
+            echo "$macos_zip contains a Windows package file" >&2
+            exit 1
+          fi
           # TODO: 執行檔 smoke 需 OS 相符的 macos/windows runner
       - name: create release
         env:

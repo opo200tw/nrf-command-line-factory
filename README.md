@@ -21,7 +21,7 @@
 4. 工具環境：
    - 啟動時偵測 nRF Util（`nrfutil device`）與 SEGGER J-Link
    - 缺少時在畫面列出缺哪一項與安裝方式
-   - 工具不嵌入程式；release zip 內附 Nordic 的 nrfutil 執行檔（launcher，`3rd/`），`device` 子命令與 J-Link 由工站自行安裝
+   - 工具不嵌入程式；release zip 內附 Nordic 的 nrfutil 執行檔（launcher，`3rd/`），`device` 子命令與 J-Link 由工站自行安裝；`3rd/` 另附該平台的 core 與 device 套件檔，目前程式還不使用
 
 ---
 
@@ -311,7 +311,7 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 - 自行以腳本或 curl 送請求時，`/api/` 下的請求都要帶 `X-NRF-Factory-Token` 標頭，值為網址 `#token=` 之後的連線金鑰；POST 另外要帶與印出網址相同的 Origin 標頭（不含 # 之後），否則會得到 403。
 - 連線金鑰的已知限制：在 macOS 上擋不住同一台電腦的其他帳號；Windows 上是否擋得住還沒有實測；所以它目前不能當成同機其他帳號的存取控制。退回系統預設瀏覽器開啟時，網址會留在該瀏覽器的歷史紀錄；金鑰每次啟動都換新，舊的沒有用處。
 - 燒錄預設只清韌體涵蓋的範圍；專案設定檔把 `erase` 設為 `all` 時才整片抹除，用的是 recover 等級的抹除，會解除讀取保護並清除晶片上所有內容。沒有獨立的 recover 動作，也沒有獨立於燒錄之外的抹除操作。
-- 不嵌入韌體、J-Link；nrfutil 不編入執行檔，但 release zip 內附 `3rd/` 的 nrfutil 執行檔（launcher）供開箱即用，清單與雜湊見 `3rd/MANIFEST.json`、授權聲明見 `3rd/NOTICE`；授權條款的查證與內附的決定見 `.docs/decisions/2026-12-01-nrfutil-redistribution.md`。
+- 不嵌入韌體、J-Link；nrfutil 不編入執行檔，但 release zip 內附 `3rd/` 的 nrfutil 執行檔（launcher）供開箱即用，另附該平台的 core 與 device 套件檔（目前程式還不使用），清單與雜湊見 `3rd/MANIFEST.json`、授權聲明見 `3rd/NOTICE`；授權條款的查證與內附的決定見 `.docs/decisions/2026-12-01-nrfutil-redistribution.md`。
 - 同時只允許一個燒錄工作。
 - L/R 是產品側別與計數，不是雙 probe 對應；若治具改雙 probe，需另做 serial 對應。
 
