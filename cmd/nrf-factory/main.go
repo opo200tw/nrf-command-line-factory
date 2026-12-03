@@ -113,6 +113,10 @@ var (
 
 const programOutputTail = 64 << 10
 
+// testedDeviceVersion is the nrfutil-device version verified on hardware in the
+// Windows 11 VM on 2026-12-02; bump it (and the docs) only after verifying a newer one.
+const testedDeviceVersion = "2.19.4"
+
 var probeOpenFailures = []string{
 	"cannot connect to the probe/programmer",
 	"no emulator with connection info",
@@ -717,7 +721,7 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, state)
 }
 
-// handleInstallDevice streams `nrfutil install device` to the client and
+// handleInstallDevice streams `nrfutil install device=<testedDeviceVersion>` to the client and
 // re-runs preflight when it finishes.
 func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -740,11 +744,11 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 
 	command := a.currentCommand()
 	stream := newEventWriter(w)
-	_ = stream.event("info", "安裝 nrfutil device 命令…", false, false, nil)
+	_ = stream.event("info", "安裝 nrfutil device 命令（"+testedDeviceVersion+"）…", false, false, nil)
 
 	ctx, cancel := a.opContext(installTimeout)
 	defer cancel()
-	runErr := a.run(ctx, command, []string{"install", "device"}, stream)
+	runErr := a.run(ctx, command, []string{"install", "device=" + testedDeviceVersion}, stream)
 	_ = stream.flushPending()
 
 	var state snapshot
@@ -1615,7 +1619,7 @@ func probeNRFUtil(command string) toolStatus {
 	defer cancel()
 	deviceVersion, err := firstOutputLine(ctx, path, "device", "--version")
 	if err != nil {
-		return toolStatus{message: "缺少 nrfutil device command；請執行 nrfutil install device", path: path, coreVersion: coreVersion}
+		return toolStatus{message: "缺少 nrfutil device command；請執行 nrfutil install device=" + testedDeviceVersion, path: path, coreVersion: coreVersion}
 	}
 	return toolStatus{ready: true, deviceReady: true, message: coreVersion + " · " + deviceVersion, path: path, coreVersion: coreVersion, deviceVersion: deviceVersion}
 }

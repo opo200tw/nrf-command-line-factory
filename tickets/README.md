@@ -44,6 +44,7 @@ todo 項目都已鏡射為 GitHub issues；done 項目沒有對應的 issue。mi
 | [run-02](run-02-fixed-port-single-instance.md) | 固定埠 single-instance 友善處理 | P3 | done | #8 | v1.2.0 |
 | [run-03](run-03-persist-nrfutil-path.md) | nrfutil 路徑持久化 | P3 | done | #9 | v1.3.0 |
 | [run-04](run-04-windows-console-close.md) | Windows 關 console 的 graceful shutdown | P3 | done | #10 | v1.3.0 |
+| [run-06](run-06-pin-device-version.md) | 安裝 device 命令時固定實測過的版本 | P2 | todo | #85 | v1.4.0 |
 
 ## Project
 

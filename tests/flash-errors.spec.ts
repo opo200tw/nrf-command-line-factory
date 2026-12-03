@@ -93,7 +93,7 @@ test.describe("flash stream errors", () => {
     const missing = {
       toolReady: false,
       deviceReady: false,
-      toolMessage: "缺少 nrfutil device command；請執行 nrfutil install device",
+      toolMessage: "缺少 nrfutil device command；請執行 nrfutil install device=2.19.4",
     };
     await gotoApp(page, missing);
     await page.route(INSTALL_ROUTE, (route) =>
@@ -101,7 +101,7 @@ test.describe("flash stream errors", () => {
         status: 200,
         contentType: NDJSON,
         body: ndjson([
-          { level: "info", message: "安裝 nrfutil device 命令…" },
+          { level: "info", message: "安裝 nrfutil device 命令（2.19.4）…" },
           { level: "error", message: "安裝逾時", done: true, success: false, state: defaultState(missing) },
         ]),
       }),

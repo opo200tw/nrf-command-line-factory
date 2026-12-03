@@ -78,7 +78,7 @@ func TestPreflightWithFakeNRFUtil(t *testing.T) {
 		{
 			name:        "device command not installed",
 			body:        fakeCoreAnswer,
-			wantMessage: "缺少 nrfutil device command；請執行 nrfutil install device",
+			wantMessage: "缺少 nrfutil device command；請執行 nrfutil install device=" + testedDeviceVersion,
 		},
 		{
 			name:            "J-Link not installed",

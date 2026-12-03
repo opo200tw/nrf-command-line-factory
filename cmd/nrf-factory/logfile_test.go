@@ -362,8 +362,8 @@ func TestToolCheckLineFollowsTheStartupStatus(t *testing.T) {
 		{
 			name:   "device command missing",
 			choice: nrfutilChoice{command: path, source: toolSourcePinned},
-			status: toolStatus{message: "缺少 nrfutil device command；請執行 nrfutil install device", path: path, coreVersion: "nrfutil 8.0.0"},
-			want:   "工具檢查：nrfutil 來源：釘選（設定檔）；nrfutil：/opt/fake/nrfutil · nrfutil 8.0.0；J-Link 軟體：未檢查（nrfutil 或 device 命令未就緒）；狀態：缺少 nrfutil device command；請執行 nrfutil install device",
+			status: toolStatus{message: "缺少 nrfutil device command；請執行 nrfutil install device=" + testedDeviceVersion, path: path, coreVersion: "nrfutil 8.0.0"},
+			want:   "工具檢查：nrfutil 來源：釘選（設定檔）；nrfutil：/opt/fake/nrfutil · nrfutil 8.0.0；J-Link 軟體：未檢查（nrfutil 或 device 命令未就緒）；狀態：缺少 nrfutil device command；請執行 nrfutil install device=" + testedDeviceVersion,
 		},
 		{
 			name:   "nrfutil does not run",

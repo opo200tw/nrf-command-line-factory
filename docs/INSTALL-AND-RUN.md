@@ -21,9 +21,11 @@ nRF Factory 執行檔本身**不內嵌** Nordic / SEGGER 工具（授權限制�
 |------|------|----------|
 | nRF Util（core） | **8.2.0** | `nrfutil --version` |
 | nRF Util **device** command | **2.19.1** | `nrfutil device --version` |
-| SEGGER J-Link Software | tested **V9.24a**（對應 device 2.19.1） | 見下方官方指令 |
+| SEGGER J-Link Software | tested **V9.24a**（對應 device 2.19.1 與 2.19.4） | 見下方官方指令 |
 
 Windows 11 測試機（ARM64 虛擬機，x64 執行檔以模擬執行）上實測使用的是 device 命令 2.19.4，core 用 release zip 內附的 nrfutil 8.2.0；device 版本與上表不同。
+
+程式畫面的「安裝 device 命令」安裝的是固定的 device 2.19.4（上述 Windows 11 實測版本），命令列安裝也請帶版本：`nrfutil install device=2.19.4`。不帶版本會裝到當下最新、沒有實測過的版本。已經裝了其他版本 device 命令的工站不會被改動，程式也不會提示。macOS 上已確認裝得到 2.19.4（2026-12-03，以內附的 nrfutil 裝進一個新的空安裝目錄，約 12 秒），以它做的實機燒錄尚未做。
 
 **J-Link 該裝哪一版，一律以 nrfutil 官方輸出報的 tested 版為準，不是以某台機器現裝版為準。** 這個對應關係綁在 device 命令版本上，device 升版後可能改變。用下列機器無關、可腳本化的方式取得：
 
@@ -34,7 +36,7 @@ nrfutil device --version
 # 只取「對應的 J-Link 版本」（機器無關，適合寫進安裝腳本）
 nrfutil device --version --json \
   | jq -r '.. | objects | select(.name=="JlinkARM") | .expectedVersion.version'
-# 目前 device 2.19.1 對應 → V9.24a
+# 目前 device 2.19.1 與 2.19.4 都對應 → V9.24a
 ```
 
 tested 版**非強制**：裝較新版的 J-Link 通常照跑（本機以 V9.60 實測 list / program 皆正常）；只有出現 J-Link 相關異常時，才建議切回 tested 版。
@@ -52,19 +54,21 @@ nrfutil 8.2.0 … · nrfutil-device 2.19.1 … · SEGGER J-Link V9.60 OK
 3. 安裝 core 之後，**必須**再安裝 device 子命令：
 
 ```bash
-nrfutil install device
+nrfutil install device=2.19.4
 nrfutil list
 nrfutil device --version
 ```
+
+這與程式畫面「安裝 device 命令」安裝的是同一個固定版本；不帶版本會裝到當下最新、沒有實測過的版本。
 
 目標輸出約為：
 
 ```text
 nrfutil 8.2.0 …
-nrfutil-device 2.19.1 …
+nrfutil-device 2.19.4 …
 ```
 
-若 core 版本低於 8.2.x，先依官方文件升級 nrfutil core，再執行 `nrfutil install device`（或視當下官方文件用 `nrfutil upgrade`）。
+若 core 版本低於 8.2.x，先依官方文件升級 nrfutil core，再執行 `nrfutil install device=2.19.4`（或視當下官方文件用 `nrfutil upgrade`）。
 
 版本管理常用指令：
 
@@ -72,14 +76,14 @@ nrfutil-device 2.19.1 …
 |------|------|
 | `nrfutil list` | 列出已安裝子命令與版本 |
 | `nrfutil search` | 列出可安裝子命令 |
-| `nrfutil install device` | 安裝 device；可指定版本，如 `nrfutil install device=2.19.1` |
+| `nrfutil install device=2.19.4` | 安裝實測過的 device 2.19.4（與畫面「安裝 device 命令」相同）；不帶版本的 `nrfutil install device` 會裝到當下最新、未實測的版本 |
 | `nrfutil upgrade` / `nrfutil upgrade device` | 升級全部／指定子命令到最新 |
 | `nrfutil self-upgrade` | 升級 core；`--to-version 8.2.0` 可指定或降回特定 core 版 |
 
 ### A.3 安裝 SEGGER J-Link Software
 
 1. 下載總覽：[SEGGER J-Link downloads](https://www.segger.com/downloads/jlink/)，接受 SEGGER 授權後下載 **Software and Documentation Pack**。
-2. 版本以 A.1 節官方指令查出的 tested 版為準（目前 device 2.19.1 對應 V9.24a）；較新版通常可用，異常時再切回 tested 版。
+2. 版本以 A.1 節官方指令查出的 tested 版為準（目前 device 2.19.1 與 2.19.4 都對應 V9.24a）；較新版通常可用，異常時再切回 tested 版。
 
 | 平台 | 執行檔（程式自動偵測，不必在 PATH） |
 |------|--------------------------------------|
@@ -416,7 +420,7 @@ nrfutil 燒錄時不輸出進度，所以燒錄進行中的按鈕會顯示已經
 | 狀態紅：「nrfutil 設定檔無法讀取，請工程師重新設定」 | 設定檔被手動改壞或內容不完整 | 見 A.5 節：執行 `-unset-nrfutil` 後重新 `-set-nrfutil`；只要改用內附的 `3rd` 時，執行 `-unset-nrfutil` 即可 |
 | 燒錄軌跡出現「設定的 nrfutil 不存在，已改用內附的 nrfutil」 | 設定的 nrfutil 被移走或解除安裝 | 可以照常燒錄；工程人員之後重新執行 `-set-nrfutil` 或 `-unset-nrfutil` |
 | 主控台或燒錄軌跡出現「已忽略 NRFUTIL_PATH（需 -dev）」 | 沒有 `-dev` 時不採用 `NRFUTIL_PATH` | 改用 `-set-nrfutil` 或內附的 `3rd` 並移除這個變數；除錯時才加 `-dev` |
-| 狀態紅：缺少 device command | 只裝了 core | `nrfutil install device` |
+| 狀態紅：缺少 device command | 只裝了 core | `nrfutil install device=2.19.4` |
 | 以腳本直接呼叫上傳 API 時回 403「上傳 nrfutil 只在開發者模式（-dev）開放」 | 沒有 `-dev` 時不接受上傳（畫面上不顯示選取項目） | 以 `-dev` 重新啟動，或改用 `-set-nrfutil` 或內附的 `3rd` |
 | 指定 nrfutil 時出現「不是 nrfutil 執行檔」 | 上傳的不是本平台的執行檔，例如腳本、捷徑或另一個平台的 nrfutil | 改選本平台的 nrfutil（Windows 為 nrfutil.exe）；或在 `-dev` 下設定 `NRFUTIL_PATH` |
 | 狀態紅：找不到 J-Link | 未裝 J-Link Software | 依 A.3 節安裝並確認 PATH |

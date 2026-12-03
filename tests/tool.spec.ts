@@ -58,7 +58,7 @@ test.describe("tool setup", () => {
           defaultState({
             devMode: true,
             toolReady: false,
-            toolMessage: "缺少 nrfutil device command；請執行 nrfutil install device",
+            toolMessage: "缺少 nrfutil device command；請執行 nrfutil install device=2.19.4",
             command: "nrfutil",
           }),
         ),
@@ -91,7 +91,7 @@ test.describe("tool setup", () => {
     await gotoApp(page, {
       toolReady: false,
       deviceReady: false,
-      toolMessage: "缺少 nrfutil device command；請執行 nrfutil install device",
+      toolMessage: "缺少 nrfutil device command；請執行 nrfutil install device=2.19.4",
     });
 
     await page.route(INSTALL_ROUTE, (route) =>
@@ -99,7 +99,7 @@ test.describe("tool setup", () => {
         status: 200,
         contentType: "application/x-ndjson; charset=utf-8",
         body: ndjson([
-          { level: "info", message: "安裝 nrfutil device 命令…" },
+          { level: "info", message: "安裝 nrfutil device 命令（2.19.4）…" },
           {
             level: "success",
             message: "device 命令安裝完成",
@@ -187,7 +187,7 @@ test.describe("tool setup", () => {
     await gotoApp(page, {
       toolReady: false,
       deviceReady: false,
-      toolMessage: "缺少 nrfutil device command；請執行 nrfutil install device",
+      toolMessage: "缺少 nrfutil device command；請執行 nrfutil install device=2.19.4",
     });
 
     await expect(page.locator("#installButton")).toBeEnabled();
