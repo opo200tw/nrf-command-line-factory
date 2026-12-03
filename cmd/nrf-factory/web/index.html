@@ -606,6 +606,27 @@
       gap: 8px;
     }
 
+    .serial-rework {
+      margin-top: 14px;
+      padding: 12px 14px;
+      color: #6b4300;
+      background: #fdf3e1;
+      border: 2px solid var(--amber);
+    }
+
+    .serial-panel .serial-rework p { margin: 0; }
+    .serial-panel .serial-rework p + p { margin-top: 6px; }
+    .serial-rework p:first-child { font-weight: 700; }
+
+    .serial-rework button,
+    .serial-abandon button { min-height: 40px; margin-top: 10px; }
+
+    .serial-abandon {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
     @media (max-width: 850px) {
       .shell { width: min(100% - 18px, 680px); margin: 9px auto; }
       .topbar { align-items: flex-start; }
@@ -722,15 +743,28 @@
               <div><dt>L 下一號</dt><dd id="serialNextL"></dd></div>
               <div><dt>R 下一號</dt><dd id="serialNextR"></dd></div>
             </dl>
-            <p id="serialRework" hidden></p>
+            <div id="reworkBanner" class="serial-rework" hidden>
+              <p id="serialRework" hidden></p>
+              <p id="reworkGuide"></p>
+              <button id="reworkCancelButton" class="secondary" type="button">取消重工</button>
+            </div>
             <div id="serialPendingBlock" hidden>
               <p>尚未確認的那一筆（這一號不會配給別的板子）</p>
               <ul id="serialPending"></ul>
+            </div>
+            <div id="serialAbandon" class="serial-abandon" hidden>
+              <button id="abandonButtonL" class="secondary" type="button" data-side="L" hidden></button>
+              <button id="abandonButtonR" class="secondary" type="button" data-side="R" hidden></button>
             </div>
             <form id="serialStartForm" class="serial-start" novalidate>
               <label for="serialStartInput">設定起始流水號</label>
               <input id="serialStartInput" type="text" inputmode="numeric" autocomplete="off">
               <button id="serialStartButton" class="secondary" type="submit">設定</button>
+            </form>
+            <form id="reworkStartForm" class="serial-start" novalidate>
+              <label for="reworkOldInput">開始重工，舊號</label>
+              <input id="reworkOldInput" type="text" inputmode="numeric" autocomplete="off">
+              <button id="reworkStartButton" class="secondary" type="submit">開始重工</button>
             </form>
             <p id="serialStartMessage" role="status" hidden></p>
             <div id="serialConfirm" class="serial-confirm" role="group" aria-labelledby="serialConfirmTitle" hidden>
@@ -1114,6 +1148,15 @@
     const serialConfirmFacts = document.querySelector("#serialConfirmFacts");
     const serialConfirmButton = document.querySelector("#serialConfirmButton");
     const serialCancelButton = document.querySelector("#serialCancelButton");
+    const serialConfirmTitle = document.querySelector("#serialConfirmTitle");
+    const reworkBanner = document.querySelector("#reworkBanner");
+    const reworkGuide = document.querySelector("#reworkGuide");
+    const reworkCancelButton = document.querySelector("#reworkCancelButton");
+    const serialAbandon = document.querySelector("#serialAbandon");
+    const abandonButtons = [document.querySelector("#abandonButtonL"), document.querySelector("#abandonButtonR")];
+    const reworkStartForm = document.querySelector("#reworkStartForm");
+    const reworkOldInput = document.querySelector("#reworkOldInput");
+    const reworkStartButton = document.querySelector("#reworkStartButton");
     let serialConfirmRequest = null;
     let serialMessageProject = null;
 
@@ -1174,8 +1217,12 @@
 
       const rework = serials.rework;
       serialRework.hidden = !rework;
+      reworkBanner.hidden = !rework;
       serialRework.textContent = rework
         ? `重工進行中：舊號 ${rework.old}，新號 ${rework.new}；新號 L ${rework.doneL ? "已完成" : "尚未完成"}、R ${rework.doneR ? "已完成" : "尚未完成"}`
+        : "";
+      reworkGuide.textContent = rework
+        ? `重工進行中只能燒這一副的板子，L、R 都燒成新號 ${rework.new}；放上別的板子會被擋下，要燒別的板子請先完成或取消這個重工。`
         : "";
 
       const pending = Array.isArray(serials.pending) ? serials.pending : [];
@@ -1186,15 +1233,27 @@
         line.textContent = `${item.side} 側 · 流水號 ${item.serial} · 開始於 ${formatSerialTime(item.started)} · ${flashedText(item.flashed)}${reason}`;
         return line;
       }));
+      serialAbandon.hidden = pending.length === 0;
+      abandonButtons.forEach((button) => {
+        const item = pending.find((entry) => entry.side === button.dataset.side);
+        button.hidden = !item;
+        button.textContent = item ? `放棄 ${item.side} 側這一筆（流水號 ${item.serial}）` : "";
+      });
+      applySerialButtons();
     }
 
     // A state poll already in flight when the request starts can clear `busy`
     // early, so the request itself is tracked through busyKind.
     function applySerialButtons() {
       const sending = busyKind === "serial";
-      serialStartButton.disabled = busy || sending || !serverOnline;
-      serialConfirmButton.disabled = busy || sending || !serverOnline;
+      const locked = busy || sending || !serverOnline;
+      const serials = currentSerials();
+      serialStartButton.disabled = locked;
+      serialConfirmButton.disabled = locked;
       serialCancelButton.disabled = sending;
+      reworkStartButton.disabled = locked || !!(serials && serials.rework);
+      reworkCancelButton.disabled = locked;
+      abandonButtons.forEach((button) => button.disabled = locked);
     }
 
     function showSerialMessage(text, isError, project = selectedProject) {
@@ -1210,22 +1269,129 @@
       serialConfirmFacts.replaceChildren();
     }
 
-    function openSerialConfirm(project, start, facts, changed) {
+    function doneText(done) {
+      return done ? "已完成" : "尚未完成";
+    }
+
+    const SERIAL_ACTIONS = {
+      start: {
+        path: "/api/serial-start",
+        what: "設定起始流水號",
+        title: "變更起始流水號前請確認",
+        confirmLabel: "確認變更",
+        cancelLabel: "取消",
+        input: serialStartInput,
+        facts(facts) {
+          const items = [`新的起始流水號：${facts.start}`];
+          (Array.isArray(facts.pending) ? facts.pending : []).forEach((item) => {
+            let text = `會清掉 ${item.side} 側尚未確認的那一筆：流水號 ${item.serial}（${flashedText(item.flashed)}）`;
+            if (item.mayReissue) text += "；這一號清掉後沒有作廢，之後可能再配給另一片板子";
+            items.push(text);
+          });
+          const skip = facts.skip;
+          if (skip) {
+            items.push(skip.count === 1
+              ? `會跳過的號：${skip.first}（共 1 個）`
+              : `會跳過 ${skip.count} 個號，最小 ${skip.first}、最大 ${skip.last}`);
+          }
+          return items;
+        },
+        done: (params) => `起始流水號已設定為 ${params.start}`,
+      },
+      reworkStart: {
+        path: "/api/rework-start",
+        what: "開始重工",
+        title: "開始重工前請確認",
+        confirmLabel: "確認開始重工",
+        cancelLabel: "取消",
+        input: reworkOldInput,
+        facts(facts) {
+          const items = [`舊號：${facts.old}`, `會配到的新號：${facts.new}`];
+          if (facts.oldUnrecorded) {
+            items.push(`本工站沒有流水號 ${facts.old} 的紀錄（兩側都沒有完成、沒有作廢，也不在保留清單），請確認板子上真的是這個號`);
+          } else {
+            const oldDone = (done) => done ? "已完成" : "沒有完成紀錄";
+            items.push(`舊號 ${facts.old} 目前：L ${oldDone(facts.oldDoneL)}、R ${oldDone(facts.oldDoneR)}；${facts.oldVoid ? "已作廢" : "沒有作廢"}`);
+            if (facts.oldHeld) items.push(`舊號 ${facts.old} 在保留清單中：某一側正在沿用這一號`);
+          }
+          items.push(facts.oldVoid
+            ? `開始重工後，這一副的 L、R 兩片板子都要重燒成新號 ${facts.new}；舊號 ${facts.old} 已作廢，重工完成後仍是作廢的號`
+            : `開始重工後，這一副的 L、R 兩片板子都要重燒成新號 ${facts.new}；重工完成後舊號 ${facts.old} 作廢（第一側燒錄成功時就作廢）`);
+          return items;
+        },
+        done: (params, facts) => `已開始重工：舊號 ${params.old}，新號 ${facts.new}`,
+      },
+      reworkCancel: {
+        path: "/api/rework-cancel",
+        what: "取消重工",
+        title: "取消重工前請確認",
+        confirmLabel: "確認取消重工",
+        cancelLabel: "不取消",
+        facts(facts) {
+          const pending = Array.isArray(facts.pending) ? facts.pending : [];
+          const items = [
+            `舊號：${facts.old}；新號：${facts.new}`,
+            `新號 ${facts.new}：L ${doneText(facts.doneL)}、R ${doneText(facts.doneR)}`,
+          ];
+          pending.forEach((item) => {
+            items.push(`新號 ${facts.new} 在 ${item.side} 側有尚未確認的那一筆（${flashedText(item.flashed)}），取消後會清掉`);
+          });
+          if (facts.voidsNew) {
+            const reasons = [];
+            const doneSides = ["L", "R"].filter((side) => facts[`done${side}`]);
+            if (doneSides.length > 0) reasons.push(`${doneSides.join("、")} 側已用新號燒好`);
+            if (pending.length > 0) reasons.push(`${pending.map((item) => item.side).join("、")} 側有尚未確認的那一筆`);
+            items.push(`取消後新號 ${facts.new} 作廢，兩側都不能再用這一號${reasons.length > 0 ? `（${reasons.join("；")}）` : ""}；帶著新號的板子要再用，需要重新開始重工`);
+          } else {
+            items.push(`新號 ${facts.new} 兩側都沒有完成，也沒有尚未確認的那一筆：取消後新號不作廢，配號紀錄不變`);
+          }
+          items.push(facts.oldVoid
+            ? `舊號 ${facts.old} 已作廢，取消重工後不會恢復`
+            : `舊號 ${facts.old} 沒有作廢，取消後維持原狀`);
+          return items;
+        },
+        done: (params, facts) => `已取消重工（舊號 ${facts.old}、新號 ${facts.new}）${facts.voidsNew ? `，新號 ${facts.new} 已作廢` : ""}`,
+      },
+      abandon: {
+        path: "/api/serial-abandon",
+        what: "放棄這一筆",
+        title: "放棄這一筆前請確認",
+        confirmLabel: "確認放棄",
+        cancelLabel: "取消",
+        facts(facts) {
+          const other = facts.side === "L" ? "R" : "L";
+          const items = [
+            `放棄 ${facts.side} 側尚未確認的那一筆：流水號 ${facts.serial}（${flashedText(facts.flashed)}）`,
+            `流水號 ${facts.serial} 會整副作廢：L、R 兩側都不能再用這一號`,
+          ];
+          if (facts.otherPending) {
+            items.push(`${other} 側同一號尚未確認的那一筆（${flashedText(facts.otherFlashed)}）會一併清掉`);
+          }
+          if (facts.otherDone) {
+            items.push(`${other} 側的流水號 ${facts.serial} 已完成：那片已燒好的板子上的號會變成作廢的號，之後要重工`);
+          }
+          if (facts.cancelsRework) {
+            items.push(`流水號 ${facts.serial} 是重工的新號：放棄這一筆等同取消重工並作廢新號`);
+            if (facts.reworkOld != null) {
+              items.push(facts.reworkOldVoid
+                ? `重工的舊號 ${facts.reworkOld} 已作廢，不會恢復`
+                : `重工的舊號 ${facts.reworkOld} 沒有作廢，維持原狀`);
+            }
+          }
+          return items;
+        },
+        done: (params, facts) => `已放棄 ${facts.side} 側的那一筆，流水號 ${facts.serial} 已作廢`,
+      },
+    };
+
+    function openSerialConfirm(kind, project, params, facts, changed) {
       if (project !== selectedProject) return;
-      serialConfirmRequest = { project, start, token: String(facts.token ?? "") };
-      const items = [`新的起始流水號：${facts.start}`];
-      (Array.isArray(facts.pending) ? facts.pending : []).forEach((item) => {
-        let text = `會清掉 ${item.side} 側尚未確認的那一筆：流水號 ${item.serial}（${flashedText(item.flashed)}）`;
-        if (item.mayReissue) text += "；這一號清掉後沒有作廢，之後可能再配給另一片板子";
-        items.push(text);
-      });
-      const skip = facts.skip;
-      if (skip) {
-        items.push(skip.count === 1
-          ? `會跳過的號：${skip.first}（共 1 個）`
-          : `會跳過 ${skip.count} 個號，最小 ${skip.first}、最大 ${skip.last}`);
-      }
-      serialConfirmFacts.replaceChildren(...items.map((text) => {
+      const action = SERIAL_ACTIONS[kind];
+      serialConfirmRequest = { kind, project, params, facts, token: String(facts.token ?? "") };
+      serialConfirmTitle.textContent = action.title;
+      serialConfirmButton.textContent = action.confirmLabel;
+      serialCancelButton.textContent = action.cancelLabel;
+      serialConfirmFacts.replaceChildren(...action.facts(facts).map((text) => {
         const line = document.createElement("li");
         line.textContent = text;
         return line;
@@ -1234,17 +1400,18 @@
       serialConfirm.hidden = false;
     }
 
-    async function sendSerialStart(project, start, token) {
+    async function sendSerialAction(kind, project, params, token, lastFacts = null) {
       if (busy || !project) return;
+      const action = SERIAL_ACTIONS[kind];
       busyKind = "serial";
       setBusy(true);
       let reachedServer = false;
       try {
         const form = new FormData();
         form.append("project", project);
-        form.append("start", start);
+        Object.entries(params).forEach(([name, value]) => form.append(name, value));
         form.append("confirm", token);
-        const response = await api("/api/serial-start", { method: "POST", body: form });
+        const response = await api(action.path, { method: "POST", body: form });
         reachedServer = true;
         let result = null;
         try {
@@ -1253,14 +1420,15 @@
         if (!response.ok) throw new Error((result && result.error) || `HTTP ${response.status}`);
         if (result && result.status === "done" && result.state) {
           closeSerialConfirm();
-          serialStartInput.value = "";
+          if (action.input) action.input.value = "";
           renderState(result.state);
-          showSerialMessage(`起始流水號已設定為 ${start}`, false, project);
-          appendLog(`起始流水號已設定為 ${start}`, "success");
+          const message = action.done(params, lastFacts || {});
+          showSerialMessage(message, false, project);
+          appendLog(message, "success");
         } else if (result && result.status === "confirm" && result.confirm) {
-          openSerialConfirm(project, start, result.confirm, token !== "");
+          openSerialConfirm(kind, project, params, result.confirm, token !== "");
         } else {
-          throw new Error("無法辨識設定起始流水號的回應");
+          throw new Error(`無法辨識${action.what}的回應`);
         }
       } catch (error) {
         closeSerialConfirm();
@@ -1280,22 +1448,36 @@
       }
     }
 
+    function serialNumberInput(input, field) {
+      const value = input.value.trim();
+      if (!/^[0-9]+$/.test(value)) {
+        showSerialMessage(`${field}必須是十進位的 0 以上整數，請重新輸入`, true);
+        return null;
+      }
+      return value.replace(/^0+(?=[0-9])/, "");
+    }
+
+    function startSerialAction(kind, params) {
+      closeSerialConfirm();
+      sendSerialAction(kind, selectedProject, params, "");
+    }
+
     serialStartForm.addEventListener("submit", (event) => {
       event.preventDefault();
-      const value = serialStartInput.value.trim();
-      if (!/^[0-9]+$/.test(value)) {
-        showSerialMessage("起始流水號必須是十進位的 0 以上整數，請重新輸入", true);
-        return;
-      }
-      closeSerialConfirm();
-      sendSerialStart(selectedProject, value.replace(/^0+(?=[0-9])/, ""), "");
+      const start = serialNumberInput(serialStartInput, "起始流水號");
+      if (start !== null) startSerialAction("start", { start });
     });
 
-    serialStartInput.addEventListener("input", closeSerialConfirm);
+    Object.entries(SERIAL_ACTIONS).forEach(([kind, action]) => {
+      if (!action.input) return;
+      action.input.addEventListener("input", () => {
+        if (serialConfirmRequest && serialConfirmRequest.kind === kind) closeSerialConfirm();
+      });
+    });
 
     serialConfirmButton.addEventListener("click", () => {
       const request = serialConfirmRequest;
-      if (request) sendSerialStart(request.project, request.start, request.token);
+      if (request) sendSerialAction(request.kind, request.project, request.params, request.token, request.facts);
     });
 
     serialCancelButton.addEventListener("click", closeSerialConfirm);
@@ -1573,6 +1755,19 @@
         applyPairingButtons();
         if (!reachedServer) pollState();
       }
+    });
+
+    reworkStartForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (reworkStartButton.disabled) return;
+      const old = serialNumberInput(reworkOldInput, "舊號");
+      if (old !== null) startSerialAction("reworkStart", { old });
+    });
+
+    reworkCancelButton.addEventListener("click", () => startSerialAction("reworkCancel", {}));
+
+    abandonButtons.forEach((button) => {
+      button.addEventListener("click", () => startSerialAction("abandon", { side: button.dataset.side }));
     });
 
     function appendLog(message, level = "info") {
