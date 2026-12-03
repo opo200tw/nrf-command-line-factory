@@ -28,7 +28,9 @@ func buildGUIApp(t *testing.T, dir string) string {
 	return exe
 }
 
-func waitForLoggedURL(t *testing.T, logs string, exited <-chan struct{}, waitErr *error) (url, content string) {
+// The program writes lines after the URL, so the log is read until it also
+// holds the line the caller checks for.
+func waitForLoggedURL(t *testing.T, logs, laterLine string, exited <-chan struct{}, waitErr *error) (url, content string) {
 	t.Helper()
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		select {
@@ -41,13 +43,13 @@ func waitForLoggedURL(t *testing.T, logs string, exited <-chan struct{}, waitErr
 			raw, _ := os.ReadFile(filepath.Join(logs, entries[0].Name()))
 			content = string(raw)
 			for _, line := range strings.Split(content, "\n") {
-				if _, rest, ok := strings.Cut(line, "nRF Factory: "); ok {
+				if _, rest, ok := strings.Cut(line, "nRF Factory: "); ok && strings.Contains(content, laterLine) {
 					return strings.TrimSpace(rest), content
 				}
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no URL in the run log under %s; entries %v, content:\n%s", logs, entries, content)
+			t.Fatalf("no URL followed by %q in the run log under %s; entries %v, content:\n%s", laterLine, logs, entries, content)
 		}
 	}
 }
@@ -100,10 +102,7 @@ func TestGUIBuildServesWithoutAConsole(t *testing.T) {
 		}
 	})
 
-	url, content := waitForLoggedURL(t, filepath.Join(stateDir, "logs"), exited, &waitErr)
-	if !strings.Contains(content, guiNoBrowserWarning) {
-		t.Errorf("run log lacks the -no-browser warning %q:\n%s", guiNoBrowserWarning, content)
-	}
+	url, _ := waitForLoggedURL(t, filepath.Join(stateDir, "logs"), guiNoBrowserWarning, exited, &waitErr)
 
 	base, token := splitPrintedURL(t, url)
 	response, err := getWithToken(base, token, "/api/state")
