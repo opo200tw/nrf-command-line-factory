@@ -198,6 +198,7 @@ type toolStatus struct {
 	deviceVersion string
 	jLinkReady    bool
 	jLinkDetail   string
+	jLinkExe      string
 }
 
 // nrfutilMissing reports that no nrfutil executable was found at all; probeNRFUtil
@@ -711,7 +712,7 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 	a.toolSource = toolSourceUpload
 	a.toolBlock = ""
 	a.setToolStatus(status)
-	toolLine := a.toolCheckLine("工具檢查（更新）：")
+	toolLine := a.toolCheckLog("工具檢查（更新）：")
 	// Release busy before the snapshot is written, so the response reports the
 	// idle state the server is actually in; the deferred clearBusy still covers
 	// the early returns above.
@@ -767,7 +768,7 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 		status := a.probe(command)
 		a.mu.Lock()
 		a.setToolStatus(status)
-		toolLine := a.toolCheckLine("工具檢查（更新）：")
+		toolLine := a.toolCheckLog("工具檢查（更新）：")
 		a.releaseBusyLocked(gen)
 		state = a.snapshotLocked()
 		a.mu.Unlock()
@@ -1723,13 +1724,23 @@ func testedJLinkVersion(command string) string {
 
 // resolveJLink returns the absolute path of a J-Link CLI if installed (PATH or
 // standard install dir). The SEGGER installer usually does not add PATH entries.
-func resolveJLink() (string, bool) {
+func resolveJLink() (path, source string, ok bool) {
 	for _, name := range []string{"JLinkExe", "JLink"} {
 		if path, err := exec.LookPath(name); err == nil {
-			return path, true
+			return path, jLinkSourcePath, true
 		}
 	}
-	return findJLinkInstall()
+	path, ok = findJLinkInstall()
+	return path, jLinkSourceInstall, ok
+}
+
+const (
+	jLinkSourcePath    = "PATH"
+	jLinkSourceInstall = "安裝目錄"
+)
+
+func jLinkExeText(path, source string) string {
+	return "J-Link 執行檔：" + path + "（來源：" + source + "）"
 }
 
 // normalizeJLinkVersion turns tags like JLink_V9.60 / V9.60 / 9.60 into "V9.60".
@@ -1908,17 +1919,19 @@ func jLinkUnknownVersionMessage(command string) string {
 // standard install dir) and its version can be read. On success the second
 // return is the version (e.g. "V9.60"). On failure it is a human error asking
 // to install or reinstall. The actual probe link is verified later by
-// `nrfutil device list`.
-func probeJLink(command string) (bool, string) {
-	path, ok := resolveJLink()
-	if !ok {
-		return false, jLinkMissingMessage(command)
+// `nrfutil device list`. exe names the executable found when its version
+// cannot be read, so the run log can tell a missing install from an
+// unrecognised one.
+func probeJLink(command string) (ok bool, detail, exe string) {
+	path, source, found := resolveJLink()
+	if !found {
+		return false, jLinkMissingMessage(command), ""
 	}
 	ver := installedJLinkVersion(command, path)
 	if ver == "" {
-		return false, jLinkUnknownVersionMessage(command)
+		return false, jLinkUnknownVersionMessage(command), jLinkExeText(path, source)
 	}
-	return true, ver
+	return true, ver, ""
 }
 
 // preflight aggregates the environment checks and names whichever tool is missing.
@@ -1929,9 +1942,10 @@ func preflight(command string) toolStatus {
 	if !status.ready {
 		return status
 	}
-	ok, jmsg := probeJLink(command)
+	ok, jmsg, exe := probeJLink(command)
 	status.jLinkReady = ok
 	status.jLinkDetail = jmsg
+	status.jLinkExe = exe
 	if !ok {
 		status.ready = false
 		status.message = jmsg
@@ -2315,7 +2329,7 @@ func main() {
 	application := startupApp(resolveStationNRFUtil(*dev), preflight, stdout)
 	application.devMode = *dev
 	application.attachRunLog(logs)
-	fmt.Fprintln(application.runLog, application.toolCheckLine("工具檢查："))
+	fmt.Fprintln(application.runLog, application.toolCheckLog("工具檢查："))
 	projects, projectWarnings := loadProjects(resolveProjectsDir(*projectsFlag))
 	application.setProjects(projects, projectWarnings)
 	for _, p := range projects {

@@ -382,12 +382,15 @@ func TestProbeJLink(t *testing.T) {
 	t.Cleanup(func() { jLinkSearchGlobs = prev })
 
 	// nothing on PATH and nothing installed
-	ok, msg := probeJLink("nonexistent-nrfutil")
+	ok, msg, found := probeJLink("nonexistent-nrfutil")
 	if ok || msg == "" {
 		t.Fatalf("expected J-Link missing, got ok=%v msg=%q", ok, msg)
 	}
 	if !strings.Contains(msg, "找不到") {
 		t.Fatalf("missing message = %q", msg)
+	}
+	if found != "" {
+		t.Errorf("found with nothing installed = %q, want empty", found)
 	}
 
 	// Binary on PATH but no version readable → fail and ask to reinstall.
@@ -395,12 +398,15 @@ func TestProbeJLink(t *testing.T) {
 	if err := os.WriteFile(pathFake, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ok, msg = probeJLink("nonexistent-nrfutil")
+	ok, msg, found = probeJLink("nonexistent-nrfutil")
 	if ok {
 		t.Fatal("expected failure when version cannot be read")
 	}
 	if !strings.Contains(msg, "重新安裝") {
 		t.Fatalf("unknown-version message = %q", msg)
+	}
+	if want := "J-Link 執行檔：" + pathFake + "（來源：PATH）"; found != want {
+		t.Errorf("found = %q, want %q", found, want)
 	}
 	if err := os.Remove(pathFake); err != nil {
 		t.Fatal(err)
@@ -415,12 +421,15 @@ func TestProbeJLink(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ok, ver := probeJLink("nonexistent-nrfutil")
+	ok, ver, found := probeJLink("nonexistent-nrfutil")
 	if !ok {
 		t.Fatalf("expected J-Link OK via versioned install dir, got %q", ver)
 	}
 	if ver != "V7.94" {
 		t.Fatalf("version from install dir = %q, want V7.94", ver)
+	}
+	if found != "" {
+		t.Errorf("found with a readable version = %q, want empty", found)
 	}
 }
 

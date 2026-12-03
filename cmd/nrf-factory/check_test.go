@@ -268,6 +268,27 @@ func TestRunCheckJLinkSoftwareMissing(t *testing.T) {
 	}
 }
 
+func TestRunCheckNamesTheJLinkExecutableWhenTheVersionIsUnreadable(t *testing.T) {
+	status := readyStatus
+	status.ready = false
+	status.jLinkReady = false
+	status.jLinkDetail = "偵測到 SEGGER J-Link 但讀不到安裝版本"
+	status.jLinkExe = "J-Link 執行檔：/opt/SEGGER/JLink/JLinkExe（來源：安裝目錄）"
+	status.message = status.jLinkDetail
+	ok, lines := runCheckWith(t, status, "", &fakeList{output: oneJLink})
+	if ok {
+		t.Fatal("runCheck = true, want false")
+	}
+	assertCheckLines(t, lines, []string{
+		"[PASS] nrfutil：/opt/nrfutil · nrfutil 8.0.0",
+		"[PASS] nrfutil device：nrfutil-device 2.8.0",
+		"[FAIL] J-Link 軟體：偵測到 SEGGER J-Link 但讀不到安裝版本",
+		"[INFO] J-Link 執行檔：/opt/SEGGER/JLink/JLinkExe（來源：安裝目錄）",
+		"[PASS] J-Link：000000000123",
+		"檢查未通過",
+	})
+}
+
 func TestRunCheckJLinkEnumeration(t *testing.T) {
 	cases := []struct {
 		name string
