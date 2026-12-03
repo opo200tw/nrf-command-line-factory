@@ -554,6 +554,58 @@
 
     .serial-confirm .primary { padding: 0 19px; }
 
+    .pairing-form {
+      margin-top: 4px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pairing-form input {
+      width: 12em;
+      min-height: 40px;
+      padding: 0 10px;
+      border: 1px solid var(--line);
+      background: white;
+    }
+
+    .pairing-form button,
+    .pairing-download button { min-height: 40px; }
+
+    .pairing-hint { color: var(--muted); font-size: 12px; }
+
+    .pairing-summary {
+      margin: 12px 0 0;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px 14px;
+    }
+
+    .pairing-summary dt { color: var(--muted); font-size: 11px; }
+    .pairing-summary dd { margin: 3px 0 0; font: 700 15px/1.2 "SFMono-Regular", Consolas, monospace; }
+
+    .serial-panel .pairing-exceptions {
+      max-height: 16em;
+      overflow-y: auto;
+      padding: 8px 10px 8px 28px;
+      border: 1px solid var(--line);
+      background: white;
+      font: 12px/1.5 "SFMono-Regular", Consolas, monospace;
+    }
+
+    .serial-panel .pairing-exceptions li + li { margin-top: 2px; }
+
+    .pairing-notes { color: var(--muted); font-size: 12px; }
+
+    .pairing-download {
+      margin-top: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
     @media (max-width: 850px) {
       .shell { width: min(100% - 18px, 680px); margin: 9px auto; }
       .topbar { align-items: flex-start; }
@@ -691,6 +743,40 @@
               </div>
             </div>
           </div>
+        </section>
+
+        <section id="pairingPanel" class="serial-panel" aria-labelledby="pairingTitle" hidden>
+          <span id="pairingTitle" class="label">成對核對</span>
+          <form id="pairingForm" class="pairing-form" novalidate>
+            <label for="pairingFrom">起</label>
+            <input id="pairingFrom" type="text" inputmode="numeric" autocomplete="off">
+            <label for="pairingTo">迄</label>
+            <input id="pairingTo" type="text" inputmode="numeric" autocomplete="off">
+            <button id="pairingButton" class="secondary" type="submit">核對</button>
+          </form>
+          <p class="pairing-hint">起、迄都留空時核對預設範圍：起始流水號到本工站配出的最大號。</p>
+          <p id="pairingMessage" role="status" hidden></p>
+          <div id="pairingResult" hidden>
+            <p id="pairingRange"></p>
+            <p id="pairingDefault" hidden></p>
+            <dl id="pairingSummary" class="pairing-summary">
+              <div><dt>成對</dt><dd id="pairingPaired"></dd></div>
+              <div><dt>只有 L</dt><dd id="pairingOnlyL"></dd></div>
+              <div><dt>只有 R</dt><dd id="pairingOnlyR"></dd></div>
+              <div><dt>缺號</dt><dd id="pairingMissing"></dd></div>
+              <div><dt>作廢</dt><dd id="pairingVoid"></dd></div>
+              <div><dt>未完成</dt><dd id="pairingUnfinished"></dd></div>
+            </dl>
+            <p id="pairingExceptionsTitle"></p>
+            <p id="pairingExceptionsNote" class="serial-notice" hidden></p>
+            <ul id="pairingExceptions" class="pairing-exceptions" hidden></ul>
+            <ul id="pairingNotes" class="pairing-notes"></ul>
+          </div>
+          <div class="pairing-download">
+            <button id="pairingDownload" class="secondary" type="button" disabled>下載 CSV</button>
+            <span class="pairing-hint">CSV 依下載當下的配號紀錄產生</span>
+          </div>
+          <p id="pairingDownloadMessage" role="status" hidden></p>
         </section>
 
         <div class="actions">
@@ -1070,6 +1156,7 @@
       if (serialMessageProject !== selectedProject) serialStartMessage.hidden = true;
       serialPanel.hidden = !serials;
       applySerialButtons();
+      renderPairing();
       if (!serials) return;
 
       const problem = typeof serials.problem === "string" ? serials.problem : "";
@@ -1213,6 +1300,281 @@
 
     serialCancelButton.addEventListener("click", closeSerialConfirm);
 
+    const pairingPanel = document.querySelector("#pairingPanel");
+    const pairingForm = document.querySelector("#pairingForm");
+    const pairingFrom = document.querySelector("#pairingFrom");
+    const pairingTo = document.querySelector("#pairingTo");
+    const pairingButton = document.querySelector("#pairingButton");
+    const pairingMessage = document.querySelector("#pairingMessage");
+    const pairingResult = document.querySelector("#pairingResult");
+    const pairingRangeText = document.querySelector("#pairingRange");
+    const pairingDefault = document.querySelector("#pairingDefault");
+    const pairingExceptionsTitle = document.querySelector("#pairingExceptionsTitle");
+    const pairingExceptionsNote = document.querySelector("#pairingExceptionsNote");
+    const pairingExceptions = document.querySelector("#pairingExceptions");
+    const pairingNotes = document.querySelector("#pairingNotes");
+    const pairingDownload = document.querySelector("#pairingDownload");
+    const pairingDownloadMessage = document.querySelector("#pairingDownloadMessage");
+    const PAIRING_SHOWN_MAX = 200;
+    const PAIRING_STATUS_TEXT = {
+      paired: "成對",
+      onlyL: "只有 L",
+      onlyR: "只有 R",
+      missing: "缺號",
+      void: "作廢",
+      unfinished: "未完成",
+    };
+    const PAIRING_SUMMARY_FIELDS = {
+      paired: "#pairingPaired",
+      onlyL: "#pairingOnlyL",
+      onlyR: "#pairingOnlyR",
+      missing: "#pairingMissing",
+      void: "#pairingVoid",
+      unfinished: "#pairingUnfinished",
+    };
+    let pairingProject = null;
+    let pairingSeq = 0;
+    let pairingSending = false;
+    let pairingDownloadSeq = 0;
+    let pairingDownloading = false;
+    let pairingRange = null;
+
+    class PairingRejected extends Error {}
+
+    function renderPairing() {
+      const serials = currentSerials();
+      const show = !!serials && !serials.problem;
+      if (!show || pairingProject !== selectedProject) resetPairing();
+      pairingPanel.hidden = !show;
+      applyPairingButtons();
+    }
+
+    function applyPairingButtons() {
+      pairingButton.disabled = pairingSending || !serverOnline;
+      pairingDownload.disabled = pairingDownloading || !pairingRange || !serverOnline;
+    }
+
+    function resetPairing() {
+      pairingProject = selectedProject;
+      pairingSeq += 1;
+      pairingSending = false;
+      pairingDownloadSeq += 1;
+      pairingDownloading = false;
+      pairingFrom.value = "";
+      pairingTo.value = "";
+      pairingMessage.hidden = true;
+      clearPairingResult();
+    }
+
+    function clearPairingResult() {
+      pairingRange = null;
+      pairingResult.hidden = true;
+      pairingExceptions.replaceChildren();
+      pairingNotes.replaceChildren();
+      pairingDownloadMessage.hidden = true;
+    }
+
+    function showPairingText(element, text, className = "") {
+      element.className = className;
+      element.setAttribute("role", className === "serial-error" ? "alert" : "status");
+      element.textContent = text;
+      element.hidden = false;
+    }
+
+    function pairingExceptionText(item) {
+      const parts = [item.from === item.to ? String(item.from) : `${item.from} 到 ${item.to}`];
+      parts.push(PAIRING_STATUS_TEXT[item.status] || String(item.status));
+      if (item.status === "void") {
+        const replacements = Array.isArray(item.replacements) ? item.replacements : [];
+        parts.push(replacements.length > 0 ? `改配的新號：${replacements.join("、")}` : "沒有改配的新號");
+      }
+      if (item.otherSideUnfinished) parts.push(item.status === "onlyL" ? "R 未完成" : "L 未完成");
+      const chipSides = ["L", "R"].filter((side) => String(item.chip || "").includes(side));
+      if (chipSides.length > 0) parts.push(`${chipSides.join("、")} 來源為晶片上已有`);
+      return parts.join(" · ");
+    }
+
+    function listItems(texts) {
+      return texts.map((text) => {
+        const line = document.createElement("li");
+        line.textContent = text;
+        return line;
+      });
+    }
+
+    function showPairingResult(project, result) {
+      pairingMessage.hidden = true;
+      if (result.noDefault) {
+        showPairingText(pairingMessage, String(result.noDefault.message || "沒有預設範圍；請輸入要核對的範圍"), "serial-notice");
+        return;
+      }
+      if (typeof result.from !== "number" || typeof result.to !== "number" || !result.summary) {
+        throw new Error("無法辨識成對核對的回應");
+      }
+      pairingRange = { project, from: String(result.from), to: String(result.to) };
+      const pad = (n) => String(n).padStart(2, "0");
+      const now = new Date();
+      const checkedAt = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+      pairingRangeText.textContent = `核對範圍：${result.from} 到 ${result.to}（${checkedAt} 的配號紀錄）`;
+
+      const def = result.default;
+      if (def && def.truncated) {
+        showPairingText(pairingDefault, `沒有填範圍，使用預設範圍：起始流水號 ${def.from} 到本工站配出的最大號 ${def.top}。一次最多核對一百萬個號，這次只核對 ${def.from} 到 ${def.to}；${def.to + 1} 之後的號請在起、迄自行填入分段核對。`, "serial-notice");
+      } else if (def) {
+        showPairingText(pairingDefault, `沒有填範圍，使用預設範圍：起始流水號 ${def.from} 到本工站配出的最大號 ${def.top}`);
+      } else {
+        pairingDefault.hidden = true;
+      }
+
+      Object.entries(PAIRING_SUMMARY_FIELDS).forEach(([field, selector]) => {
+        document.querySelector(selector).textContent = String(result.summary[field] ?? "");
+      });
+
+      const exceptions = Array.isArray(result.exceptions) ? result.exceptions : [];
+      const truncated = result.exceptionsTruncated === true;
+      const total = truncated ? result.exceptionsTotal : exceptions.length;
+      pairingExceptionsTitle.textContent = total === 0 ? "例外：沒有" : `例外：共 ${total} 項`;
+      if (exceptions.length > PAIRING_SHOWN_MAX) {
+        const whole = truncated ? "上方六個數字是整個核對範圍的完整結果。" : "";
+        showPairingText(pairingExceptionsNote, `例外共 ${total} 項，這裡只列出前 ${PAIRING_SHOWN_MAX} 項；完整清單請下載 CSV。${whole}`, "serial-notice");
+      } else {
+        pairingExceptionsNote.hidden = true;
+      }
+      const shown = exceptions.slice(0, PAIRING_SHOWN_MAX);
+      pairingExceptions.replaceChildren(...listItems(shown.map(pairingExceptionText)));
+      pairingExceptions.hidden = shown.length === 0;
+
+      const notes = Array.isArray(result.notes) ? result.notes : [];
+      pairingNotes.replaceChildren(...listItems(notes.map(String)));
+      pairingResult.hidden = false;
+    }
+
+    async function queryPairing(project, range) {
+      const seq = ++pairingSeq;
+      pairingSending = true;
+      applyPairingButtons();
+      showPairingText(pairingMessage, "核對中…");
+      const params = new URLSearchParams({ project });
+      if (range) {
+        params.set("from", range.from);
+        params.set("to", range.to);
+      }
+      let reachedServer = false;
+      try {
+        const response = await api(`/api/serial-pairing?${params}`, { cache: "no-store" });
+        reachedServer = true;
+        let result = null;
+        try {
+          result = await response.json();
+        } catch (_) {}
+        if (seq !== pairingSeq) return;
+        if (!response.ok) throw new PairingRejected((result && result.error) || `HTTP ${response.status}`);
+        showPairingResult(project, result);
+      } catch (error) {
+        if (seq !== pairingSeq) return;
+        clearPairingResult();
+        const reason = !reachedServer ? networkHint(error)
+          : error instanceof PairingRejected ? error.message
+          : "無法辨識成對核對的回應";
+        showPairingText(pairingMessage, `成對核對失敗：${reason}`, "serial-error");
+        if (!reachedServer) pollState();
+      } finally {
+        if (seq === pairingSeq) {
+          pairingSending = false;
+          applyPairingButtons();
+        }
+      }
+    }
+
+    pairingForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (pairingSending || !serverOnline || !selectedProject) return;
+      const from = pairingFrom.value.trim();
+      const to = pairingTo.value.trim();
+      clearPairingResult();
+      if ((from === "") !== (to === "")) {
+        showPairingText(pairingMessage, "起與迄要同時填，或同時留空以核對預設範圍", "serial-error");
+        return;
+      }
+      if (from !== "" && (!/^[0-9]+$/.test(from) || !/^[0-9]+$/.test(to))) {
+        showPairingText(pairingMessage, "起、迄只能填 0 以上的整數，請重新輸入", "serial-error");
+        return;
+      }
+      const strip = (value) => value.replace(/^0+(?=[0-9])/, "");
+      queryPairing(selectedProject, from === "" ? null : { from: strip(from), to: strip(to) });
+    });
+
+    function pairingFileName(disposition, range) {
+      const match = /filename="([^"]+)"/.exec(disposition || "");
+      const name = match ? match[1] : `pairing-${range.project}-${range.from}-${range.to}.csv`;
+      return name.replace(/[^A-Za-z0-9._-]/gu, "_");
+    }
+
+    function saveBlob(blob, name) {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      link.hidden = true;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      // Revoking in the same task can cancel the download before the browser has read the blob.
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+
+    pairingDownload.addEventListener("click", async () => {
+      const range = pairingRange;
+      if (!range || pairingDownloading || !serverOnline) return;
+      const seq = pairingDownloadSeq;
+      const current = () => seq === pairingDownloadSeq && pairingRange === range;
+      pairingDownloading = true;
+      applyPairingButtons();
+      showPairingText(pairingDownloadMessage, "下載 CSV 中…");
+      let reachedServer = false;
+      let message = "";
+      let failed = true;
+      try {
+        const params = new URLSearchParams({ project: range.project, from: range.from, to: range.to, format: "csv" });
+        const response = await api(`/api/serial-pairing?${params}`, { cache: "no-store" });
+        reachedServer = true;
+        if (!response.ok) {
+          let result = null;
+          try {
+            result = await response.json();
+          } catch (_) {}
+          message = `CSV 下載失敗：${(result && result.error) || `HTTP ${response.status}`}；沒有存檔`;
+        } else {
+          const declared = response.headers.get("Content-Length");
+          let blob = null;
+          if (declared === null) {
+            message = "CSV 下載沒有完成：伺服器沒有標示長度；沒有存檔，請重新下載";
+          } else {
+            try {
+              blob = await response.blob();
+            } catch (_) {
+              message = "CSV 下載沒有完成：連線在下載途中中斷；沒有存檔，請重新下載";
+            }
+          }
+          if (blob && (!/^[0-9]+$/.test(declared) || Number(declared) !== blob.size)) {
+            message = "CSV 下載沒有完成：收到的長度與伺服器標示的不符；沒有存檔，請重新下載";
+          } else if (blob) {
+            const name = pairingFileName(response.headers.get("Content-Disposition"), range);
+            saveBlob(blob, name);
+            message = `已交給瀏覽器存檔：${name}`;
+            failed = false;
+          }
+        }
+      } catch (error) {
+        message = `CSV 下載失敗，沒有存檔：${networkHint(error)}`;
+      } finally {
+        if (seq === pairingDownloadSeq) pairingDownloading = false;
+        if (current()) showPairingText(pairingDownloadMessage, message, failed ? "serial-error" : "");
+        applyPairingButtons();
+        if (!reachedServer) pollState();
+      }
+    });
+
     function appendLog(message, level = "info") {
       if (!message) return;
       const line = document.createElement("span");
@@ -1291,6 +1653,7 @@
       applyStationState();
       applyProjectTabState();
       applySerialButtons();
+      renderPairing();
       refreshFlashButton();
     }
 
