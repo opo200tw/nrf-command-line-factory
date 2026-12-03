@@ -28,11 +28,16 @@ const (
 	// pairs. Past it the ledger fails closed rather than slowing every flash.
 	maxSerialLedgerBytes = 16 << 20
 	maxSerialReasonBytes = 256
-	// Room a begin leaves for what follows a flash on both sides, so a flash
-	// whose pending entry was saved can always record its outcome. Per side an
-	// unconfirmed can grow the ledger by its reason escaped to six bytes per byte
-	// (1,536 bytes at the cap) and a succeed by under 200 bytes
-	// (TestSerialSucceedGrowth, TestSerialBeginLeavesRoomForOutcomes).
+	// Room a begin or a reserve leaves for what follows a flash on both sides,
+	// so a flash whose pending or reserve entry was saved can always record its
+	// outcome. A side can hold a pending entry and a reserve at once, so per
+	// side that is an unconfirmed, which grows the ledger by its reason escaped
+	// to six bytes per byte (1,536 bytes at the cap), a succeed by under 200
+	// bytes and an adoptSucceed by under 100 bytes; both sides at the worst
+	// came to 2,879 bytes (TestSerialSucceedGrowth, TestSerialAdoptSucceedGrowth,
+	// TestSerialBeginLeavesRoomForOutcomes). Reserves of other boards that
+	// failed and come back later are not counted here: each comes back through
+	// another reserve saved with this same room.
 	serialLedgerReserve = 4 << 10
 	// The page shows serials as JavaScript numbers, which are exact only up to here (design 4.3).
 	maxSerialValue = 1<<53 - 1
@@ -55,6 +60,11 @@ var (
 	errSerialReworkActive    = errors.New("a rework is in progress")
 	errSerialNoRework        = errors.New("no rework in progress")
 	errSerialReworkSideDone  = errors.New("this side of the rework is already done")
+	errSerialAdoptVoid       = errors.New("serial on the chip is void")
+	errSerialAdoptRework     = errors.New("serial on the chip belongs to the rework in progress")
+	errSerialAdoptPending    = errors.New("serial on the chip is a pending flash")
+	errSerialAdoptDone       = errors.New("serial on the chip is already done on this side")
+	errSerialNotReserved     = errors.New("serial on the chip is not reserved on this side")
 )
 
 var renameSerialLedger = replaceSerialLedger
@@ -64,6 +74,14 @@ var serialTempRe = regexp.MustCompile(`^\.[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.json\
 type serialSideTimes struct {
 	L *time.Time `json:"L,omitempty"`
 	R *time.Time `json:"R,omitempty"`
+}
+
+// Chip names the sides, "L", "R" or "LR", whose success came from adopting a
+// serial already on the chip rather than one this ledger handed out.
+type serialDone struct {
+	L    *time.Time `json:"L,omitempty"`
+	R    *time.Time `json:"R,omitempty"`
+	Chip string     `json:"chip,omitempty"`
 }
 
 type serialVoid struct {
@@ -90,8 +108,9 @@ type serialPending struct {
 type serialLedger struct {
 	Schema  int                        `json:"schema"`
 	Start   *uint64                    `json:"start,omitempty"`
-	Done    map[uint64]serialSideTimes `json:"done,omitempty"`
+	Done    map[uint64]serialDone      `json:"done,omitempty"`
 	Void    map[uint64]serialVoid      `json:"void,omitempty"`
+	Hold    map[uint64]serialSideTimes `json:"hold,omitempty"`
 	Rework  *serialRework              `json:"rework,omitempty"`
 	Pending map[string]serialPending   `json:"pending,omitempty"`
 }
@@ -123,15 +142,21 @@ func clonePtr[T any](p *T) *T {
 func (l serialLedger) clone() serialLedger {
 	out := serialLedger{Schema: l.Schema, Start: clonePtr(l.Start), Rework: clonePtr(l.Rework)}
 	if l.Done != nil {
-		out.Done = make(map[uint64]serialSideTimes, len(l.Done))
+		out.Done = make(map[uint64]serialDone, len(l.Done))
 		for n, d := range l.Done {
-			out.Done[n] = serialSideTimes{L: clonePtr(d.L), R: clonePtr(d.R)}
+			out.Done[n] = serialDone{L: clonePtr(d.L), R: clonePtr(d.R), Chip: d.Chip}
 		}
 	}
 	if l.Void != nil {
 		out.Void = make(map[uint64]serialVoid, len(l.Void))
 		for n, v := range l.Void {
 			out.Void[n] = serialVoid{At: v.At, Replacements: slices.Clone(v.Replacements)}
+		}
+	}
+	if l.Hold != nil {
+		out.Hold = make(map[uint64]serialSideTimes, len(l.Hold))
+		for n, h := range l.Hold {
+			out.Hold[n] = serialSideTimes{L: clonePtr(h.L), R: clonePtr(h.R)}
 		}
 	}
 	if l.Pending != nil {
@@ -172,6 +197,38 @@ func (l serialLedger) recorded(serial uint64) bool {
 	return l.doneOn(serial, "L") || l.doneOn(serial, "R")
 }
 
+func (l serialLedger) heldOn(serial uint64, side string) bool {
+	h, ok := l.Hold[serial]
+	if !ok {
+		return false
+	}
+	if side == "L" {
+		return h.L != nil
+	}
+	return h.R != nil
+}
+
+// A serial taken over from a chip may still be on a board of the other side
+// that has not come in yet, so neither side hands it out to a new board.
+func (l serialLedger) adopted(serial uint64) bool {
+	_, held := l.Hold[serial]
+	return held || l.Done[serial].Chip != ""
+}
+
+func validSerialChip(chip string) bool {
+	return chip == "" || chip == "L" || chip == "R" || chip == "LR"
+}
+
+func addSerialChip(chip, side string) string {
+	if strings.Contains(chip, side) {
+		return chip
+	}
+	if chip == "" {
+		return side
+	}
+	return "LR"
+}
+
 func firstFreeSerial(from, limit uint64, free func(uint64) bool) (uint64, error) {
 	limit = serialLimit(limit)
 	for n := from; n <= limit; n++ {
@@ -190,7 +247,7 @@ func (l serialLedger) nextSerial(side string, limit uint64) (uint64, error) {
 		return 0, errSerialStartUnset
 	}
 	return firstFreeSerial(*l.Start, limit, func(n uint64) bool {
-		return !l.doneOn(n, side) && !l.voided(n) && (l.Rework == nil || l.Rework.New != n)
+		return !l.doneOn(n, side) && !l.voided(n) && (l.Rework == nil || l.Rework.New != n) && !l.adopted(n)
 	})
 }
 
@@ -304,14 +361,10 @@ func (l serialLedger) succeed(side string, serial uint64, now time.Time) (serial
 	out := l.clone()
 	delete(out.Pending, side)
 	if out.Done == nil {
-		out.Done = make(map[uint64]serialSideTimes)
+		out.Done = make(map[uint64]serialDone)
 	}
 	d := out.Done[serial]
-	if side == "L" {
-		d.L = &now
-	} else {
-		d.R = &now
-	}
+	*sideTime(side, &d.L, &d.R) = &now
 	out.Done[serial] = d
 	if r := out.Rework; r != nil && r.New == serial {
 		v, wasVoid := out.Void[r.Old]
@@ -324,12 +377,91 @@ func (l serialLedger) succeed(side string, serial uint64, now time.Time) (serial
 				out.Void = make(map[uint64]serialVoid)
 			}
 			out.Void[r.Old] = v
+			delete(out.Hold, r.Old)
 			maps.DeleteFunc(out.Pending, func(_ string, p serialPending) bool { return p.Serial == r.Old })
 		}
 		if out.doneOn(r.New, "L") && out.doneOn(r.New, "R") {
 			out.Rework = nil
 		}
 	}
+	return out, nil
+}
+
+func sideTime(side string, l, r **time.Time) **time.Time {
+	if side == "L" {
+		return l
+	}
+	return r
+}
+
+func (l serialLedger) reserve(side string, serial, limit uint64, now time.Time) (serialLedger, error) {
+	if !validSerialSide(side) {
+		return l, errSerialSide
+	}
+	if l.Start == nil {
+		return l, errSerialStartUnset
+	}
+	switch {
+	case serial > serialLimit(limit):
+		return l, errSerialOutOfRange
+	case l.voided(serial):
+		return l, errSerialAdoptVoid
+	case l.Rework != nil && (l.Rework.Old == serial || l.Rework.New == serial):
+		return l, errSerialAdoptRework
+	case l.pendingSerial(serial):
+		return l, errSerialAdoptPending
+	case l.doneOn(serial, side):
+		return l, errSerialAdoptDone
+	}
+	out := l.clone()
+	if out.heldOn(serial, side) {
+		return out, nil
+	}
+	if out.Hold == nil {
+		out.Hold = make(map[uint64]serialSideTimes)
+	}
+	now = serialTime(now)
+	h := out.Hold[serial]
+	*sideTime(side, &h.L, &h.R) = &now
+	out.Hold[serial] = h
+	return out, nil
+}
+
+func (l serialLedger) adoptSucceed(side string, serial uint64, now time.Time) (serialLedger, error) {
+	if !validSerialSide(side) {
+		return l, errSerialSide
+	}
+	if l.voided(serial) {
+		return l, errSerialAdoptVoid
+	}
+	if l.Rework != nil && l.Rework.Old == serial {
+		return l, errSerialAdoptRework
+	}
+	if l.doneOn(serial, side) {
+		return l.clone(), nil
+	}
+	if l.Rework != nil && l.Rework.New == serial {
+		return l, errSerialAdoptRework
+	}
+	if !l.heldOn(serial, side) {
+		return l, errSerialNotReserved
+	}
+	out := l.clone()
+	h := out.Hold[serial]
+	*sideTime(side, &h.L, &h.R) = nil
+	if h.L == nil && h.R == nil {
+		delete(out.Hold, serial)
+	} else {
+		out.Hold[serial] = h
+	}
+	if out.Done == nil {
+		out.Done = make(map[uint64]serialDone)
+	}
+	now = serialTime(now)
+	d := out.Done[serial]
+	*sideTime(side, &d.L, &d.R) = &now
+	d.Chip = addSerialChip(d.Chip, side)
+	out.Done[serial] = d
 	return out, nil
 }
 
@@ -355,7 +487,7 @@ func (l serialLedger) startRework(old, limit uint64) (serialLedger, uint64, erro
 		return l, 0, err
 	}
 	serial, err := firstFreeSerial(max(nextL, nextR), limit, func(n uint64) bool {
-		return n != old && !l.recorded(n) && !l.voided(n)
+		return n != old && !l.recorded(n) && !l.voided(n) && !l.adopted(n)
 	})
 	if err != nil {
 		return l, 0, err
@@ -379,6 +511,7 @@ func (l serialLedger) cancelRework(now time.Time) (serialLedger, error) {
 			out.Void = make(map[uint64]serialVoid)
 		}
 		out.Void[r.New] = serialVoid{At: serialTime(now)}
+		delete(out.Hold, r.New)
 		maps.DeleteFunc(out.Pending, func(_ string, p serialPending) bool { return p.Serial == r.New })
 	}
 	return out, nil
@@ -400,6 +533,7 @@ func (l serialLedger) abandonPending(side string, now time.Time) (serialLedger, 
 		out.Void = make(map[uint64]serialVoid)
 	}
 	out.Void[p.Serial] = serialVoid{At: serialTime(now)}
+	delete(out.Hold, p.Serial)
 	maps.DeleteFunc(out.Pending, func(_ string, q serialPending) bool { return q.Serial == p.Serial })
 	return out, nil
 }
@@ -409,7 +543,7 @@ func (l serialLedger) validate() error {
 		return errSerialLedgerSchema
 	}
 	if l.Start == nil {
-		if len(l.Done) > 0 || len(l.Void) > 0 || len(l.Pending) > 0 || l.Rework != nil {
+		if len(l.Done) > 0 || len(l.Void) > 0 || len(l.Hold) > 0 || len(l.Pending) > 0 || l.Rework != nil {
 			return fmt.Errorf("%w: records without a start serial", errSerialLedgerConflict)
 		}
 		return nil
@@ -418,8 +552,16 @@ func (l serialLedger) validate() error {
 		return fmt.Errorf("%w: start serial out of range", errSerialLedgerConflict)
 	}
 	for n, d := range l.Done {
-		if n > maxSerialValue || (d.L == nil && d.R == nil) {
+		if n > maxSerialValue || (d.L == nil && d.R == nil) || !validSerialChip(d.Chip) ||
+			(d.L == nil && strings.Contains(d.Chip, "L")) || (d.R == nil && strings.Contains(d.Chip, "R")) {
 			return fmt.Errorf("%w: done entry %d", errSerialLedgerConflict, n)
+		}
+	}
+	for n, h := range l.Hold {
+		if n > maxSerialValue || (h.L == nil && h.R == nil) || (h.L != nil && l.doneOn(n, "L")) ||
+			(h.R != nil && l.doneOn(n, "R")) || l.voided(n) || l.pendingSerial(n) ||
+			(l.Rework != nil && l.Rework.New == n) {
+			return fmt.Errorf("%w: hold entry %d", errSerialLedgerConflict, n)
 		}
 	}
 	for n, v := range l.Void {
@@ -573,7 +715,7 @@ func (s *serialStore) save(projectID string, l serialLedger) error {
 	return s.write(projectID, l, maxSerialLedgerBytes)
 }
 
-func (s *serialStore) saveBegun(projectID string, l serialLedger) error {
+func (s *serialStore) saveBeforeFlash(projectID string, l serialLedger) error {
 	return s.write(projectID, l, maxSerialLedgerBytes-serialLedgerReserve)
 }
 

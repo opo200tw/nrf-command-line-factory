@@ -696,7 +696,7 @@ func TestSerialSaveFailureKeepsPending(t *testing.T) {
 	dir := t.TempDir()
 	store := openTestSerialStore(t, dir)
 	l, serial := serialBegin(t, serialWithStart(t, 1021), "L")
-	if err := store.saveBegun("demo-earbud", l); err != nil {
+	if err := store.saveBeforeFlash("demo-earbud", l); err != nil {
 		t.Fatal(err)
 	}
 	done, err := l.succeed("L", serial, serialTestNow)
@@ -763,11 +763,20 @@ func TestSerialExhausted(t *testing.T) {
 
 func TestSerialEventsDoNotChangeInput(t *testing.T) {
 	l := serialPairs(t, serialWithStart(t, 1), 1)
+	l = serialAdopt(t, serialReserve(t, l, "L", 50), "L", 50)
+	l = serialReserve(t, l, "R", 60)
 	l, _, _ = l.startRework(1, serialTestLimit)
 	l, _ = serialFlash(t, l, "L")
 	l, serial := serialBegin(t, l, "R")
+	if len(l.Hold) == 0 || l.Done[50].Chip == "" || l.Rework == nil {
+		t.Fatalf("input does not cover hold, chip and rework: %s", serialMustJSON(t, l))
+	}
 	before := serialMustJSON(t, l)
 	events := map[string]func() (serialLedger, error){
+		"reserve": func() (serialLedger, error) { return l.reserve("R", 70, serialTestLimit, serialTestNow) },
+		"adoptSucceed": func() (serialLedger, error) {
+			return l.adoptSucceed("R", 60, serialTestNow.Add(time.Hour))
+		},
 		"succeed": func() (serialLedger, error) { return l.succeed("R", serial, serialTestNow.Add(time.Hour)) },
 		"abort":   func() (serialLedger, error) { return l.abort("R", serial) },
 		"unconfirmed": func() (serialLedger, error) {
@@ -785,10 +794,18 @@ func TestSerialEventsDoNotChangeInput(t *testing.T) {
 		if serialMustJSON(t, out) == before {
 			t.Errorf("%s left the ledger unchanged", name)
 		}
-		for _, d := range out.Done {
+		for n, d := range out.Done {
 			if d.L != nil {
 				*d.L = time.Time{}
 			}
+			d.Chip = "RL"
+			out.Done[n] = d
+		}
+		for n, h := range out.Hold {
+			if h.R != nil {
+				*h.R = time.Time{}
+			}
+			delete(out.Hold, n)
 		}
 		for _, v := range out.Void {
 			for i := range v.Replacements {
@@ -800,6 +817,406 @@ func TestSerialEventsDoNotChangeInput(t *testing.T) {
 		}
 		if got := serialMustJSON(t, l); got != before {
 			t.Fatalf("%s changed its input:\n%s\nwant\n%s", name, got, before)
+		}
+	}
+}
+
+func serialReserve(t *testing.T, l serialLedger, side string, serial uint64) serialLedger {
+	t.Helper()
+	l, err := l.reserve(side, serial, serialTestLimit, serialTestNow)
+	if err != nil {
+		t.Fatalf("reserve %s %d: %v", side, serial, err)
+	}
+	return serialRoundTrip(t, l)
+}
+
+func serialAdopt(t *testing.T, l serialLedger, side string, serial uint64) serialLedger {
+	t.Helper()
+	l, err := l.adoptSucceed(side, serial, serialTestNow)
+	if err != nil {
+		t.Fatalf("adoptSucceed %s %d: %v", side, serial, err)
+	}
+	return serialRoundTrip(t, l)
+}
+
+func serialExpectNext(t *testing.T, l serialLedger, want uint64) {
+	t.Helper()
+	for _, side := range []string{"L", "R"} {
+		if got := serialNext(t, l, side); got != want {
+			t.Errorf("next %s = %d, want %d", side, got, want)
+		}
+	}
+}
+
+func TestSerialReserve(t *testing.T) {
+	stamp := serialTime(serialTestNow)
+	later := serialTestNow.Add(time.Hour)
+	t.Run("not in the ledger", func(t *testing.T) {
+		l, pending := serialBegin(t, serialWithStart(t, 100), "L")
+		out := serialReserve(t, l, "L", 500)
+		if h := out.Hold[500]; h.L == nil || !h.L.Equal(stamp) || h.R != nil {
+			t.Errorf("hold[500] = %+v, want L at %v", h, stamp)
+		}
+		if p := out.Pending["L"]; p.Serial != pending || len(out.Pending) != 1 {
+			t.Errorf("pending = %+v, want L %d untouched", out.Pending, pending)
+		}
+	})
+	t.Run("below the start serial", func(t *testing.T) {
+		out := serialReserve(t, serialWithStart(t, 100), "R", 7)
+		if !out.heldOn(7, "R") {
+			t.Errorf("hold = %+v", out.Hold)
+		}
+	})
+	t.Run("already held on this side", func(t *testing.T) {
+		l := serialReserve(t, serialWithStart(t, 100), "L", 500)
+		out, err := l.reserve("L", 500, serialTestLimit, later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := serialMustJSON(t, out), serialMustJSON(t, l); got != want {
+			t.Errorf("second reserve changed the ledger:\n%s\nwant\n%s", got, want)
+		}
+	})
+	t.Run("held on the other side", func(t *testing.T) {
+		l := serialReserve(t, serialWithStart(t, 100), "L", 500)
+		out, err := l.reserve("R", 500, serialTestLimit, later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		serialRoundTrip(t, out)
+		if h := out.Hold[500]; !h.L.Equal(stamp) || h.R == nil || !h.R.Equal(serialTime(later)) {
+			t.Errorf("hold[500] = %+v, want both sides with their own times", h)
+		}
+	})
+	t.Run("done on the other side", func(t *testing.T) {
+		l, n := serialFlash(t, serialWithStart(t, 100), "L")
+		out := serialReserve(t, l, "R", n)
+		if !out.heldOn(n, "R") || !out.doneOn(n, "L") {
+			t.Errorf("hold %+v done %+v", out.Hold, out.Done)
+		}
+	})
+
+	paired := serialPairs(t, serialWithStart(t, 1), 4)
+	reworked, newSerial, err := paired.startRework(2, serialTestLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	voided, _ := serialBegin(t, serialWithStart(t, 2), "L")
+	if voided, err = voided.abandonPending("L", serialTestNow); err != nil {
+		t.Fatal(err)
+	}
+	withPending, _ := serialBegin(t, serialWithStart(t, 30), "R")
+	tests := []struct {
+		name    string
+		l       serialLedger
+		side    string
+		serial  uint64
+		limit   uint64
+		wantErr error
+	}{
+		{"unknown side", serialWithStart(t, 1), "X", 5, serialTestLimit, errSerialSide},
+		{"start not set", newSerialLedger(), "L", 5, serialTestLimit, errSerialStartUnset},
+		{"above the limit", serialWithStart(t, 1), "L", 1000, 999, errSerialOutOfRange},
+		{"above the page precision", serialWithStart(t, 1), "L", maxSerialValue + 1, ^uint64(0), errSerialOutOfRange},
+		{"void", voided, "R", 2, serialTestLimit, errSerialAdoptVoid},
+		{"old serial of the rework", reworked, "L", 2, serialTestLimit, errSerialAdoptRework},
+		{"new serial of the rework", reworked, "L", newSerial, serialTestLimit, errSerialAdoptRework},
+		{"pending on this side", withPending, "R", 30, serialTestLimit, errSerialAdoptPending},
+		{"pending on the other side", withPending, "L", 30, serialTestLimit, errSerialAdoptPending},
+		{"done on this side", paired, "R", 3, serialTestLimit, errSerialAdoptDone},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := serialMustJSON(t, tt.l)
+			if _, err := tt.l.reserve(tt.side, tt.serial, tt.limit, serialTestNow); !errors.Is(err, tt.wantErr) {
+				t.Errorf("reserve = %v, want %v", err, tt.wantErr)
+			}
+			if serialMustJSON(t, tt.l) != before {
+				t.Error("refused reserve changed the ledger")
+			}
+		})
+	}
+	if _, err := serialWithStart(t, 1).reserve("L", 999, 999, serialTestNow); err != nil {
+		t.Errorf("reserve at the limit = %v", err)
+	}
+}
+
+func TestSerialAdoptSucceed(t *testing.T) {
+	t.Run("done on this side is a no-op", func(t *testing.T) {
+		l, n := serialFlash(t, serialWithStart(t, 10), "L")
+		l, other := serialBegin(t, l, "L")
+		before := serialMustJSON(t, l)
+		out, err := l.adoptSucceed("L", n, serialTestNow.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := serialMustJSON(t, out); got != before {
+			t.Errorf("adoptSucceed of a done serial changed the ledger:\n%s\nwant\n%s", got, before)
+		}
+		if p := out.Pending["L"]; p.Serial != other {
+			t.Errorf("pending L = %+v, want %d kept", p, other)
+		}
+	})
+	t.Run("held on this side", func(t *testing.T) {
+		l, pending := serialBegin(t, serialWithStart(t, 10), "R")
+		l = serialReserve(t, l, "L", 500)
+		l = serialReserve(t, l, "R", 500)
+		l = serialAdopt(t, l, "L", 500)
+		if d := l.Done[500]; d.L == nil || d.R != nil || d.Chip != "L" {
+			t.Errorf("done[500] = %+v, want L from the chip", d)
+		}
+		if h := l.Hold[500]; h.L != nil || h.R == nil {
+			t.Errorf("hold[500] = %+v, want R only", h)
+		}
+		if p := l.Pending["R"]; p.Serial != pending {
+			t.Errorf("pending R = %+v, want %d untouched", p, pending)
+		}
+		l = serialAdopt(t, l, "R", 500)
+		if d := l.Done[500]; d.L == nil || d.R == nil || d.Chip != "LR" {
+			t.Errorf("done[500] = %+v, want both sides from the chip", d)
+		}
+		if len(l.Hold) != 0 {
+			t.Errorf("hold = %+v, want empty", l.Hold)
+		}
+		if p := l.Pending["R"]; p.Serial != pending {
+			t.Errorf("pending R = %+v, want %d untouched", p, pending)
+		}
+	})
+	heldL := serialReserve(t, serialWithStart(t, 10), "L", 500)
+	doneThenVoid, _ := serialFlash(t, serialWithStart(t, 10), "L")
+	doneThenVoid, _ = serialBegin(t, doneThenVoid, "R")
+	doneThenVoid, err := doneThenVoid.abandonPending("R", serialTestNow)
+	if err != nil || !doneThenVoid.voided(10) || !doneThenVoid.doneOn(10, "L") {
+		t.Fatalf("setup: %v %+v", err, doneThenVoid)
+	}
+	heldOld, _, err := serialReserve(t, serialPairs(t, serialWithStart(t, 1), 2), "L", 600).startRework(600, serialTestLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reworkNew, newSerial, err := serialPairs(t, serialWithStart(t, 1), 2).startRework(1, serialTestLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reworkNew, _ = serialFlash(t, reworkNew, "L")
+	t.Run("new serial of a rework, done on this side, is a no-op", func(t *testing.T) {
+		before := serialMustJSON(t, reworkNew)
+		out, err := reworkNew.adoptSucceed("L", newSerial, serialTestNow.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := serialMustJSON(t, out); got != before {
+			t.Errorf("reflash of the rework new serial changed the ledger:\n%s\nwant\n%s", got, before)
+		}
+	})
+	tests := []struct {
+		name    string
+		l       serialLedger
+		side    string
+		serial  uint64
+		wantErr error
+	}{
+		{"not reserved", serialWithStart(t, 10), "L", 500, errSerialNotReserved},
+		{"reserved on the other side", heldL, "R", 500, errSerialNotReserved},
+		{"pending, not reserved", func() serialLedger { l, _ := serialBegin(t, serialWithStart(t, 10), "L"); return l }(), "L", 10, errSerialNotReserved},
+		{"unknown side", heldL, "X", 500, errSerialSide},
+		{"void, though done on this side", doneThenVoid, "L", 10, errSerialAdoptVoid},
+		{"reserved, then the old serial of a rework", heldOld, "L", 600, errSerialAdoptRework},
+		{"new serial of a rework, not done on this side", reworkNew, "R", newSerial, errSerialAdoptRework},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := serialMustJSON(t, tt.l)
+			if _, err := tt.l.adoptSucceed(tt.side, tt.serial, serialTestNow); !errors.Is(err, tt.wantErr) {
+				t.Errorf("adoptSucceed = %v, want %v", err, tt.wantErr)
+			}
+			if serialMustJSON(t, tt.l) != before {
+				t.Error("refused adoptSucceed changed the ledger")
+			}
+		})
+	}
+}
+
+func TestSerialNextSkipsAdoptedSerials(t *testing.T) {
+	l := serialWithStart(t, 100)
+	l = serialReserve(t, l, "L", 100)
+	serialExpectNext(t, l, 101)
+	l = serialReserve(t, l, "R", 101)
+	serialExpectNext(t, l, 102)
+	l = serialAdopt(t, l, "L", 100)
+	serialExpectNext(t, l, 102)
+	l, serial, err := l.startRework(5, serialTestLimit)
+	if err != nil || serial != 102 {
+		t.Fatalf("startRework = %d, %v; want 102 past the adopted serials", serial, err)
+	}
+	held := serialReserve(t, serialWithStart(t, 100), "L", 101)
+	if _, serial, err = held.startRework(100, serialTestLimit); err != nil || serial != 102 {
+		t.Fatalf("startRework(100) = %d, %v; want 102 past the old serial and the reserved 101", serial, err)
+	}
+}
+
+func TestSerialAdoptAcrossBoards(t *testing.T) {
+	l := serialWithStart(t, 498)
+	l = serialReserve(t, l, "L", 500)
+	l = serialAdopt(t, l, "L", 500)
+	var got []uint64
+	for range 3 {
+		var n uint64
+		l, n = serialFlash(t, l, "L")
+		got = append(got, n)
+		l, n = serialFlash(t, l, "R")
+		got = append(got, n)
+	}
+	if want := []uint64{498, 498, 499, 499, 501, 501}; !slices.Equal(got, want) {
+		t.Fatalf("flashes after adopting 500 on L = %v, want %v", got, want)
+	}
+	l = serialReserve(t, l, "R", 500)
+	l = serialAdopt(t, l, "R", 500)
+	if d := l.Done[500]; d.L == nil || d.R == nil || d.Chip != "LR" || len(l.Hold) != 0 {
+		t.Fatalf("done[500] = %+v hold %+v; want both sides from the chip and no hold", d, l.Hold)
+	}
+	serialExpectNext(t, l, 502)
+}
+
+func TestSerialReserveSurvivesFailedFlash(t *testing.T) {
+	l := serialReserve(t, serialWithStart(t, 500), "L", 500)
+	l = serialRoundTrip(t, l)
+	if !l.heldOn(500, "L") {
+		t.Fatalf("hold after a restart = %+v", l.Hold)
+	}
+	serialExpectNext(t, l, 501)
+	l, n := serialFlash(t, l, "L")
+	if n != 501 {
+		t.Fatalf("flash after the failed adoption got %d, want 501", n)
+	}
+	before := serialMustJSON(t, l)
+	again, err := l.reserve("L", 500, serialTestLimit, serialTestNow.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serialMustJSON(t, again) != before {
+		t.Error("reserving again for the returning board changed the ledger")
+	}
+	l = serialAdopt(t, again, "L", 500)
+	if d := l.Done[500]; d.L == nil || d.Chip != "L" || len(l.Hold) != 0 {
+		t.Errorf("done[500] = %+v hold %+v", d, l.Hold)
+	}
+}
+
+func TestSerialAdoptOwnSerialOnTheOtherSide(t *testing.T) {
+	l, n := serialFlash(t, serialWithStart(t, 10), "L")
+	if got := serialNext(t, l, "R"); got != n {
+		t.Fatalf("next R = %d, want %d", got, n)
+	}
+	l = serialReserve(t, l, "R", n)
+	if got := serialNext(t, l, "R"); got == n {
+		t.Fatalf("next R = %d while %d is reserved", got, n)
+	}
+	l = serialAdopt(t, l, "R", n)
+	if d := l.Done[n]; d.L == nil || d.R == nil || d.Chip != "R" {
+		t.Errorf("done[%d] = %+v, want R from the chip and L from this station", n, d)
+	}
+	serialExpectNext(t, l, n+1)
+}
+
+func TestSerialAdoptReflashOfDoneSerial(t *testing.T) {
+	l, n := serialFlash(t, serialWithStart(t, 10), "L")
+	l, other := serialBegin(t, l, "L")
+	before, err := encodeSerialLedger(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.reserve("L", n, serialTestLimit, serialTestNow); !errors.Is(err, errSerialAdoptDone) {
+		t.Fatalf("reserve of a done serial = %v, want errSerialAdoptDone", err)
+	}
+	out := serialAdopt(t, l, "L", n)
+	after, err := encodeSerialLedger(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, before) {
+		t.Errorf("reflash changed the ledger:\n%s\nwant\n%s", after, before)
+	}
+	if p := out.Pending["L"]; p.Serial != other {
+		t.Errorf("pending L = %+v, want %d kept", p, other)
+	}
+}
+
+func TestSerialVoidRemovesReserve(t *testing.T) {
+	t.Run("reserved serial as the rework old serial", func(t *testing.T) {
+		l := serialReserve(t, serialPairs(t, serialWithStart(t, 1), 3), "L", 700)
+		l, serial, err := l.startRework(700, serialTestLimit)
+		if err != nil || serial != 4 {
+			t.Fatalf("startRework(700) = %d, %v; want 4", serial, err)
+		}
+		serialRoundTrip(t, l)
+		l, _ = serialFlash(t, l, "L")
+		if v, ok := l.Void[700]; !ok || !slices.Equal(v.Replacements, []uint64{4}) {
+			t.Fatalf("void[700] = %+v, %v", v, ok)
+		}
+		if _, ok := l.Hold[700]; ok {
+			t.Errorf("hold %+v still has the void serial 700", l.Hold)
+		}
+		if err := l.validate(); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("adopted serial as the rework old serial", func(t *testing.T) {
+		l := serialAdopt(t, serialReserve(t, serialPairs(t, serialWithStart(t, 1), 3), "L", 800), "L", 800)
+		l, _, err := l.startRework(800, serialTestLimit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, _ = serialFlash(t, l, "R")
+		if !l.voided(800) || l.Done[800].Chip != "L" {
+			t.Errorf("void %+v done[800] %+v; want void with the chip mark kept", l.Void, l.Done[800])
+		}
+	})
+}
+
+func TestSerialSetStartKeepsReserve(t *testing.T) {
+	l := serialReserve(t, serialWithStart(t, 1), "R", 50)
+	l, err := l.setStart(40, serialTestLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serialRoundTrip(t, l)
+	if !l.heldOn(50, "R") {
+		t.Fatalf("hold after a new start = %+v", l.Hold)
+	}
+	for want := uint64(40); want <= 52; want++ {
+		if want == 50 {
+			continue
+		}
+		var got uint64
+		if l, got = serialFlash(t, l, "L"); got != want {
+			t.Fatalf("L got %d, want %d", got, want)
+		}
+	}
+}
+
+func TestSerialAdoptSucceedGrowth(t *testing.T) {
+	const largest = maxSerialValue
+	base, err := newSerialLedger().setStart(1, serialTestLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]serialLedger{
+		"reserved on this side only": serialReserve(t, base, "L", largest),
+		"reserved on both sides":     serialReserve(t, serialReserve(t, base, "R", largest), "L", largest),
+		"other side from the chip":   serialReserve(t, serialAdopt(t, serialReserve(t, base, "R", largest), "R", largest), "L", largest),
+	}
+	ownR, _ := newSerialLedger().setStart(largest, serialTestLimit)
+	ownR, _ = serialFlash(t, ownR, "R")
+	cases["other side from this station"] = serialReserve(t, ownR, "L", largest)
+	for name, l := range cases {
+		done, err := l.adoptSucceed("L", largest, serialTestNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		growth := len(serialMustJSON(t, done)) - len(serialMustJSON(t, l))
+		t.Logf("%s: adoptSucceed grows the ledger by %d bytes", name, growth)
+		if growth >= 100 {
+			t.Errorf("%s grows the ledger by %d bytes; the reserve comment says under 100", name, growth)
 		}
 	}
 }
@@ -851,6 +1268,27 @@ func TestSerialLedgerDecode(t *testing.T) {
 			`"pending":{"L":{"serial":1,"started":` + at + `,"reason":"r"}}}`, errSerialLedgerConflict},
 		{"pending on a void serial", `{"schema":1,"start":1,"void":{"1":{"at":` + at + `}},` +
 			`"pending":{"R":{"serial":1,"started":` + at + `,"reason":"r"}}}`, errSerialLedgerConflict},
+		{"hold on both sides", `{"schema":1,"start":1,"hold":{"9":{"L":` + at + `,"R":` + at + `}}}`, nil},
+		{"hold beside the other side done", `{"schema":1,"start":1,"done":{"9":{"L":` + at + `}},"hold":{"9":{"R":` + at + `}}}`, nil},
+		{"hold on the old serial of a rework", `{"schema":1,"start":1,"hold":{"3":{"L":` + at + `}},"rework":{"old":3,"new":7}}`, nil},
+		{"chip on both sides", `{"schema":1,"start":1,"done":{"9":{"L":` + at + `,"R":` + at + `,"chip":"LR"}}}`, nil},
+		{"chip on a void serial", `{"schema":1,"start":1,"done":{"10":{"L":` + at + `,"R":` + at + `},"9":{"L":` + at + `,"chip":"L"}},` +
+			`"void":{"9":{"at":` + at + `,"replacements":[10]}}}`, nil},
+		{"hold without start", `{"schema":1,"hold":{"9":{"L":` + at + `}}}`, errSerialLedgerConflict},
+		{"hold without a side", `{"schema":1,"start":1,"hold":{"9":{}}}`, errSerialLedgerConflict},
+		{"hold on an unknown side", `{"schema":1,"start":1,"hold":{"9":{"X":` + at + `}}}`, errSerialLedgerInvalid},
+		{"hold side in another case", `{"schema":1,"start":1,"hold":{"9":{"l":` + at + `}}}`, errSerialLedgerInvalid},
+		{"hold above the limit", `{"schema":1,"start":1,"hold":{"9007199254740992":{"L":` + at + `}}}`, errSerialLedgerConflict},
+		{"hold on a void serial", `{"schema":1,"start":1,"void":{"9":{"at":` + at + `}},"hold":{"9":{"L":` + at + `}}}`, errSerialLedgerConflict},
+		{"hold on a side already done", `{"schema":1,"start":1,"done":{"9":{"L":` + at + `}},"hold":{"9":{"L":` + at + `}}}`, errSerialLedgerConflict},
+		{"hold on a pending serial", `{"schema":1,"start":1,"hold":{"9":{"L":` + at + `}},` +
+			`"pending":{"R":{"serial":9,"started":` + at + `,"reason":"r"}}}`, errSerialLedgerConflict},
+		{"hold on the new serial of a rework", `{"schema":1,"start":1,"hold":{"7":{"L":` + at + `}},"rework":{"old":3,"new":7}}`, errSerialLedgerConflict},
+		{"chip in the other order", `{"schema":1,"start":1,"done":{"9":{"L":` + at + `,"R":` + at + `,"chip":"RL"}}}`, errSerialLedgerConflict},
+		{"chip of an unknown side", `{"schema":1,"start":1,"done":{"9":{"L":` + at + `,"chip":"X"}}}`, errSerialLedgerConflict},
+		{"chip on a side not done", `{"schema":1,"start":1,"done":{"9":{"L":` + at + `,"chip":"R"}}}`, errSerialLedgerConflict},
+		{"chip on L with only R done", `{"schema":1,"start":1,"done":{"9":{"R":` + at + `,"chip":"L"}}}`, errSerialLedgerConflict},
+		{"empty chip written out", `{"schema":1,"start":1,"done":{"9":{"L":` + at + `,"chip":""}}}`, errSerialLedgerInvalid},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -903,7 +1341,7 @@ func TestSerialReasonNormalized(t *testing.T) {
 			if l, err = l.unconfirmed("R", serial, tt.reason); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.saveBegun("demo-earbud", l); err != nil {
+			if err := store.saveBeforeFlash("demo-earbud", l); err != nil {
 				t.Fatal(err)
 			}
 			back, err := store.load("demo-earbud")
@@ -923,7 +1361,7 @@ func TestSerialSaveRefusesUnreadableLedger(t *testing.T) {
 	dir := t.TempDir()
 	store := openTestSerialStore(t, dir)
 	l, serial := serialBegin(t, serialWithStart(t, 1), "L")
-	if err := store.saveBegun("demo-earbud", l); err != nil {
+	if err := store.saveBeforeFlash("demo-earbud", l); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "demo-earbud.json")
@@ -963,8 +1401,12 @@ func TestSerialLedgerGolden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if l.Rework == nil || len(l.Done) == 0 || len(l.Void[3].Replacements) == 0 || len(l.Pending) != 2 ||
-		l.Pending["L"].Flashed == l.Pending["R"].Flashed {
+	chip := false
+	for _, d := range l.Done {
+		chip = chip || d.Chip != ""
+	}
+	if l.Rework == nil || len(l.Done) == 0 || len(l.Void[2].Replacements) == 0 || len(l.Pending) != 2 ||
+		l.Pending["L"].Flashed == l.Pending["R"].Flashed || len(l.Hold) == 0 || !chip {
 		t.Fatalf("golden ledger no longer covers every record kind: %+v", l)
 	}
 	again, err := encodeSerialLedger(l)
@@ -976,13 +1418,106 @@ func TestSerialLedgerGolden(t *testing.T) {
 	}
 }
 
+// The golden ledger must stay a state the events can reach, so it is rebuilt
+// here from an empty ledger.
+func TestSerialLedgerGoldenFromEvents(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "serial_ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2031, 4, 4, 22, 7, 8, 0, time.UTC)
+	tick := func() time.Time {
+		at = at.Add(97 * time.Second)
+		return at
+	}
+	must := func(l serialLedger, err error) serialLedger {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return serialRoundTrip(t, l)
+	}
+	begin := func(l serialLedger, side, reason string, want uint64) serialLedger {
+		t.Helper()
+		l, serial, err := l.begin(side, serialTestLimit, reason, tick())
+		if err != nil || serial != want {
+			t.Fatalf("begin %s = %d, %v; want %d", side, serial, err, want)
+		}
+		return serialRoundTrip(t, l)
+	}
+	flash := func(l serialLedger, side string, want uint64) serialLedger {
+		t.Helper()
+		return must(begin(l, side, "燒錄中", want).succeed(side, want, tick()))
+	}
+	rework := func(l serialLedger, old, want uint64) serialLedger {
+		t.Helper()
+		l, serial, err := l.startRework(old, serialTestLimit)
+		if err != nil || serial != want {
+			t.Fatalf("startRework(%d) = %d, %v; want %d", old, serial, err, want)
+		}
+		return serialRoundTrip(t, l)
+	}
+
+	l := must(newSerialLedger().setStart(1, serialTestLimit))
+	l = flash(flash(flash(flash(l, "L", 1), "R", 1), "L", 2), "R", 2)
+	l = must(l.reserve("L", 10, serialTestLimit, tick()))
+	l = must(l.adoptSucceed("L", 10, tick()))
+	l = flash(flash(rework(l, 2, 3), "L", 3), "R", 3)
+	l = must(begin(l, "L", "燒錄中", 4).unconfirmed("L", 4, "燒錄失敗"))
+	l = must(l.abandonPending("L", tick()))
+	l = must(l.reserve("R", 20, serialTestLimit, tick()))
+	l = rework(l, 1, 5)
+	l = must(begin(l, "L", "燒錄中", 5).unconfirmed("L", 5, "讀回失敗：流水號不符"))
+	l = begin(l, "R", "燒錄中", 5)
+
+	got := serialMustJSON(t, l)
+	if got != string(data) {
+		t.Errorf("events give:\n%s\nwant the golden ledger:\n%s", got, data)
+	}
+}
+
+func TestSerialLedgerWithoutAdoptionEncodesAsBefore(t *testing.T) {
+	const pr100 = `{"schema":1,"start":1,"done":{"1":{"L":"2031-04-04T22:07:08Z","R":"2031-04-04T22:07:08Z"},` +
+		`"2":{"L":"2031-04-04T22:07:08Z","R":"2031-04-04T22:07:08Z"},"4":{"L":"2031-04-04T22:07:08Z"}},` +
+		`"void":{"2":{"at":"2031-04-04T22:07:08Z","replacements":[4]},"3":{"at":"2031-04-04T22:07:08Z"}},` +
+		`"rework":{"old":2,"new":4},` +
+		`"pending":{"R":{"serial":4,"started":"2031-04-04T22:07:08Z","reason":"讀回失敗","flashed":true}}}` + "\n"
+	l := serialPairs(t, serialWithStart(t, 1), 2)
+	l, n := serialBegin(t, l, "L")
+	l, err := l.unconfirmed("L", n, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, err = l.abandonPending("L", serialTestNow); err != nil {
+		t.Fatal(err)
+	}
+	if l, _, err = l.startRework(2, serialTestLimit); err != nil {
+		t.Fatal(err)
+	}
+	l, _ = serialFlash(t, l, "L")
+	l, n = serialBegin(t, l, "R")
+	if l, err = l.unconfirmed("R", n, "讀回失敗"); err != nil {
+		t.Fatal(err)
+	}
+	if got := serialMustJSON(t, l); got != pr100 {
+		t.Errorf("ledger without adoption encodes as\n%s\nwant the PR 100 bytes\n%s", got, pr100)
+	}
+	back, err := decodeSerialLedger([]byte(pr100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := serialMustJSON(t, back); got != pr100 {
+		t.Errorf("PR 100 ledger re-encodes as\n%s", got)
+	}
+}
+
 func TestSerialLedgerPairSize(t *testing.T) {
 	size := func(pairs uint64) int {
 		l := serialWithStart(t, 10000)
 		stamp := serialTime(serialTestNow)
-		l.Done = make(map[uint64]serialSideTimes)
+		l.Done = make(map[uint64]serialDone)
 		for n := uint64(10000); n < 10000+pairs; n++ {
-			l.Done[n] = serialSideTimes{L: &stamp, R: &stamp}
+			l.Done[n] = serialDone{L: &stamp, R: &stamp}
 		}
 		return len(serialMustJSON(t, l))
 	}
@@ -1031,7 +1566,16 @@ func serialEncodedSize(t *testing.T, l serialLedger) int {
 	return len(data) + 1
 }
 
-func serialPadded(t *testing.T, size int) serialLedger {
+func serialBeginL(l serialLedger) (serialLedger, error) {
+	l, _, err := l.begin("L", serialTestLimit, "flashing", serialTestNow)
+	return l, err
+}
+
+func serialReserveL(l serialLedger) (serialLedger, error) {
+	return l.reserve("L", maxSerialValue, serialTestLimit, serialTestNow)
+}
+
+func serialPadded(t *testing.T, size int, step func(serialLedger) (serialLedger, error)) serialLedger {
 	t.Helper()
 	base, _, err := serialWithStart(t, 1).begin("R", serialTestLimit, "", serialTestNow)
 	if err != nil {
@@ -1040,14 +1584,14 @@ func serialPadded(t *testing.T, size int) serialLedger {
 	stamp := serialTime(serialTestNow)
 	withDone := func(n int) serialLedger {
 		l := base.clone()
-		l.Done = make(map[uint64]serialSideTimes, n)
+		l.Done = make(map[uint64]serialDone, n)
 		for i := range n {
-			l.Done[1000000+uint64(i)] = serialSideTimes{L: &stamp}
+			l.Done[1000000+uint64(i)] = serialDone{L: &stamp}
 		}
 		return l
 	}
 	begunSize := func(l serialLedger) int {
-		begun, _, err := l.begin("L", serialTestLimit, "flashing", serialTestNow)
+		begun, err := step(l)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1085,52 +1629,81 @@ func TestSerialUnconfirmedGrowth(t *testing.T) {
 }
 
 func TestSerialBeginLeavesRoomForOutcomes(t *testing.T) {
-	dir := t.TempDir()
-	store := openTestSerialStore(t, dir)
-	fits := serialPadded(t, maxSerialLedgerBytes-serialLedgerReserve)
-	if err := store.save("demo-earbud", fits); err != nil {
-		t.Fatal(err)
-	}
-	l, serial, err := fits.begin("L", serialTestLimit, "flashing", serialTestNow)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.saveBegun("demo-earbud", l); err != nil {
-		t.Fatalf("begin at exactly the reserve refused: %v", err)
-	}
-	steps := []struct {
+	const serial = 1
+	type outcome struct {
 		name  string
 		apply func(serialLedger) (serialLedger, error)
+	}
+	unconfirmedL := outcome{"unconfirmed L", func(l serialLedger) (serialLedger, error) { return l.unconfirmed("L", serial, serialWorstReason) }}
+	unconfirmedR := outcome{"unconfirmed R", func(l serialLedger) (serialLedger, error) { return l.unconfirmed("R", serial, serialWorstReason) }}
+	succeedL := outcome{"succeed L", func(l serialLedger) (serialLedger, error) { return l.succeed("L", serial, serialTestNow) }}
+	succeedR := outcome{"succeed R", func(l serialLedger) (serialLedger, error) { return l.succeed("R", serial, serialTestNow) }}
+	adoptL := outcome{"adoptSucceed L", func(l serialLedger) (serialLedger, error) {
+		return l.adoptSucceed("L", maxSerialValue, serialTestNow)
+	}}
+	adoptR := outcome{"adoptSucceed R", func(l serialLedger) (serialLedger, error) {
+		return l.adoptSucceed("R", maxSerialValue, serialTestNow)
+	}}
+	pendingAndReservedBoth := func(l serialLedger) (serialLedger, error) {
+		l, err := serialBeginL(l)
+		if err != nil {
+			return l, err
+		}
+		if l, err = l.reserve("R", maxSerialValue, serialTestLimit, serialTestNow); err != nil {
+			return l, err
+		}
+		return serialReserveL(l)
+	}
+	tests := []struct {
+		name     string
+		step     func(serialLedger) (serialLedger, error)
+		outcomes []outcome
 	}{
-		{"unconfirmed L", func(l serialLedger) (serialLedger, error) { return l.unconfirmed("L", serial, serialWorstReason) }},
-		{"unconfirmed R", func(l serialLedger) (serialLedger, error) { return l.unconfirmed("R", serial, serialWorstReason) }},
-		{"succeed L", func(l serialLedger) (serialLedger, error) { return l.succeed("L", serial, serialTestNow) }},
-		{"succeed R", func(l serialLedger) (serialLedger, error) { return l.succeed("R", serial, serialTestNow) }},
+		{"begin", serialBeginL, []outcome{unconfirmedL, unconfirmedR, succeedL, succeedR}},
+		{"reserve", serialReserveL, []outcome{unconfirmedR, succeedR, adoptL}},
+		{"reserve with both sides pending and reserved", pendingAndReservedBoth,
+			[]outcome{unconfirmedL, unconfirmedR, adoptL, adoptR, succeedL, succeedR}},
 	}
-	for _, step := range steps {
-		if l, err = step.apply(l); err != nil {
-			t.Fatal(err)
-		}
-		if err := store.save("demo-earbud", l); err != nil {
-			t.Fatalf("%s after an accepted begin refused: %v", step.name, err)
-		}
-		t.Logf("after %s the ledger leaves %d bytes", step.name, maxSerialLedgerBytes-serialEncodedSize(t, l))
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			store := openTestSerialStore(t, dir)
+			fits := serialPadded(t, maxSerialLedgerBytes-serialLedgerReserve, tt.step)
+			if err := store.save("demo-earbud", fits); err != nil {
+				t.Fatal(err)
+			}
+			l, err := tt.step(fits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.saveBeforeFlash("demo-earbud", l); err != nil {
+				t.Fatalf("%s at exactly the reserve refused: %v", tt.name, err)
+			}
+			for _, o := range tt.outcomes {
+				if l, err = o.apply(l); err != nil {
+					t.Fatal(err)
+				}
+				if err := store.save("demo-earbud", l); err != nil {
+					t.Fatalf("%s after an accepted %s refused: %v", o.name, tt.name, err)
+				}
+				t.Logf("after %s the ledger leaves %d bytes", o.name, maxSerialLedgerBytes-serialEncodedSize(t, l))
+			}
 
-	over := serialPadded(t, maxSerialLedgerBytes-serialLedgerReserve+1)
-	if err := store.save("demo-earbud", over); err != nil {
-		t.Fatal(err)
-	}
-	old, _ := os.ReadFile(filepath.Join(dir, "demo-earbud.json"))
-	l, _, err = over.begin("L", serialTestLimit, "flashing", serialTestNow)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.saveBegun("demo-earbud", l); !errors.Is(err, errSerialLedgerTooLarge) {
-		t.Fatalf("begin one byte into the reserve = %v, want errSerialLedgerTooLarge", err)
-	}
-	if now, _ := os.ReadFile(filepath.Join(dir, "demo-earbud.json")); !bytes.Equal(now, old) {
-		t.Error("refused begin changed the ledger file")
+			over := serialPadded(t, maxSerialLedgerBytes-serialLedgerReserve+1, tt.step)
+			if err := store.save("demo-earbud", over); err != nil {
+				t.Fatal(err)
+			}
+			old, _ := os.ReadFile(filepath.Join(dir, "demo-earbud.json"))
+			if l, err = tt.step(over); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.saveBeforeFlash("demo-earbud", l); !errors.Is(err, errSerialLedgerTooLarge) {
+				t.Fatalf("%s one byte into the reserve = %v, want errSerialLedgerTooLarge", tt.name, err)
+			}
+			if now, _ := os.ReadFile(filepath.Join(dir, "demo-earbud.json")); !bytes.Equal(now, old) {
+				t.Errorf("refused %s changed the ledger file", tt.name)
+			}
+		})
 	}
 }
 
@@ -1146,6 +1719,11 @@ type serialRandomChecker struct {
 	// Serials the flash command ran for on a side, kept apart from the
 	// ledger's own Flashed field so a ledger that lost that fact is caught.
 	flashed map[serialFlashedKey]bool
+	// Serials ever reserved, and every side and serial that ever succeeded,
+	// kept apart from the ledger for the same reason.
+	adopted   map[uint64]bool
+	succeeded map[serialFlashedKey]bool
+	depth     map[string]int
 }
 
 func (c *serialRandomChecker) check(step int, kind, side string, before, out serialLedger, serial uint64, startChanged bool) {
@@ -1158,13 +1736,62 @@ func (c *serialRandomChecker) check(step int, kind, side string, before, out ser
 	for n := range out.Void {
 		c.everVoided[n] = true
 	}
+	for n := range before.Hold {
+		if _, ok := out.Hold[n]; !ok && out.voided(n) {
+			c.depth["reserved then void"]++
+		}
+	}
+	if (kind == "begin" || kind == "rework") && c.adopted[serial] {
+		t.Fatalf("step %d: %s %s handed out %d, a serial taken over from a chip", step, kind, side, serial)
+	}
 	if kind == "begin" && (before.voided(serial) || before.doneOn(serial, side)) {
 		t.Fatalf("step %d: begin %s handed out %d, already void or done", step, side, serial)
 	}
+	if kind == "reserve" {
+		if serial > maxSerialValue || before.voided(serial) || before.pendingSerial(serial) || before.doneOn(serial, side) ||
+			before.Rework != nil && (before.Rework.Old == serial || before.Rework.New == serial) {
+			t.Fatalf("step %d: reserve %s accepted %d, which is in the ledger or out of range", step, side, serial)
+		}
+		if !out.heldOn(serial, side) {
+			t.Fatalf("step %d: reserve %s %d did not hold the serial", step, side, serial)
+		}
+		if before.heldOn(serial, side) && serialMustJSON(t, out) != serialMustJSON(t, before) {
+			t.Fatalf("step %d: reserving %d on %s again changed the ledger", step, serial, side)
+		}
+		c.adopted[serial] = true
+		c.flashed[serialFlashedKey{side, serial}] = true
+		c.depth["reserve"]++
+	}
+	if kind == "adoptSucceed" {
+		key := serialFlashedKey{side, serial}
+		if !before.doneOn(serial, side) && !before.heldOn(serial, side) {
+			t.Fatalf("step %d: adoptSucceed %s %d without reserving it first", step, side, serial)
+		}
+		changed := serialMustJSON(t, out) != serialMustJSON(t, before)
+		if before.voided(serial) || before.Rework != nil && (before.Rework.Old == serial || changed && before.Rework.New == serial) {
+			t.Fatalf("step %d: adoptSucceed %s accepted %d, void or part of the rework", step, side, serial)
+		}
+		if before.doneOn(serial, side) {
+			if serialMustJSON(t, out) != serialMustJSON(t, before) {
+				t.Fatalf("step %d: adoptSucceed %s %d of a done serial changed the ledger", step, side, serial)
+			}
+		} else {
+			if c.succeeded[key] || !out.doneOn(serial, side) || !strings.Contains(out.Done[serial].Chip, side) {
+				t.Fatalf("step %d: adoptSucceed %s %d succeeded twice or without the chip mark", step, side, serial)
+			}
+			c.succeeded[key] = true
+			c.depth["adoptSucceed"]++
+			if out.Done[serial].Chip == "LR" {
+				c.depth["adopted on both sides"]++
+			}
+		}
+	}
 	if kind == "succeed" {
-		if before.doneOn(serial, side) || c.everVoided[serial] && !out.voided(serial) {
+		key := serialFlashedKey{side, serial}
+		if before.doneOn(serial, side) || c.succeeded[key] || c.everVoided[serial] && !out.voided(serial) {
 			t.Fatalf("step %d: %s succeeded twice or on a void serial %d", step, side, serial)
 		}
+		c.succeeded[key] = true
 		if before.Rework == nil || before.Rework.New != serial {
 			if last, ok := c.last[side]; ok && serial <= last {
 				t.Fatalf("step %d: %s success %d after %d without a rework", step, side, serial, last)
@@ -1176,7 +1803,7 @@ func (c *serialRandomChecker) check(step int, kind, side string, before, out ser
 		clear(c.last)
 	}
 	for k := range c.flashed {
-		if p, ok := out.Pending[k.side]; ok && p.Serial == k.serial {
+		if p, ok := out.Pending[k.side]; ok && p.Serial == k.serial || out.heldOn(k.serial, k.side) {
 			continue
 		}
 		if !out.doneOn(k.serial, k.side) && !out.voided(k.serial) && !startChanged {
@@ -1189,7 +1816,26 @@ func (c *serialRandomChecker) check(step int, kind, side string, before, out ser
 func TestSerialRandomEvents(t *testing.T) {
 	rng := rand.New(rand.NewSource(20311))
 	l := serialWithStart(t, 100)
-	c := &serialRandomChecker{t: t, last: map[string]uint64{}, everVoided: map[uint64]bool{}, flashed: map[serialFlashedKey]bool{}}
+	c := &serialRandomChecker{t: t, last: map[string]uint64{}, everVoided: map[uint64]bool{}, flashed: map[serialFlashedKey]bool{},
+		adopted: map[uint64]bool{}, succeeded: map[serialFlashedKey]bool{}, depth: map[string]int{}}
+	pick := func(l serialLedger, fallback uint64, want func(uint64) bool) uint64 {
+		var keys []uint64
+		for n := range l.Done {
+			if want(n) {
+				keys = append(keys, n)
+			}
+		}
+		for n := range l.Hold {
+			if want(n) && !l.recorded(n) {
+				keys = append(keys, n)
+			}
+		}
+		if len(keys) == 0 {
+			return fallback
+		}
+		slices.Sort(keys)
+		return keys[rng.Intn(len(keys))]
+	}
 	// A caller aborts only an attempt whose flash command has not run.
 	attemptFlashed := map[string]bool{}
 	now := serialTestNow
@@ -1203,7 +1849,29 @@ func TestSerialRandomEvents(t *testing.T) {
 		var serial uint64
 		var kind string
 		startChanged := false
-		switch k := rng.Intn(100); {
+		other := map[string]string{"L": "R", "R": "L"}[side]
+		nextAny := func() uint64 {
+			n, err := l.nextSerial([]string{"L", "R"}[rng.Intn(2)], serialTestLimit)
+			if err != nil {
+				return *l.Start
+			}
+			return n
+		}
+		inLedger := func() uint64 {
+			var keys []uint64
+			for _, p := range l.Pending {
+				keys = append(keys, p.Serial)
+			}
+			if l.Rework != nil {
+				keys = append(keys, l.Rework.Old, l.Rework.New)
+			}
+			if len(keys) == 0 {
+				return *l.Start
+			}
+			slices.Sort(keys)
+			return keys[rng.Intn(len(keys))]
+		}
+		switch k := rng.Intn(140); {
 		case k < 28:
 			kind = "begin"
 			out, serial, err = l.begin(side, serialTestLimit, "flashing", now)
@@ -1243,8 +1911,17 @@ func TestSerialRandomEvents(t *testing.T) {
 		case k < 84:
 			kind = "rework"
 			old := *l.Start + uint64(rng.Intn(60))
-			if rng.Intn(4) == 0 && *l.Start > 0 {
-				old = *l.Start - 1
+			switch rng.Intn(4) {
+			case 0:
+				old = *l.Start - min(*l.Start, 1)
+			case 1:
+				old = pick(l, old, func(n uint64) bool { _, held := l.Hold[n]; return held })
+			case 2:
+				nextL, errL := l.nextSerial("L", serialTestLimit)
+				nextR, errR := l.nextSerial("R", serialTestLimit)
+				if errL == nil && errR == nil {
+					old = max(nextL, nextR)
+				}
 			}
 			out, serial, err = l.startRework(old, serialTestLimit)
 		case k < 88:
@@ -1261,9 +1938,41 @@ func TestSerialRandomEvents(t *testing.T) {
 			}
 			startChanged = start != *l.Start
 			out, err = l.setStart(start, serialTestLimit)
-		default:
+		case k < 100:
 			kind = "restart"
 			out = serialRoundTrip(t, l)
+		case k < 120:
+			kind = "reserve"
+			switch r := rng.Intn(30); {
+			case r < 9:
+				serial = *l.Start + uint64(rng.Intn(60))
+			case r < 11:
+				serial = *l.Start - min(*l.Start, uint64(rng.Intn(20)))
+			case r < 15:
+				serial = pick(l, *l.Start, func(n uint64) bool { return l.doneOn(n, other) || l.heldOn(n, other) })
+			case r < 19:
+				serial = nextAny() + uint64(rng.Intn(3))
+			case r < 24:
+				serial = inLedger()
+			case r < 26:
+				serial = maxSerialValue + 1 + uint64(rng.Intn(2))
+			default:
+				serial = pick(l, *l.Start, func(n uint64) bool { return l.heldOn(n, side) })
+			}
+			out, err = l.reserve(side, serial, serialTestLimit, now)
+		default:
+			kind = "adoptSucceed"
+			switch r := rng.Intn(10); {
+			case r < 2:
+				serial = pick(l, *l.Start, func(n uint64) bool { return l.doneOn(n, side) })
+			case r < 7:
+				serial = pick(l, *l.Start+uint64(rng.Intn(60)), func(n uint64) bool { return l.heldOn(n, side) })
+			case r < 8:
+				serial = inLedger()
+			default:
+				serial = pick(l, *l.Start+uint64(rng.Intn(60)), func(n uint64) bool { return !l.heldOn(n, side) && !l.doneOn(n, side) })
+			}
+			out, err = l.adoptSucceed(side, serial, now)
 		}
 		if err != nil {
 			if serialMustJSON(t, l) != beforeJSON {
@@ -1271,12 +1980,18 @@ func TestSerialRandomEvents(t *testing.T) {
 			}
 			continue
 		}
-		serialRoundTrip(t, out)
 		c.check(step, kind, side, before, out, serial, startChanged)
+		serialRoundTrip(t, out)
 		l = out
 	}
 	if len(l.Done) < 100 || len(l.Void) == 0 {
 		t.Errorf("random run too shallow: %d done, %d void", len(l.Done), len(l.Void))
+	}
+	t.Logf("depth: %v", c.depth)
+	for _, name := range []string{"reserve", "adoptSucceed", "adopted on both sides", "reserved then void"} {
+		if c.depth[name] == 0 {
+			t.Errorf("random run never reached %q: %v", name, c.depth)
+		}
 	}
 }
 
@@ -1322,7 +2037,7 @@ func TestSerialStoreRoundTrip(t *testing.T) {
 	l = serialWithStart(t, 1021)
 	l, _ = serialFlash(t, l, "L")
 	l, _ = serialBegin(t, l, "R")
-	if err := store.saveBegun("demo-earbud", l); err != nil {
+	if err := store.saveBeforeFlash("demo-earbud", l); err != nil {
 		t.Fatal(err)
 	}
 	back, err := store.load("demo-earbud")
@@ -1397,11 +2112,11 @@ func TestSerialStoreRefusesOversizedSave(t *testing.T) {
 	dir := t.TempDir()
 	store := openTestSerialStore(t, dir)
 	l, _ := serialBegin(t, serialWithStart(t, 1), "L")
-	if err := store.saveBegun("demo-earbud", l); err != nil {
+	if err := store.saveBeforeFlash("demo-earbud", l); err != nil {
 		t.Fatal(err)
 	}
 	old, _ := os.ReadFile(filepath.Join(dir, "demo-earbud.json"))
-	big, _, err := serialPadded(t, maxSerialLedgerBytes+1).begin("L", serialTestLimit, "flashing", serialTestNow)
+	big, _, err := serialPadded(t, maxSerialLedgerBytes+1, serialBeginL).begin("L", serialTestLimit, "flashing", serialTestNow)
 	if err != nil {
 		t.Fatal(err)
 	}
