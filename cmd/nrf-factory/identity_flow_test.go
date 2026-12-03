@@ -631,6 +631,33 @@ func TestIdentityFlashBlockedByChip(t *testing.T) {
 			"板子上的流水號 1003 已作廢（重工改配 1030），未燒錄；這片板子要再用，請先完成 R 側流水號 1 那一片或放棄那一筆，再以 1003 為舊號開始重工",
 		},
 		{
+			"cancelled rework's new serial",
+			identityCancelledNewLedger,
+			func(e *identityEnv) []byte { return e.record(4, "L") },
+			"板子上的流水號 4 已作廢（重工 2 時配的新號），未燒錄；這片板子要再用，請以 2 為舊號開始重工",
+		},
+		{
+			"cancelled rework's new serial with a pending flash",
+			func(t *testing.T) serialLedger {
+				l, _ := serialBegin(t, identityCancelledNewLedger(t), "R")
+				return l
+			},
+			func(e *identityEnv) []byte { return e.record(4, "L") },
+			"板子上的流水號 4 已作廢（重工 2 時配的新號），未燒錄；這片板子要再用，請先完成 R 側流水號 5 那一片或放棄那一筆，再以 2 為舊號開始重工",
+		},
+		{
+			"cancelled rework's new serial, source old void",
+			func(t *testing.T) serialLedger { return identityCancelledAfterOneSide(t, false) },
+			func(e *identityEnv) []byte { return e.record(4, "L") },
+			"板子上的流水號 4 已作廢（重工 2 時配的新號），未燒錄；這片板子要再用，請以 4 為舊號開始重工",
+		},
+		{
+			"cancelled rework's new serial, later replaced",
+			func(t *testing.T) serialLedger { return identityCancelledAfterOneSide(t, true) },
+			func(e *identityEnv) []byte { return e.record(4, "L") },
+			"板子上的流水號 4 已作廢（重工 2 時配的新號；重工改配 5），未燒錄；這片板子要再用，請以 4 為舊號開始重工",
+		},
+		{
 			"another board during rework",
 			func(t *testing.T) serialLedger {
 				l, _, err := serialWithStart(t, 1).startRework(50, serialTestLimit)
@@ -2004,5 +2031,85 @@ func TestReworkLinked(t *testing.T) {
 	}
 	if !again.reworkLinked(50) {
 		t.Error("starting from the new serial does not reach the old one")
+	}
+}
+
+// Three pairs done, then a rework of 2 that got serial 4 whose L flash ran
+// without a confirmed result, then cancelled: 4 is void, 2 is still in use.
+func identityCancelledNewLedger(t *testing.T) serialLedger {
+	t.Helper()
+	l, serial, err := serialPairs(t, serialWithStart(t, 1), 3).startRework(2, serialTestLimit)
+	if err != nil || serial != 4 {
+		t.Fatalf("startRework(2) = %d, %v; want 4", serial, err)
+	}
+	l, _ = serialBegin(t, l, "L")
+	if l, err = l.unconfirmed("L", 4, "flash failed"); err != nil {
+		t.Fatal(err)
+	}
+	if l, err = l.cancelRework(serialTestNow); err != nil {
+		t.Fatal(err)
+	}
+	if !l.voided(4) || l.voided(2) {
+		t.Fatalf("ledger = %s", serialMustJSON(t, l))
+	}
+	return serialRoundTrip(t, l)
+}
+
+// A rework of 2 to 4 done on R and cancelled with L pending, so 2 and 4 are
+// void; with reworkAgain, 4 is then reworked to 5, done on R and cancelled.
+func identityCancelledAfterOneSide(t *testing.T, reworkAgain bool) serialLedger {
+	t.Helper()
+	cancelAfterR := func(l serialLedger, old, want uint64) serialLedger {
+		t.Helper()
+		l, serial, err := l.startRework(old, serialTestLimit)
+		if err != nil || serial != want {
+			t.Fatalf("startRework(%d) = %d, %v; want %d", old, serial, err, want)
+		}
+		l, _ = serialFlash(t, l, "R")
+		l, _ = serialBegin(t, l, "L")
+		if l, err = l.cancelRework(serialTestNow); err != nil {
+			t.Fatal(err)
+		}
+		return serialRoundTrip(t, l)
+	}
+	l := cancelAfterR(serialPairs(t, serialWithStart(t, 1), 3), 2, 4)
+	if reworkAgain {
+		l = cancelAfterR(l, 4, 5)
+	}
+	return l
+}
+
+func TestReworkLinkedThroughSourceOld(t *testing.T) {
+	l, serial, err := identityCancelledNewLedger(t).startRework(2, serialTestLimit)
+	if err != nil || serial != 5 {
+		t.Fatalf("startRework(2) = %d, %v; want 5", serial, err)
+	}
+	if !l.reworkLinked(4) {
+		t.Error("the cancelled new serial 4 is not linked to the rework of its source old 2")
+	}
+
+	// 11 was renumbered 12 on both sides, then a rework of 12 to 13 was
+	// cancelled after an unconfirmed L flash. A rework of 11 must not reach 13
+	// through the live 12.
+	if l, _, err = serialPairs(t, serialWithStart(t, 1), 11).startRework(11, serialTestLimit); err != nil {
+		t.Fatal(err)
+	}
+	l, _ = serialFlash(t, l, "L")
+	l, _ = serialFlash(t, l, "R")
+	if l, _, err = l.startRework(12, serialTestLimit); err != nil {
+		t.Fatal(err)
+	}
+	l, _ = serialBegin(t, l, "L")
+	if l, err = l.cancelRework(serialTestNow); err != nil {
+		t.Fatal(err)
+	}
+	if l, _, err = l.startRework(11, serialTestLimit); err != nil {
+		t.Fatal(err)
+	}
+	if v := l.Void[13]; v.From == nil || *v.From != 12 || l.voided(12) || l.Rework.Old != 11 {
+		t.Fatalf("ledger = %s", serialMustJSON(t, l))
+	}
+	if l.reworkLinked(12) || l.reworkLinked(13) {
+		t.Error("a rework of 11 reached past the live serial 12")
 	}
 }

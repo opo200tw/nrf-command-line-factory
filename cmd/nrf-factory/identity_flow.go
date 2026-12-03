@@ -327,8 +327,8 @@ func (sp *serialProject) publishLocked() {
 	sp.view.Store(s)
 }
 
-// Only void serials are walked, so no usable serial is ever reached (design
-// 7.2).
+// Only void serials are walked, along both replacements and From links, so no
+// usable serial other than the rework's old one is ever reached (design 7.2).
 func (l serialLedger) reworkLinked(serial uint64) bool {
 	r := l.Rework
 	if r == nil || !l.voided(serial) {
@@ -341,8 +341,11 @@ func (l serialLedger) reworkLinked(serial uint64) bool {
 		queue = queue[1:]
 		var next []uint64
 		next = append(next, l.Void[n].Replacements...)
+		if from := l.Void[n].From; from != nil {
+			next = append(next, *from)
+		}
 		for m, v := range l.Void {
-			if slices.Contains(v.Replacements, n) {
+			if slices.Contains(v.Replacements, n) || v.From != nil && *v.From == n {
 				next = append(next, m)
 			}
 		}
@@ -444,14 +447,25 @@ func classifyChip(spec *identitySpec, l serialLedger, side string, limit uint64,
 
 func voidBlockedMessage(l serialLedger, s uint64) string {
 	message := fmt.Sprintf("板子上的流水號 %d 已作廢", s)
+	var notes []string
+	if from := l.Void[s].From; from != nil {
+		notes = append(notes, fmt.Sprintf("重工 %d 時配的新號", *from))
+	}
 	if replacements := l.Void[s].Replacements; len(replacements) > 0 {
 		parts := make([]string, len(replacements))
 		for i, r := range replacements {
 			parts[i] = fmt.Sprint(r)
 		}
-		message += "（重工改配 " + strings.Join(parts, "、") + "）"
+		notes = append(notes, "重工改配 "+strings.Join(parts, "、"))
+	}
+	if len(notes) > 0 {
+		message += "（" + strings.Join(notes, "；") + "）"
 	}
 	message += "，未燒錄；"
+	old := s
+	if root, ok := l.liveReworkSource(s); ok {
+		old = root
+	}
 	if len(l.Pending) > 0 {
 		var pending []string
 		for _, side := range []string{"L", "R"} {
@@ -459,9 +473,9 @@ func voidBlockedMessage(l serialLedger, s uint64) string {
 				pending = append(pending, fmt.Sprintf("%s 側流水號 %d", side, p.Serial))
 			}
 		}
-		return message + fmt.Sprintf("這片板子要再用，請先完成 %s 那一片或放棄那一筆，再以 %d 為舊號開始重工", strings.Join(pending, "、"), s)
+		return message + fmt.Sprintf("這片板子要再用，請先完成 %s 那一片或放棄那一筆，再以 %d 為舊號開始重工", strings.Join(pending, "、"), old)
 	}
-	return message + fmt.Sprintf("這片板子要再用，請以 %d 為舊號開始重工", s)
+	return message + fmt.Sprintf("這片板子要再用，請以 %d 為舊號開始重工", old)
 }
 
 func beginRefusal(err error, side string, l serialLedger, limit uint64) string {

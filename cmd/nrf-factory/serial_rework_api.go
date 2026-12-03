@@ -204,7 +204,10 @@ func (a *app) handleReworkStart(w http.ResponseWriter, r *http.Request) {
 				return l, "", refused(http.StatusBadRequest, fmt.Sprintf("舊流水號超出上限 %d", limit))
 			}
 			next, serial, err := l.startRework(old, sp.limit)
+			var fromLive *serialReworkFromError
 			switch {
+			case errors.As(err, &fromLive):
+				return l, "", refused(http.StatusConflict, fmt.Sprintf("流水號 %d 是重工 %d 時配的新號，請以 %d 為舊號開始重工", fromLive.Old, fromLive.From, fromLive.Root))
 			case errors.Is(err, errSerialReworkActive):
 				return l, "", refused(http.StatusConflict, fmt.Sprintf("重工進行中（舊號 %d、新號 %d），同時只能有一個重工；請先完成或取消這一個", l.Rework.Old, l.Rework.New))
 			case errors.Is(err, errSerialPendingActive):

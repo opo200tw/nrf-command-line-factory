@@ -339,6 +339,62 @@ func TestReworkVoidSerialAsOld(t *testing.T) {
 	}
 }
 
+func TestReworkAfterCancelledNewFlashedOnOneBoard(t *testing.T) {
+	for _, how := range []string{"cancel", "abandon"} {
+		t.Run(how, func(t *testing.T) {
+			e, h := reworkEnv(t)
+			startReworkConfirmed(t, h, 2)
+			e.flashFails("L", e.record(2, "L"))
+			if how == "cancel" {
+				facts := askReworkCancel(t, h)
+				answerDone[reworkCancelConfirm](t, h, reworkCancelPath, cancelForm(identityTestID, facts.Token))
+			} else {
+				facts := askAbandon(t, h, "L")
+				answerDone[serialAbandonConfirm](t, h, abandonPath, abandonForm(identityTestID, "L", facts.Token))
+			}
+			l := e.diskLedger()
+			if v := l.Void[4]; l.Rework != nil || v.From == nil || *v.From != 2 || l.voided(2) {
+				t.Fatalf("after %s = %s", how, serialMustJSON(t, l))
+			}
+
+			before := e.disk()
+			e.chip.set(e.record(4, "L"))
+			if last, _ := e.flashDone("L"); last.Success || last.Message != "板子上的流水號 4 已作廢（重工 2 時配的新號），未燒錄；這片板子要再用，請以 2 為舊號開始重工" {
+				t.Fatalf("L board with 4 and no rework = %+v", last)
+			}
+			e.unchanged(before, "a blocked void board")
+			for _, token := range []string{"", "x"} {
+				code, _, body := serialAction[reworkStartConfirm](t, h, reworkStartPath, reworkForm(identityTestID, 4, token))
+				if code != http.StatusConflict || errorText(t, body) != "流水號 4 是重工 2 時配的新號，請以 2 為舊號開始重工" {
+					t.Fatalf("rework of 4 with token %q = %d %s", token, code, body)
+				}
+			}
+			e.unchanged(before, "a rework of the cancelled new serial")
+
+			if facts, _ := startReworkConfirmed(t, h, 2); facts.New != 5 || facts.OldVoid {
+				t.Fatalf("rework of 2 = %+v", facts)
+			}
+			before = e.disk()
+			e.chip.set(e.record(3, "L"))
+			if last, _ := e.flashDone("L"); last.Success || last.Message != "重工進行中（舊號 2、新號 5），這片板子上是流水號 3，請放上重工的板子，或先取消重工" {
+				t.Fatalf("unrelated board during the rework = %+v", last)
+			}
+			e.unchanged(before, "an unrelated board during the rework")
+			if last := e.flashBoard("L", 4); !last.Success || last.Message != "L 側燒錄成功，流水號 5" {
+				t.Fatalf("L board with 4 = %+v", last)
+			}
+			if last := e.flashBoard("R", 2); !last.Success || last.Message != "R 側燒錄成功，流水號 5" {
+				t.Fatalf("R board with 2 = %+v", last)
+			}
+			l = e.diskLedger()
+			if l.Rework != nil || !l.voided(2) || !l.voided(4) || !l.doneOn(5, "L") || !l.doneOn(5, "R") ||
+				!slices.Equal(l.Void[2].Replacements, []uint64{5}) || len(l.Void[4].Replacements) != 0 {
+				t.Fatalf("after the rework = %s", serialMustJSON(t, l))
+			}
+		})
+	}
+}
+
 func TestReworkRefusedWhilePending(t *testing.T) {
 	e, h := reworkEnv(t)
 	l, _ := identityPendingFlashed(t, e.ledger(), "R", "讀回未完成")
