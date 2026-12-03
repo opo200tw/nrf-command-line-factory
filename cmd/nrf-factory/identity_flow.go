@@ -941,6 +941,14 @@ func (a *app) handleSerialStart(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeError(w, http.StatusConflict, "無法設定起始流水號："+err.Error())
 	default:
+		message := fmt.Sprintf("起始流水號仍為 %d，沒有變更", start)
+		if facts != nil {
+			message = fmt.Sprintf("起始流水號已設定為 %d", start)
+			for _, p := range facts.Pending {
+				message += fmt.Sprintf("，已清掉 %s 側尚未確認的那一筆（流水號 %d）", p.Side, p.Serial)
+			}
+		}
+		a.logSerialOp(target, message)
 		state := a.currentSnapshot()
 		writeJSON(w, http.StatusOK, serialStartResponse{Status: "done", State: &state})
 	}
@@ -962,8 +970,9 @@ func (sp *serialProject) setStart(start uint64, token string) (*serialStartConfi
 	if err != nil {
 		return nil, err
 	}
+	var facts *serialStartConfirm
 	if l.Start == nil || *l.Start != start {
-		facts := &serialStartConfirm{Start: start, Skip: l.usedFrom(start)}
+		facts = &serialStartConfirm{Start: start, Skip: l.usedFrom(start)}
 		for _, side := range []string{"L", "R"} {
 			if p, ok := l.Pending[side]; ok {
 				facts.Pending = append(facts.Pending, serialStartPending{
@@ -984,5 +993,5 @@ func (sp *serialProject) setStart(start uint64, token string) (*serialStartConfi
 	sp.ledger = next
 	sp.size = sp.fileSize()
 	sp.publishLocked()
-	return nil, nil
+	return facts, nil
 }

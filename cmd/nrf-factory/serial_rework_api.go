@@ -152,9 +152,17 @@ func (a *app) serialActionForm(w http.ResponseWriter, r *http.Request, noIdentit
 	return target, true
 }
 
+func (a *app) logSerialOp(target projectCounts, message string) {
+	label := target.id
+	if target.name != "" {
+		label = target.name + "（" + target.id + "）"
+	}
+	fmt.Fprintln(a.runLog, "配號操作："+logSafe(label+" · "+message))
+}
+
 // Busy is held for the whole check and save, as for the start serial, so no
 // flash can begin between them.
-func runSerialAction[T any](a *app, w http.ResponseWriter, target projectCounts, what string, act func(sp *serialProject, facts **T) error) {
+func runSerialAction[T any](a *app, w http.ResponseWriter, target projectCounts, what string, act func(sp *serialProject, facts **T) error, done func(f *T) string) {
 	sp := a.serialProject(target.id)
 	if sp == nil {
 		writeError(w, http.StatusConflict, "配號紀錄沒有開啟，無法"+what)
@@ -179,6 +187,7 @@ func runSerialAction[T any](a *app, w http.ResponseWriter, target projectCounts,
 	case err != nil:
 		writeError(w, http.StatusConflict, "無法"+what+"："+err.Error())
 	default:
+		a.logSerialOp(target, done(facts))
 		state := a.currentSnapshot()
 		writeJSON(w, http.StatusOK, serialActionResponse[T]{Status: "done", State: &state})
 	}
@@ -228,6 +237,8 @@ func (a *app) handleReworkStart(w http.ResponseWriter, r *http.Request) {
 			return next, f.Token, nil
 		})
 		return err
+	}, func(f *reworkStartConfirm) string {
+		return fmt.Sprintf("已開始重工：舊號 %d，新號 %d", f.Old, f.New)
 	})
 }
 
@@ -276,6 +287,12 @@ func (a *app) handleReworkCancel(w http.ResponseWriter, r *http.Request) {
 			return next, f.Token, nil
 		})
 		return err
+	}, func(f *reworkCancelConfirm) string {
+		message := fmt.Sprintf("已取消重工（舊號 %d、新號 %d）", f.Old, f.New)
+		if f.VoidsNew {
+			return message + fmt.Sprintf("，新號 %d 已作廢", f.New)
+		}
+		return message + fmt.Sprintf("，新號 %d 未作廢", f.New)
 	})
 }
 
@@ -318,5 +335,11 @@ func (a *app) handleSerialAbandon(w http.ResponseWriter, r *http.Request) {
 			return next, f.Token, nil
 		})
 		return err
+	}, func(f *serialAbandonConfirm) string {
+		message := fmt.Sprintf("已放棄 %s 側的那一筆，流水號 %d 已作廢", f.Side, f.Serial)
+		if f.CancelsRework {
+			return message + fmt.Sprintf("，重工已取消（舊號 %d、新號 %d）", *f.ReworkOld, f.Serial)
+		}
+		return message
 	})
 }
