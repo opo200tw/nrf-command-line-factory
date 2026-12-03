@@ -916,9 +916,10 @@
       serverOnline = false;
       toolStatus.classList.remove("ready");
       toolMessage.textContent = message || "本機服務已停止";
+      backendBusy = false;
       // Server-dependent actions must lock offline too, not just flash; setBusy
       // re-applies reset/install disabled state against the new serverOnline.
-      setBusy(busy);
+      setBusy(busyKind !== null);
     }
 
     function renderState(state) {
@@ -1094,6 +1095,12 @@
         return;
       }
 
+      if (backendBusy) {
+        busyKind = null;
+        setBusy(true);
+        return;
+      }
+
       // The ping may have forced a project switch that dropped the firmware.
       const file = firmwareInput.files[0];
       if (!file || inspectPending || inspectBlocked) {
@@ -1176,6 +1183,7 @@
       if (!file || busy) return;
       toolFileName.textContent = file.name;
       appendLog(`指定 nrfutil：${file.name}，驗證中…`);
+      busyKind = "tool";
       setBusy(true);
 
       const form = new FormData();
@@ -1194,7 +1202,8 @@
           markOffline(offlineMessage(pingError, "本機服務已停止"));
         }
       } finally {
-        setBusy(false);
+        busyKind = null;
+        setBusy(backendBusy);
       }
     });
 
@@ -1225,7 +1234,7 @@
       } finally {
         stopOperation();
         busyKind = null;
-        setBusy(false);
+        setBusy(backendBusy);
       }
     });
 
@@ -1244,6 +1253,7 @@
       detectMCU.className = "detect-result";
       detectMCU.textContent = "MCU：偵測中…";
       appendLog("偵測裝置：nrfutil device list · device-info");
+      busyKind = "detect";
       setBusy(true);
       try {
         const response = await api("/api/detect", { method: "POST" });
@@ -1263,7 +1273,8 @@
           markOffline(offlineMessage(pingError, "本機服務已停止"));
         }
       } finally {
-        setBusy(false);
+        busyKind = null;
+        setBusy(backendBusy);
       }
     });
 
@@ -1311,20 +1322,27 @@
     }
 
     window.addEventListener("beforeunload", (event) => {
-      if (!busy) return;
+      // The backend already waits for any running operation before it exits,
+      // so only an operation this page started is worth a leave prompt.
+      if (busyKind === null || !serverOnline) return;
       event.preventDefault();
       event.returnValue = "";
     });
 
-    loadState();
     // Stale green status after the Go process dies is confusing, so the state
     // is polled. Busy reported by the backend (page opened mid-operation, or a
     // stream that ended without its result) has no local handler to clear it,
     // so only an operation this page started may pause the poll.
-    setInterval(() => {
+    function pollState() {
       if (busy && !backendBusy) return;
       pingServer().catch((error) => markOffline(offlineMessage(error, "本機服務已停止 — 請重新啟動程式")));
-    }, 3000);
+    }
+
+    loadState();
+    setInterval(pollState, 3000);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") pollState();
+    });
   </script>
 </body>
 </html>
