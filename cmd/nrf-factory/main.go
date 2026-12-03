@@ -184,8 +184,7 @@ type app struct {
 	notices     []string
 	flashStream *eventWriter
 	pageServed  atomic.Bool
-	// serials is nil unless some project has identity; it holds the ledger
-	// directory lock for the life of the process.
+	// Holds the ledger directory lock for the life of the process.
 	serials *serialBook
 }
 
@@ -1120,10 +1119,15 @@ func (a *app) waitForOneJLink(ctx context.Context, command string, output io.Wri
 }
 
 type programTrace struct {
+	// expect is the J-Link the pre-flash read used; a program step on any
+	// other probe would write a board whose record was never read.
+	expect string
 	ran    bool
 	serial string
 	onRun  func()
 }
+
+var errJLinkChanged = errors.New("J-Link 與燒錄前讀取時不同，未燒錄；請確認只接著一顆 J-Link 後重試")
 
 func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string, eraseAll bool) error {
 	return a.programTraced(ctx, output, firmwarePath, eraseAll, &programTrace{})
@@ -1163,6 +1167,9 @@ func (a *app) programTraced(ctx context.Context, output io.Writer, firmwarePath 
 		case <-halted:
 			return errNoWriteBeforeClose
 		default:
+		}
+		if trace.expect != "" && serial != trace.expect {
+			return fmt.Errorf("%w（燒錄前讀取用 %s，現在是 %s）", errJLinkChanged, trace.expect, serial)
 		}
 		if serial != shownSerial {
 			_, _ = fmt.Fprintf(output, "J-Link %s\n", serial)
@@ -1450,7 +1457,7 @@ func (a *app) snapshotLocked() snapshot {
 		state.Projects[i] = projectState{ID: p.id, Name: p.name, LeftCount: p.leftCount, RightCount: p.rightCount, SideDetection: len(p.side) > 0, VersionDetection: len(p.version) > 0, Erase: erase}
 		if a.serials != nil {
 			if sp := a.serials.projects[p.id]; sp != nil {
-				state.Projects[i].Serials = sp.summary()
+				state.Projects[i].Serials = sp.view.Load()
 			}
 		}
 		state.LeftCount += p.leftCount

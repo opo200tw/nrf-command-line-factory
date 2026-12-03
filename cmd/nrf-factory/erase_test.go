@@ -25,6 +25,8 @@ const rangesOptions = "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=V
 
 var errFakeProgram = errors.New("fake program failure")
 
+type fakeRead func(ctx context.Context, args []string, output io.Writer) error
+
 type eraseRunner struct {
 	mu          sync.Mutex
 	calls       [][]string
@@ -34,11 +36,9 @@ type eraseRunner struct {
 	programN    int
 	programWait chan<- struct{}
 	onProgram   func()
-	// chip turns on `device read`; without it a read is an unexpected command.
-	chip *fakeChip
-	// reads[n] answers the n-th read in place of the chip when not nil.
-	reads []func(args []string, output io.Writer) error
-	readN int
+	chip        *fakeChip
+	reads       []fakeRead
+	readN       int
 }
 
 func nthStep(steps []programStep, n int, fallback programStep) programStep {
@@ -76,14 +76,14 @@ func (r *eraseRunner) run(ctx context.Context, _ string, args []string, output i
 			r.mu.Unlock()
 			return errors.New("unexpected command")
 		}
-		var answer func([]string, io.Writer) error
+		var answer fakeRead
 		if r.readN < len(r.reads) {
 			answer = r.reads[r.readN]
 		}
 		r.readN++
 		r.mu.Unlock()
 		if answer != nil {
-			return answer(args, output)
+			return answer(ctx, args, output)
 		}
 		return r.chip.read(args, output)
 	default:

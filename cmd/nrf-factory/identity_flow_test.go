@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -226,11 +229,6 @@ func resignDemo(mem []byte) {
 	putIdentityUint(mem[18:20], uint64(demoCRC.compute(mem[:18])), true)
 }
 
-func identitySeedStart(t *testing.T, start uint64) serialLedger {
-	t.Helper()
-	return serialWithStart(t, start)
-}
-
 func identityPendingFlashed(t *testing.T, l serialLedger, side, reason string) (serialLedger, uint64) {
 	t.Helper()
 	l, serial := serialBegin(t, l, side)
@@ -254,7 +252,7 @@ func failSerialRenames(t *testing.T, failing *atomic.Bool) {
 
 func TestIdentityFlashAssignsRecordsAndCounts(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	e.seed(identitySeedStart(t, 1021))
+	e.seed(serialWithStart(t, 1021))
 
 	last, events := e.flashDone("L")
 	if !last.Success || last.Message != "L 側燒錄成功，流水號 1021" {
@@ -284,7 +282,7 @@ func TestIdentityFlashAssignsRecordsAndCounts(t *testing.T) {
 func TestIdentityFlashFailsBeforeProgramClearsFreshPending(t *testing.T) {
 	shortenJLinkSettle(t, 30*time.Millisecond, 5*time.Millisecond)
 	e := newIdentityEnv(t, false)
-	e.seed(identitySeedStart(t, 1021))
+	e.seed(serialWithStart(t, 1021))
 	e.runner.lists = []string{eraseTestJLink, zeroDevices}
 
 	last, _ := e.flashDone("L")
@@ -305,7 +303,7 @@ func TestIdentityFlashFailsBeforeProgramClearsFreshPending(t *testing.T) {
 func TestIdentityFlashFailsBeforeProgramKeepsUnconfirmedPending(t *testing.T) {
 	shortenJLinkSettle(t, 30*time.Millisecond, 5*time.Millisecond)
 	e := newIdentityEnv(t, false)
-	l, serial := identityPendingFlashed(t, identitySeedStart(t, 1021), "L", "燒錄未完成：先前那一次")
+	l, serial := identityPendingFlashed(t, serialWithStart(t, 1021), "L", "燒錄未完成：先前那一次")
 	e.seed(l)
 	e.runner.lists = []string{eraseTestJLink, zeroDevices}
 
@@ -324,7 +322,7 @@ func TestIdentityFlashFailsBeforeProgramKeepsUnconfirmedPending(t *testing.T) {
 
 func TestIdentityFlashProgramFailureKeepsPending(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	e.seed(identitySeedStart(t, 1021))
+	e.seed(serialWithStart(t, 1021))
 	e.runner.programs = []programStep{{output: "Programming\nError: fake\n", err: errFakeProgram}}
 
 	last, _ := e.flashDone("L")
@@ -343,13 +341,17 @@ func TestIdentityFlashProgramFailureKeepsPending(t *testing.T) {
 func TestIdentityFlashForcedStop(t *testing.T) {
 	t.Run("during program", func(t *testing.T) {
 		e := newIdentityEnv(t, false)
-		e.seed(identitySeedStart(t, 1021))
+		e.seed(serialWithStart(t, 1021))
 		e.runner.programs = []programStep{{err: context.Canceled}}
 		e.runner.onProgram = e.app.abortOperations
 
 		last, _ := e.flashDone("L")
-		if last.Success || !strings.Contains(last.Message, "流水號 1021 保留給 L 側") {
+		want := "燒錄已被強制中止，目標可能只寫入一部分，請重新燒錄（流水號 1021 保留給 L 側）"
+		if last.Success || last.Message != want {
 			t.Fatalf("last event = %+v", last)
+		}
+		if !strings.Contains(e.log.String(), "燒錄結果："+want+"\n") {
+			t.Errorf("run log = %q", e.log.String())
 		}
 		if p, ok := e.diskLedger().Pending["L"]; !ok || p.Serial != 1021 || !p.Flashed {
 			t.Errorf("pending = %+v, %v", p, ok)
@@ -360,16 +362,20 @@ func TestIdentityFlashForcedStop(t *testing.T) {
 	})
 	t.Run("during pre-read", func(t *testing.T) {
 		e := newIdentityEnv(t, false)
-		e.seed(identitySeedStart(t, 1021))
+		e.seed(serialWithStart(t, 1021))
 		before := e.disk()
-		e.runner.reads = []func([]string, io.Writer) error{func([]string, io.Writer) error {
+		e.runner.reads = []fakeRead{func(context.Context, []string, io.Writer) error {
 			e.app.abortOperations()
 			return context.Canceled
 		}}
 
 		last, _ := e.flashDone("L")
-		if last.Success || last.Level != "error" {
+		want := "燒錄已被強制中止，這一筆沒有開始寫入，目標沒有被改動"
+		if last.Success || last.Message != want {
 			t.Fatalf("last event = %+v", last)
+		}
+		if !strings.Contains(e.log.String(), "燒錄結果："+want+"\n") {
+			t.Errorf("run log = %q", e.log.String())
 		}
 		if e.programs() != 0 || !bytes.Equal(e.disk(), before) {
 			t.Errorf("stages = %q", e.runner.stages())
@@ -379,8 +385,8 @@ func TestIdentityFlashForcedStop(t *testing.T) {
 
 func TestIdentityFlashReadbackUnreadableKeepsPending(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	e.seed(identitySeedStart(t, 1021))
-	e.runner.reads = []func([]string, io.Writer) error{nil, func([]string, io.Writer) error { return errors.New("exit status 1") }}
+	e.seed(serialWithStart(t, 1021))
+	e.runner.reads = []fakeRead{nil, func(context.Context, []string, io.Writer) error { return errors.New("exit status 1") }}
 
 	last, _ := e.flashDone("L")
 	if last.Success || !strings.Contains(last.Message, "燒錄完成，但讀回讀不到晶片上的裝置識別紀錄") || strings.Contains(last.Message, "燒錄前讀不到") {
@@ -408,7 +414,7 @@ func TestIdentityFlashReadbackMismatch(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			e := newIdentityEnv(t, false)
-			e.seed(identitySeedStart(t, 1021))
+			e.seed(serialWithStart(t, 1021))
 			e.chip.afterProgram = c.edit
 
 			last, _ := e.flashDone("L")
@@ -428,7 +434,7 @@ func TestIdentityFlashReadbackMismatch(t *testing.T) {
 
 func TestIdentityOutcomeSaveFailureKeepsLedger(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	e.seed(identitySeedStart(t, 1021))
+	e.seed(serialWithStart(t, 1021))
 	var failing atomic.Bool
 	failSerialRenames(t, &failing)
 	var afterBegin []byte
@@ -456,7 +462,7 @@ func TestIdentityOutcomeSaveFailureKeepsLedger(t *testing.T) {
 func TestIdentityFlashNoJLinkBeforeReadLeavesLedger(t *testing.T) {
 	shortenJLinkSettle(t, 30*time.Millisecond, 5*time.Millisecond)
 	e := newIdentityEnv(t, false)
-	e.seed(identitySeedStart(t, 1021))
+	e.seed(serialWithStart(t, 1021))
 	before := e.disk()
 	e.runner.lists = []string{zeroDevices}
 
@@ -474,7 +480,7 @@ func TestIdentityFlashNoJLinkBeforeReadLeavesLedger(t *testing.T) {
 
 func identityVoidLedger(t *testing.T, replacements []uint64) serialLedger {
 	t.Helper()
-	l := identitySeedStart(t, 1)
+	l := serialWithStart(t, 1)
 	stamp := serialTime(serialTestNow)
 	l.Void = map[uint64]serialVoid{1003: {At: stamp, Replacements: replacements}}
 	if len(replacements) > 0 {
@@ -492,13 +498,13 @@ func TestIdentityFlashBlockedByChip(t *testing.T) {
 	}{
 		{
 			"other side",
-			func(t *testing.T) serialLedger { return identitySeedStart(t, 1021) },
+			func(t *testing.T) serialLedger { return serialWithStart(t, 1021) },
 			func(e *identityEnv) []byte { return e.record(1021, "R") },
 			"板子上已有 R 側的流水號 1021，與選擇的 L 側不符，未燒錄",
 		},
 		{
 			"side neither",
-			func(t *testing.T) serialLedger { return identitySeedStart(t, 1021) },
+			func(t *testing.T) serialLedger { return serialWithStart(t, 1021) },
 			func(e *identityEnv) []byte {
 				r := e.record(1021, "L")
 				r[13] = 0x03
@@ -531,7 +537,7 @@ func TestIdentityFlashBlockedByChip(t *testing.T) {
 		{
 			"another board during rework",
 			func(t *testing.T) serialLedger {
-				l, _, err := identitySeedStart(t, 1).startRework(50, serialTestLimit)
+				l, _, err := serialWithStart(t, 1).startRework(50, serialTestLimit)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -543,7 +549,7 @@ func TestIdentityFlashBlockedByChip(t *testing.T) {
 		{
 			"serial pending on the other side",
 			func(t *testing.T) serialLedger {
-				l, _ := serialFlash(t, identitySeedStart(t, 1), "R")
+				l, _ := serialFlash(t, serialWithStart(t, 1), "R")
 				l, _ = serialBegin(t, l, "R")
 				return l
 			},
@@ -580,7 +586,7 @@ func TestIdentityFlashBlockedByChip(t *testing.T) {
 
 func identityReworkLinkedLedger(t *testing.T) serialLedger {
 	t.Helper()
-	l, first, err := identitySeedStart(t, 1).startRework(50, serialTestLimit)
+	l, first, err := serialWithStart(t, 1).startRework(50, serialTestLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -602,24 +608,39 @@ func TestIdentityFlashUsesChipClassification(t *testing.T) {
 		name       string
 		ledger     func(t *testing.T) serialLedger
 		chip       func(e *identityEnv) []byte
-		read       func([]string, io.Writer) error
+		read       fakeRead
 		wantSerial uint64
 		wantTrace  string
 		logged     bool
 		credit     bool
 		suffix     string
 	}
-	failRead := func(output string, err error) func([]string, io.Writer) error {
-		return func(_ []string, w io.Writer) error {
+	failRead := func(output string, err error) fakeRead {
+		return func(_ context.Context, _ []string, w io.Writer) error {
 			_, _ = io.WriteString(w, output)
 			return err
 		}
 	}
+	timeout := chipReadTimeout
+	chipReadTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { chipReadTimeout = timeout })
+	hang := func(ctx context.Context, _ []string, _ io.Writer) error {
+		select {
+		case <-ctx.Done():
+			if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				t.Errorf("read ended by %v, want its own deadline", ctx.Err())
+			}
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+			t.Error("the pre-flash read has no deadline")
+			return errors.New("no deadline")
+		}
+	}
 	unreadable := "燒錄前讀不到晶片上的裝置識別紀錄（讀取指令失敗），照配號紀錄使用流水號 1021（L 側）"
-	start := func(t *testing.T) serialLedger { return identitySeedStart(t, 1021) }
+	start := func(t *testing.T) serialLedger { return serialWithStart(t, 1021) }
 	cases := []flowCase{
 		{"refused", start, nil, failRead("", errors.New("exit status 1")), 1021, unreadable, true, true, ""},
-		{"timed out", start, nil, failRead("", context.DeadlineExceeded), 1021, unreadable, true, true, ""},
+		{"timed out", start, nil, hang, 1021, unreadable, true, true, ""},
 		{"connect failed", start, nil, failRead(`{"type":"task_end","data":{"result":"fail","message":"cannot connect"}}`+"\n", errors.New("exit status 1")), 1021, unreadable, true, true, ""},
 		{"unparsable output", start, nil, failRead("not json\n", nil), 1021, unreadable, true, true, ""},
 		{"all ones", start, nil, nil, 1021, "晶片上沒有裝置識別紀錄，配發流水號 1021（L 側）", false, true, ""},
@@ -635,7 +656,7 @@ func TestIdentityFlashUsesChipClassification(t *testing.T) {
 			return r
 		}, nil, 1021, "晶片上沒有裝置識別紀錄，配發流水號 1021（L 側）", false, true, ""},
 		{"step 1 rework old", func(t *testing.T) serialLedger {
-			l := serialPairs(t, identitySeedStart(t, 50), 1)
+			l := serialPairs(t, serialWithStart(t, 50), 1)
 			l, _, err := l.startRework(50, serialTestLimit)
 			if err != nil {
 				t.Fatal(err)
@@ -643,7 +664,7 @@ func TestIdentityFlashUsesChipClassification(t *testing.T) {
 			return l
 		}, func(e *identityEnv) []byte { return e.record(50, "L") }, nil, 51, "晶片上是流水號 50（L 側），是重工的板子，改用重工的新號 51", true, true, ""},
 		{"step 2 rework new pending", func(t *testing.T) serialLedger {
-			l, _, err := identitySeedStart(t, 1).startRework(50, serialTestLimit)
+			l, _, err := serialWithStart(t, 1).startRework(50, serialTestLimit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -651,7 +672,7 @@ func TestIdentityFlashUsesChipClassification(t *testing.T) {
 			return l
 		}, func(e *identityEnv) []byte { return e.record(1, "L") }, nil, 1, "晶片上是流水號 1（L 側），是上次沒有完成的那一號，接續燒錄", true, true, ""},
 		{"step 2 rework new done", func(t *testing.T) serialLedger {
-			l, _, err := identitySeedStart(t, 1).startRework(50, serialTestLimit)
+			l, _, err := serialWithStart(t, 1).startRework(50, serialTestLimit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -659,7 +680,7 @@ func TestIdentityFlashUsesChipClassification(t *testing.T) {
 			return l
 		}, func(e *identityEnv) []byte { return e.record(1, "L") }, nil, 1, "晶片上是流水號 1（L 側），這一號的 L 側已完成，沿用原號重燒，成功不計數", true, false, "（重燒，不計數）"},
 		{"step 2 and 8 rework new on a fresh side", func(t *testing.T) serialLedger {
-			l, _, err := identitySeedStart(t, 1).startRework(50, serialTestLimit)
+			l, _, err := serialWithStart(t, 1).startRework(50, serialTestLimit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -668,11 +689,11 @@ func TestIdentityFlashUsesChipClassification(t *testing.T) {
 		}, func(e *identityEnv) []byte { return e.record(1, "L") }, nil, 1, "晶片上是流水號 1（L 側），正是這一側接下來要配的號，照配號紀錄使用這一號", true, true, ""},
 		{"step 3 linked void", identityReworkLinkedLedger, func(e *identityEnv) []byte { return e.record(1, "L") }, nil, 2, "晶片上是流水號 1（L 側），是重工的板子，改用重工的新號 2", true, true, ""},
 		{"step 5 pending", func(t *testing.T) serialLedger {
-			l, _ := identityPendingFlashed(t, identitySeedStart(t, 1021), "L", "燒錄未完成：先前")
+			l, _ := identityPendingFlashed(t, serialWithStart(t, 1021), "L", "燒錄未完成：先前")
 			return l
 		}, func(e *identityEnv) []byte { return e.record(1021, "L") }, nil, 1021, "晶片上是流水號 1021（L 側），是上次沒有完成的那一號，接續燒錄", true, true, ""},
 		{"step 8 next on this side", func(t *testing.T) serialLedger {
-			l, _ := serialBegin(t, identitySeedStart(t, 1), "R")
+			l, _ := serialBegin(t, serialWithStart(t, 1), "R")
 			return l
 		}, func(e *identityEnv) []byte { return e.record(1, "L") }, nil, 1, "晶片上是流水號 1（L 側），正是這一側接下來要配的號，照配號紀錄使用這一號", true, true, ""},
 		{"step 9 not in the ledger", start, func(e *identityEnv) []byte { return e.record(2003, "L") }, nil, 2003, "晶片上是流水號 2003（L 側），不在本工站的配號紀錄中，沿用這一號", true, true, "（沿用原號）"},
@@ -685,7 +706,7 @@ func TestIdentityFlashUsesChipClassification(t *testing.T) {
 				e.chip.set(c.chip(e))
 			}
 			if c.read != nil {
-				e.runner.reads = []func([]string, io.Writer) error{c.read}
+				e.runner.reads = []fakeRead{c.read}
 			}
 			last, events := e.flashDone("L")
 			want := fmt.Sprintf("L 側燒錄成功，流水號 %d%s", c.wantSerial, c.suffix)
@@ -715,7 +736,7 @@ func TestIdentityFlashUsesChipClassification(t *testing.T) {
 
 func TestIdentityReflashOfDoneSerialChangesNothing(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	l, _ := serialFlash(t, identitySeedStart(t, 1015), "L")
+	l, _ := serialFlash(t, serialWithStart(t, 1015), "L")
 	l, _ = serialBegin(t, l, "L")
 	e.seed(l)
 	e.chip.set(e.record(1015, "L"))
@@ -735,7 +756,7 @@ func TestIdentityReflashOfDoneSerialChangesNothing(t *testing.T) {
 
 func TestIdentityReflashFailureChangesNothing(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	l, _ := serialFlash(t, identitySeedStart(t, 1015), "L")
+	l, _ := serialFlash(t, serialWithStart(t, 1015), "L")
 	e.seed(l)
 	e.chip.set(e.record(1015, "L"))
 	e.runner.programs = []programStep{{err: errFakeProgram}}
@@ -752,7 +773,7 @@ func TestIdentityReflashFailureChangesNothing(t *testing.T) {
 
 func TestIdentityAdoptRecordsChipSource(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	l, _ := serialBegin(t, identitySeedStart(t, 1), "R")
+	l, _ := serialBegin(t, serialWithStart(t, 1), "R")
 	e.seed(l)
 	e.chip.set(e.record(2003, "L"))
 
@@ -773,7 +794,7 @@ func TestIdentityAdoptRecordsChipSource(t *testing.T) {
 // board leaves it held and never hands it out.
 func TestIdentityAdoptFailureKeepsHold(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	e.seed(identitySeedStart(t, 2003))
+	e.seed(serialWithStart(t, 2003))
 	e.chip.set(e.record(2003, "L"))
 	e.runner.programs = []programStep{{err: errFakeProgram}}
 
@@ -799,7 +820,7 @@ func TestIdentityAdoptFailureKeepsHold(t *testing.T) {
 
 func TestIdentityAdoptHoldNotSavedDoesNotFlash(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	e.seed(identitySeedStart(t, 1))
+	e.seed(serialWithStart(t, 1))
 	e.chip.set(e.record(2003, "L"))
 	var failing atomic.Bool
 	failing.Store(true)
@@ -820,7 +841,7 @@ func TestIdentityAdoptHoldNotSavedDoesNotFlash(t *testing.T) {
 // adoptSucceed.
 func TestIdentityReReserveAlwaysSaves(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	l := serialReserve(t, identitySeedStart(t, 1), "L", 2003)
+	l := serialReserve(t, serialWithStart(t, 1), "L", 2003)
 	e.seed(l)
 	e.chip.set(e.record(2003, "L"))
 	var failing atomic.Bool
@@ -848,7 +869,7 @@ func TestIdentityFlashStep4Checks(t *testing.T) {
 	t.Run("exhausted", func(t *testing.T) {
 		e := newIdentityEnv(t, false)
 		limit := e.spec.serialMax()
-		l, _ := serialFlash(t, identitySeedStart(t, limit), "L")
+		l, _ := serialFlash(t, serialWithStart(t, limit), "L")
 		e.seed(l)
 		before := e.disk()
 		last, _ := e.flashDone("L")
@@ -865,7 +886,7 @@ func TestIdentityFlashStep4Checks(t *testing.T) {
 	})
 	t.Run("rework side done", func(t *testing.T) {
 		e := newIdentityEnv(t, false)
-		l, _, err := identitySeedStart(t, 1).startRework(50, serialTestLimit)
+		l, _, err := serialWithStart(t, 1).startRework(50, serialTestLimit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -877,7 +898,7 @@ func TestIdentityFlashStep4Checks(t *testing.T) {
 			t.Fatalf("blank board = %+v", last)
 		}
 		e.chip.set(e.record(1, "L"))
-		e.runner.reads = []func([]string, io.Writer) error{nil, func([]string, io.Writer) error { return errors.New("exit status 1") }}
+		e.runner.reads = []fakeRead{nil, func(context.Context, []string, io.Writer) error { return errors.New("exit status 1") }}
 		if last, _ := e.flashDone("L"); last.Success || last.Message != "重工進行中（舊號 50、新號 1），L 側已用新號燒錄成功，請燒另一側或取消重工；未燒錄" {
 			t.Fatalf("unreadable board = %+v", last)
 		}
@@ -894,7 +915,7 @@ func TestIdentityFlashReadsBeforeAnyWrite(t *testing.T) {
 	for _, eraseAll := range []bool{false, true} {
 		t.Run(fmt.Sprintf("eraseAll=%v", eraseAll), func(t *testing.T) {
 			e := newIdentityEnv(t, eraseAll)
-			e.seed(identitySeedStart(t, 1021))
+			e.seed(serialWithStart(t, 1021))
 			last, events := e.flashDone("L")
 			if !last.Success {
 				t.Fatalf("last event = %+v", last)
@@ -928,22 +949,142 @@ func TestIdentityFlashReadsBeforeAnyWrite(t *testing.T) {
 	}
 }
 
-// Every nrfutil call of an identity flash goes through app.run, the one entry
-// the fake runner replaces; a direct exec would not show up here.
-func TestIdentityFlashRunsEveryCommandThroughRunner(t *testing.T) {
+var identityKnownExecSites = []string{
+	"browser.go:startAppWindow",
+	"main.go:execCommand",
+	"main.go:installedJLinkVersion",
+	"main.go:openBrowser",
+	"main.go:prepareBundled",
+	"main.go:testedJLinkVersion",
+	"main.go:versionFromJLinkExe",
+	"main.go:versionOutputLine",
+	"nrfutil_install.go:nrfutilCommand",
+	"proc_windows.go:killCommandTree",
+}
+
+// Every nrfutil call goes through app.run, so the fake runner sees all of
+// them; a new exec site would bypass it and the tests would not notice.
+func TestExecOnlyFromKnownFunctions(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	fset := token.NewFileSet()
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			ast.Inspect(fn, func(n ast.Node) bool {
+				sel, ok := n.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "exec" && strings.HasPrefix(sel.Sel.Name, "Command") {
+					found[name+":"+fn.Name.Name] = true
+				}
+				return true
+			})
+		}
+	}
+	var got []string
+	for key := range found {
+		got = append(got, key)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, identityKnownExecSites) {
+		t.Errorf("exec sites = %q, want %q", got, identityKnownExecSites)
+	}
+}
+
+// The ran flag decides abort against unconfirmed, so it has to be set before
+// the program command starts, not after it returns.
+func TestProgramTraceMarksRunBeforeTheCommand(t *testing.T) {
+	trace := &programTrace{}
+	runner := &eraseRunner{}
+	runner.onProgram = func() {
+		if !trace.ran || trace.serial != eraseTestSerial {
+			t.Errorf("during program: ran = %v, serial = %q", trace.ran, trace.serial)
+		}
+	}
+	application := eraseApp(t, runner)
+	if err := application.programTraced(context.Background(), io.Discard, "fw.hex", false, trace); err != nil {
+		t.Fatal(err)
+	}
+	if runner.programN != 1 {
+		t.Fatalf("programs = %d", runner.programN)
+	}
+}
+
+const otherTestSerial = "000000000456"
+const otherTestJLink = `{"type":"info","data":{"devices":[{"serialNumber":"` + otherTestSerial + `","traits":{"jlink":true}}]}}` + "\n"
+
+func TestIdentityFlashRefusesAnotherJLink(t *testing.T) {
+	t.Run("first attempt", func(t *testing.T) {
+		e := newIdentityEnv(t, false)
+		e.seed(serialWithStart(t, 1021))
+		e.runner.lists = []string{eraseTestJLink, otherTestJLink}
+
+		last, _ := e.flashDone("L")
+		if last.Success || !strings.Contains(last.Message, "J-Link 與燒錄前讀取時不同，未燒錄；請確認只接著一顆 J-Link 後重試") || !strings.Contains(last.Message, "流水號 1021 沒有使用") {
+			t.Fatalf("last event = %+v", last)
+		}
+		if e.programs() != 0 || len(e.runner.callsOf("read")) != 1 {
+			t.Errorf("stages = %q", e.runner.stages())
+		}
+		if l := e.diskLedger(); len(l.Pending) != 0 {
+			t.Errorf("ledger = %s", serialMustJSON(t, l))
+		}
+	})
+	t.Run("retry", func(t *testing.T) {
+		shortenJLinkSettle(t, 30*time.Millisecond, 5*time.Millisecond)
+		e := newIdentityEnv(t, false)
+		e.seed(serialWithStart(t, 1021))
+		e.runner.lists = []string{eraseTestJLink, eraseTestJLink, otherTestJLink}
+		e.runner.programs = []programStep{{output: probeFailure + "\n", err: errFakeProgram}}
+
+		last, _ := e.flashDone("L")
+		if last.Success || !strings.Contains(last.Message, "J-Link 與燒錄前讀取時不同") || !strings.Contains(last.Message, "流水號 1021 保留給 L 側") {
+			t.Fatalf("last event = %+v", last)
+		}
+		if p := e.diskLedger().Pending["L"]; p.Serial != 1021 || !p.Flashed {
+			t.Errorf("pending = %+v", p)
+		}
+		for _, call := range append(e.runner.callsOf("program"), e.runner.callsOf("read")...) {
+			if argValue(call, "--serial-number") != eraseTestSerial {
+				t.Errorf("call %q went to another J-Link", call)
+			}
+		}
+		if e.programs() != 1 {
+			t.Errorf("programs = %d", e.programs())
+		}
+	})
+}
+
+func TestIdentityAssignSerialMustMatchChip(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	e.seed(identitySeedStart(t, 1021))
-	var seen []string
-	inner := e.app.run
-	e.app.run = func(ctx context.Context, name string, args []string, output io.Writer) error {
-		seen = append(seen, strings.Join(args[:2], " "))
-		return inner(ctx, name, args, output)
+	e.seed(serialWithStart(t, 1021))
+	before := e.disk()
+	for _, kind := range []chipKind{kindPending, kindNextSame} {
+		serial, refused := e.app.assignSerial(e.sp(), "L", chipDecision{kind: kind, serial: 1500})
+		if refused == nil || serial != 0 || !strings.Contains(refused.message, "晶片上是流水號 1500（L 側），配號紀錄配出的卻是 1021，未燒錄") || refused.note != "流水號 1021 沒有使用" {
+			t.Fatalf("kind %d: serial = %d, outcome = %+v", kind, serial, refused)
+		}
+		if len(e.diskLedger().Pending) != 0 || len(e.ledger().Pending) != 0 || !bytes.Equal(e.disk(), before) {
+			t.Errorf("ledger = %s", e.disk())
+		}
 	}
-	if last, _ := e.flashDone("L"); !last.Success {
-		t.Fatalf("last event = %+v", last)
-	}
-	if want := []string{"device list", "device read", "device list", "device program", "device read"}; !slices.Equal(seen, want) {
-		t.Errorf("commands = %q, want %q", seen, want)
+	if serial, refused := e.app.assignSerial(e.sp(), "L", chipDecision{kind: kindBlank}); refused != nil || serial != 1021 {
+		t.Fatalf("blank board = %d, %+v", serial, refused)
 	}
 }
 
@@ -958,14 +1099,26 @@ func TestIdentityFlowLeavesPlainProjectsUnchanged(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(state, serialsDirName)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("serials dir: %v", err)
 	}
-	flashEvents(t, application, "keep")
-	flashEvents(t, application, "wipe")
-	assertOnlyListAndProgram(t, runner)
+	for _, id := range []string{"keep", "wipe"} {
+		events := flashEvents(t, application, id)
+		if last := events[len(events)-1]; !last.Success {
+			t.Errorf("%s: last event = %+v", id, last)
+		}
+	}
+	if got := runner.stages(); !slices.Equal(got, []string{"list", "program", "list", "program"}) {
+		t.Errorf("stages = %q", got)
+	}
 
 	e := newIdentityEnv(t, false)
-	e.app.handleFlash(httptest.NewRecorder(), projectFlashRequest(t, "plain", "L", "fw.hex", ":00000001FF\n"))
-	assertOnlyListAndProgram(t, e.runner)
 	recorder := httptest.NewRecorder()
+	e.app.handleFlash(recorder, projectFlashRequest(t, "plain", "L", "fw.hex", ":00000001FF\n"))
+	if events := decodeEvents(t, recorder.Body.Bytes()); recorder.Code != http.StatusOK || !events[len(events)-1].Success {
+		t.Errorf("plain flash = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if got := e.runner.stages(); !slices.Equal(got, []string{"list", "program"}) {
+		t.Errorf("stages = %q", got)
+	}
+	recorder = httptest.NewRecorder()
 	e.app.handleState(recorder, httptest.NewRequest(http.MethodGet, "/api/state", nil))
 	var raw struct {
 		Projects []map[string]json.RawMessage `json:"projects"`
@@ -979,7 +1132,9 @@ func TestIdentityFlowLeavesPlainProjectsUnchanged(t *testing.T) {
 	if _, ok := raw.Projects[0]["serials"]; !ok {
 		t.Errorf("identity project state = %s", recorder.Body.String())
 	}
-	inspect(t, e.app.routes(), "plain", sideHex("SIDE=L"))
+	if code, result, body := inspect(t, e.app.routes(), "plain", sideHex("SIDE=L")); code != http.StatusOK || result.Status != "disabled" || strings.Contains(body, "identity") {
+		t.Errorf("plain inspect = %d %s", code, body)
+	}
 }
 
 func TestIdentityInspectReportsSharedFile(t *testing.T) {
@@ -1002,7 +1157,7 @@ func TestIdentityInspectReportsSharedFile(t *testing.T) {
 			t.Errorf("inspect = %d %s", recorder.Code, recorder.Body.String())
 		}
 	}
-	e.seed(identitySeedStart(t, 1))
+	e.seed(serialWithStart(t, 1))
 	code, _, body := e.flash("L", withRecord)
 	if code != http.StatusBadRequest || !strings.Contains(body, errIdentityNotSharedFile.Error()) {
 		t.Errorf("flash with a record = %d %s", code, body)
@@ -1019,7 +1174,7 @@ func TestIdentityFlashPrecheckRejects(t *testing.T) {
 		want     string
 	}{
 		{"start unset", func(*identityEnv) {}, "L", identityShared("L"), http.StatusConflict, "尚未設定起始流水號，請先設定後再燒錄"},
-		{"side mismatch", func(e *identityEnv) { e.seed(identitySeedStart(t, 1)) }, "R", identityShared("L"), http.StatusBadRequest, "韌體內容判定為 L 側，與選擇的 R 側不符"},
+		{"side mismatch", func(e *identityEnv) { e.seed(serialWithStart(t, 1)) }, "R", identityShared("L"), http.StatusBadRequest, "韌體內容判定為 L 側，與選擇的 R 側不符"},
 		{"unusable ledger", func(e *identityEnv) {
 			if err := os.WriteFile(e.path(), []byte("{"), 0o600); err != nil {
 				t.Fatal(err)
@@ -1048,11 +1203,11 @@ func TestIdentityFlashPrecheckRejects(t *testing.T) {
 
 func TestIdentityStateSummary(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	l, _ := identityPendingFlashed(t, identitySeedStart(t, 1021), "L", "讀回未完成")
+	l, _ := identityPendingFlashed(t, serialWithStart(t, 1021), "L", "讀回未完成")
 	e.seed(l)
 	got := e.app.currentSnapshot().Projects[0].Serials
 	if got == nil || !got.Ready || *got.Start != 1021 || got.Limit != e.spec.serialMax() || *got.NextL != 1021 || *got.NextR != 1021 ||
-		len(got.Pending) != 1 || got.Pending[0].Side != "L" || !got.Pending[0].Flashed || got.Pending[0].Reason != "讀回未完成" || got.Problem != "" || got.NearLimit {
+		len(got.Pending) != 1 || got.Pending[0].Side != "L" || !got.Pending[0].Flashed || got.Pending[0].Reason != "讀回未完成" || got.Problem != "" || got.FileWarning != "" {
 		data, _ := json.Marshal(got)
 		t.Fatalf("summary = %s", data)
 	}
@@ -1069,7 +1224,12 @@ func TestIdentityStateSummary(t *testing.T) {
 
 func serialStartCall(t *testing.T, handler http.Handler, form url.Values, method string) (int, serialStartResponse, string) {
 	t.Helper()
-	request := httptest.NewRequest(method, "http://127.0.0.1:17832/api/serial-start", strings.NewReader(form.Encode()))
+	return serialStartCallQuery(t, handler, form, method, "")
+}
+
+func serialStartCallQuery(t *testing.T, handler http.Handler, form url.Values, method, query string) (int, serialStartResponse, string) {
+	t.Helper()
+	request := httptest.NewRequest(method, "http://127.0.0.1:17832/api/serial-start"+query, strings.NewReader(form.Encode()))
 	request.Host = "127.0.0.1:17832"
 	request.Header.Set("Origin", "http://127.0.0.1:17832")
 	request.Header.Set(sessionTokenHeader, "token")
@@ -1085,12 +1245,22 @@ func serialStartCall(t *testing.T, handler http.Handler, form url.Values, method
 	return recorder.Code, response, recorder.Body.String()
 }
 
-func startForm(start string, confirm bool) url.Values {
+func startForm(start, token string) url.Values {
 	form := url.Values{"project": {identityTestID}, "start": {start}}
-	if confirm {
-		form.Set("confirm", "1")
+	if token != "" {
+		form.Set("confirm", token)
 	}
 	return form
+}
+
+func setStartConfirmed(t *testing.T, handler http.Handler, start string) (int, string) {
+	t.Helper()
+	code, response, body := serialStartCall(t, handler, startForm(start, ""), http.MethodPost)
+	if code != http.StatusOK || response.Status != "confirm" {
+		return code, body
+	}
+	code, _, body = serialStartCall(t, handler, startForm(start, response.Confirm.Token), http.MethodPost)
+	return code, body
 }
 
 func TestSerialStartEndpoint(t *testing.T) {
@@ -1114,12 +1284,15 @@ func TestSerialStartEndpoint(t *testing.T) {
 		code   int
 		want   string
 	}{
-		{"method", startForm("1", false), http.MethodGet, http.StatusMethodNotAllowed, "method not allowed"},
+		{"method", startForm("1", ""), http.MethodGet, http.StatusMethodNotAllowed, "method not allowed"},
 		{"unknown project", url.Values{"project": {"nope"}, "start": {"1"}}, http.MethodPost, http.StatusBadRequest, "未知的專案"},
 		{"no identity", url.Values{"project": {"plain"}, "start": {"1"}}, http.MethodPost, http.StatusBadRequest, "此專案沒有裝置識別設定"},
-		{"not a number", startForm("1e3", false), http.MethodPost, http.StatusBadRequest, "起始流水號必須是 0 以上的整數"},
-		{"negative", startForm("-1", false), http.MethodPost, http.StatusBadRequest, "起始流水號必須是 0 以上的整數"},
-		{"above the limit", startForm(strconv.FormatUint(e.spec.serialMax()+1, 10), true), http.MethodPost, http.StatusBadRequest, "起始流水號超出上限 16777215"},
+		{"not a number", startForm("1e3", ""), http.MethodPost, http.StatusBadRequest, "起始流水號必須是 0 以上的整數"},
+		{"negative", startForm("-1", ""), http.MethodPost, http.StatusBadRequest, "起始流水號必須是 0 以上的整數"},
+		{"above the limit", startForm(strconv.FormatUint(e.spec.serialMax()+1, 10), "x"), http.MethodPost, http.StatusBadRequest, "起始流水號超出上限 16777215"},
+		{"project twice", url.Values{"project": {identityTestID, identityTestID}, "start": {"1"}}, http.MethodPost, http.StatusBadRequest, "欄位 project 重複"},
+		{"start twice", url.Values{"project": {identityTestID}, "start": {"1", "1"}}, http.MethodPost, http.StatusBadRequest, "欄位 start 重複"},
+		{"confirm twice", url.Values{"project": {identityTestID}, "start": {"1"}, "confirm": {"a", "b"}}, http.MethodPost, http.StatusBadRequest, "欄位 confirm 重複"},
 	} {
 		code, _, body := serialStartCall(t, handler, c.form, c.method)
 		if code != c.code || !strings.Contains(body, c.want) {
@@ -1130,16 +1303,19 @@ func TestSerialStartEndpoint(t *testing.T) {
 		t.Fatal("a refused request wrote the ledger")
 	}
 
-	code, response, body := serialStartCall(t, handler, startForm("1021", false), http.MethodPost)
+	code, response, body := serialStartCall(t, handler, startForm("1021", ""), http.MethodPost)
 	if code != http.StatusOK || response.Status != "set" || response.State == nil || *response.State.Projects[0].Serials.Start != 1021 || response.State.Busy {
 		t.Fatalf("first start = %d %s", code, body)
 	}
 	if l := e.diskLedger(); *l.Start != 1021 {
 		t.Fatalf("ledger = %s", serialMustJSON(t, l))
 	}
+	if e.app.currentSnapshot().Busy {
+		t.Fatal("busy was not released")
+	}
 
 	gen, _ := e.app.beginFlash()
-	code, _, body = serialStartCall(t, handler, startForm("5", true), http.MethodPost)
+	code, _, body = serialStartCall(t, handler, startForm("5", "x"), http.MethodPost)
 	e.app.clearBusy(gen)
 	if code != http.StatusConflict || !strings.Contains(body, "燒錄進行中，無法設定起始流水號") {
 		t.Errorf("while busy = %d %s", code, body)
@@ -1148,30 +1324,42 @@ func TestSerialStartEndpoint(t *testing.T) {
 	l, _ := identityPendingFlashed(t, e.ledger(), "L", "讀回未完成")
 	e.seed(l)
 	before := e.disk()
-	code, response, body = serialStartCall(t, handler, startForm("1000", false), http.MethodPost)
-	if code != http.StatusOK || response.Status != "confirm" || response.Confirm == nil || response.Confirm.Start != 1000 ||
+	code, response, body = serialStartCall(t, handler, startForm("1000", ""), http.MethodPost)
+	if code != http.StatusOK || response.Status != "confirm" || response.Confirm == nil || response.Confirm.Start != 1000 || response.Confirm.Token == "" ||
 		!slices.Equal(response.Confirm.Pending, []serialStartPending{{Side: "L", Serial: 1021, Flashed: true, MayReissue: true}}) || response.Confirm.Skip != nil {
 		t.Fatalf("pending without confirm = %d %s", code, body)
 	}
 	if !bytes.Equal(e.disk(), before) {
 		t.Fatal("an unconfirmed change wrote the ledger")
 	}
-	if code, response, body = serialStartCall(t, handler, startForm("1021", false), http.MethodPost); code != http.StatusOK || response.Status != "set" || e.diskLedger().Pending["L"].Serial != 1021 {
+	token := response.Confirm.Token
+	for _, wrong := range []string{"1", "x", strings.ToUpper(token)} {
+		if code, response, body = serialStartCall(t, handler, startForm("1000", wrong), http.MethodPost); code != http.StatusOK || response.Status != "confirm" || !bytes.Equal(e.disk(), before) {
+			t.Fatalf("confirm %q = %d %s", wrong, code, body)
+		}
+	}
+	if code, response, body = serialStartCallQuery(t, handler, startForm("1000", ""), http.MethodPost, "?confirm="+token); code != http.StatusOK || response.Status != "confirm" || !bytes.Equal(e.disk(), before) {
+		t.Fatalf("confirm in the query = %d %s", code, body)
+	}
+	if code, response, body = serialStartCall(t, handler, startForm("1021", ""), http.MethodPost); code != http.StatusOK || response.Status != "set" || e.diskLedger().Pending["L"].Serial != 1021 {
 		t.Fatalf("same start = %d %s", code, body)
 	}
-	if code, response, body = serialStartCall(t, handler, startForm("1000", true), http.MethodPost); code != http.StatusOK || response.Status != "set" || len(e.diskLedger().Pending) != 0 {
+	if code, response, body = serialStartCall(t, handler, startForm("999", token), http.MethodPost); code != http.StatusOK || response.Status != "confirm" {
+		t.Fatalf("a token for another start = %d %s", code, body)
+	}
+	if code, response, body = serialStartCall(t, handler, startForm("1000", token), http.MethodPost); code != http.StatusOK || response.Status != "set" || len(e.diskLedger().Pending) != 0 {
 		t.Fatalf("confirmed = %d %s", code, body)
 	}
 
-	e.seed(serialPairs(t, identitySeedStart(t, 1), 3))
-	code, response, body = serialStartCall(t, handler, startForm("2", false), http.MethodPost)
+	e.seed(serialPairs(t, serialWithStart(t, 1), 3))
+	code, response, body = serialStartCall(t, handler, startForm("2", ""), http.MethodPost)
 	if code != http.StatusOK || response.Status != "confirm" || response.Confirm.Pending != nil || *response.Confirm.Skip != (serialSkip{Count: 2, First: 2, Last: 3}) {
 		t.Fatalf("skip without confirm = %d %s", code, body)
 	}
-	if code, response, body = serialStartCall(t, handler, startForm("2", true), http.MethodPost); code != http.StatusOK || response.Status != "set" || serialNext(t, e.diskLedger(), "L") != 4 {
+	if code, response, body = serialStartCall(t, handler, startForm("2", response.Confirm.Token), http.MethodPost); code != http.StatusOK || response.Status != "set" || serialNext(t, e.diskLedger(), "L") != 4 {
 		t.Fatalf("skip confirmed = %d %s", code, body)
 	}
-	if code, response, body = serialStartCall(t, handler, startForm("10", false), http.MethodPost); code != http.StatusOK || response.Status != "set" {
+	if code, response, body = serialStartCall(t, handler, startForm("10", ""), http.MethodPost); code != http.StatusOK || response.Status != "set" {
 		t.Fatalf("raise past every used serial = %d %s", code, body)
 	}
 
@@ -1180,7 +1368,7 @@ func TestSerialStartEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.seed(l)
-	if code, _, body = serialStartCall(t, handler, startForm("20", true), http.MethodPost); code != http.StatusConflict || !strings.Contains(body, "重工進行中，不能變更起始流水號") {
+	if code, _, body = serialStartCall(t, handler, startForm("20", "x"), http.MethodPost); code != http.StatusConflict || !strings.Contains(body, "重工進行中，不能變更起始流水號") {
 		t.Errorf("during rework = %d %s", code, body)
 	}
 
@@ -1191,20 +1379,57 @@ func TestSerialStartEndpoint(t *testing.T) {
 	sp.mu.Lock()
 	sp.loaded = false
 	sp.mu.Unlock()
-	if code, _, body = serialStartCall(t, handler, startForm("20", true), http.MethodPost); code != http.StatusConflict || !strings.Contains(body, "配號紀錄檔無法使用") {
+	if code, _, body = serialStartCall(t, handler, startForm("20", "x"), http.MethodPost); code != http.StatusConflict || !strings.Contains(body, "配號紀錄檔無法使用") {
 		t.Errorf("unusable ledger = %d %s", code, body)
 	}
 }
 
 func TestSerialStartKeepsHold(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	e.seed(serialReserve(t, identitySeedStart(t, 1), "L", 2003))
+	e.seed(serialReserve(t, serialWithStart(t, 1), "L", 2003))
 	handler := serverHandler(e.app, "127.0.0.1:17832", "token")
-	if code, response, body := serialStartCall(t, handler, startForm("5", true), http.MethodPost); code != http.StatusOK || response.Status != "set" {
+	if code, body := setStartConfirmed(t, handler, "5"); code != http.StatusOK || !strings.Contains(body, `"status":"set"`) {
 		t.Fatalf("set start = %d %s", code, body)
 	}
 	if l := e.diskLedger(); !l.heldOn(2003, "L") {
 		t.Errorf("ledger = %s", serialMustJSON(t, l))
+	}
+}
+
+// The token binds the confirmation to the facts the operator saw: a pending
+// entry flashed after the question was asked is not cleared by the answer.
+func TestSerialStartConfirmBindsFacts(t *testing.T) {
+	e := newIdentityEnv(t, false)
+	l, _ := identityPendingFlashed(t, serialWithStart(t, 1021), "L", "讀回未完成")
+	e.seed(l)
+	handler := serverHandler(e.app, "127.0.0.1:17832", "token")
+	code, asked, body := serialStartCall(t, handler, startForm("1000", ""), http.MethodPost)
+	if code != http.StatusOK || asked.Status != "confirm" {
+		t.Fatalf("question = %d %s", code, body)
+	}
+
+	l, _ = identityPendingFlashed(t, e.ledger(), "R", "燒錄未完成：中途")
+	e.seed(l)
+	before := e.disk()
+	code, again, body := serialStartCall(t, handler, startForm("1000", asked.Confirm.Token), http.MethodPost)
+	if code != http.StatusOK || again.Status != "confirm" || again.Confirm.Token == asked.Confirm.Token || len(again.Confirm.Pending) != 2 || !again.Confirm.Pending[1].Flashed {
+		t.Fatalf("stale answer = %d %s", code, body)
+	}
+	if !bytes.Equal(e.disk(), before) || e.diskLedger().Pending["R"].Serial != 1021 {
+		t.Fatal("a stale answer changed the ledger")
+	}
+
+	e.sp().markFlashed("L", 1021)
+	e.seed(serialRoundTrip(t, func() serialLedger {
+		l, _ := serialBegin(t, serialWithStart(t, 1021), "L")
+		return l
+	}()))
+	code, unflashed, body := serialStartCall(t, handler, startForm("1000", ""), http.MethodPost)
+	if code != http.StatusOK || unflashed.Status != "confirm" || !unflashed.Confirm.Pending[0].Flashed {
+		t.Fatalf("pending flashed in this process = %d %s", code, body)
+	}
+	if s := e.app.currentSnapshot().Projects[0].Serials; !s.Pending[0].Flashed {
+		t.Errorf("state pending = %+v, want flashed as in the question", s.Pending[0])
 	}
 }
 
@@ -1214,7 +1439,7 @@ func TestSerialStartKeepsHold(t *testing.T) {
 func TestIdentityNeverAbortsAFlashedSerial(t *testing.T) {
 	shortenJLinkSettle(t, 30*time.Millisecond, 5*time.Millisecond)
 	e := newIdentityEnv(t, false)
-	e.seed(identitySeedStart(t, 1021))
+	e.seed(serialWithStart(t, 1021))
 	var failing atomic.Bool
 	failSerialRenames(t, &failing)
 	e.runner.lists = []string{eraseTestJLink, eraseTestJLink, eraseTestJLink, eraseTestJLink, zeroDevices}
@@ -1252,7 +1477,7 @@ func TestIdentityNeverAbortsAFlashedSerial(t *testing.T) {
 func TestIdentityRestartPendingLeavesOnlyBySuccess(t *testing.T) {
 	shortenJLinkSettle(t, 30*time.Millisecond, 5*time.Millisecond)
 	e := newIdentityEnv(t, false)
-	l, _ := serialBegin(t, identitySeedStart(t, 1021), "L")
+	l, _ := serialBegin(t, serialWithStart(t, 1021), "L")
 	e.seed(l)
 	e.runner.lists = []string{eraseTestJLink, zeroDevices}
 
@@ -1277,18 +1502,26 @@ func TestIdentityRestartPendingLeavesOnlyBySuccess(t *testing.T) {
 }
 
 // A collected lock file would release the directory lock silently.
+// The test keeps only the app, as main does; nothing here refers to the store.
 func TestIdentitySerialStoreStaysReachable(t *testing.T) {
-	e := newIdentityEnv(t, false)
-	for range 3 {
+	state := t.TempDir()
+	application := newApp("nrfutil", (&eraseRunner{}).run, true, "ready")
+	application.setProjects([]project{{id: identityTestID, name: "示範耳機", side: []sideRule{textRule}, identity: mustDemoSpec(t)}}, nil)
+	application.attachSerials(state, nil, io.Discard)
+	for range 5 {
 		runtime.GC()
+		time.Sleep(10 * time.Millisecond)
 	}
-	if store, err := openSerialStore(filepath.Join(e.state, serialsDirName)); !errors.Is(err, errSerialLockHeld) {
-		if err == nil {
-			_ = store.close()
-		}
-		t.Fatalf("second open = %v, want errSerialLockHeld", err)
+	store, err := openSerialStore(filepath.Join(state, serialsDirName))
+	if err == nil {
+		_ = store.close()
 	}
-	runtime.KeepAlive(e.app)
+	if !errors.Is(err, errSerialLockHeld) {
+		t.Fatalf("second open after GC = %v, want errSerialLockHeld", err)
+	}
+	if application.serials != nil && application.serials.store != nil {
+		_ = application.serials.store.close()
+	}
 }
 
 func TestIdentityLockHeldBlocksIdentityProjects(t *testing.T) {
@@ -1306,7 +1539,7 @@ func TestIdentityLockHeldBlocksIdentityProjects(t *testing.T) {
 		t.Errorf("summary = %+v", s)
 	}
 	handler := serverHandler(application, "127.0.0.1:17832", "token")
-	if code, _, body := serialStartCall(t, handler, startForm("1", true), http.MethodPost); code != http.StatusConflict || !strings.Contains(body, "正由另一個 nrf-factory 使用") {
+	if code, _, body := serialStartCall(t, handler, startForm("1", "x"), http.MethodPost); code != http.StatusConflict || !strings.Contains(body, "正由另一個 nrf-factory 使用") {
 		t.Errorf("set start = %d %s", code, body)
 	}
 	recorder := httptest.NewRecorder()
@@ -1352,10 +1585,10 @@ func TestIdentitySerialLimitFixed(t *testing.T) {
 		t.Fatalf("project limit = %d, want %d", got, limit)
 	}
 	handler := serverHandler(e.app, "127.0.0.1:17832", "token")
-	if code, _, body := serialStartCall(t, handler, startForm(strconv.FormatUint(limit+1, 10), true), http.MethodPost); code != http.StatusBadRequest {
+	if code, _, body := serialStartCall(t, handler, startForm(strconv.FormatUint(limit+1, 10), "x"), http.MethodPost); code != http.StatusBadRequest {
 		t.Fatalf("start above the limit = %d %s", code, body)
 	}
-	if code, _, body := serialStartCall(t, handler, startForm(strconv.FormatUint(limit, 10), true), http.MethodPost); code != http.StatusOK {
+	if code, _, body := serialStartCall(t, handler, startForm(strconv.FormatUint(limit, 10), "x"), http.MethodPost); code != http.StatusOK {
 		t.Fatalf("start at the limit = %d %s", code, body)
 	}
 	if last, _ := e.flashDone("L"); !last.Success || last.Message != fmt.Sprintf("L 側燒錄成功，流水號 %d", limit) {
@@ -1384,8 +1617,12 @@ func TestSerialPathProblem(t *testing.T) {
 	if got := serialPathProblem("windows", fits+"a", identityTestID); !strings.Contains(got, "配號紀錄檔的路徑過長（存檔時最長 260 個字元，Windows 上限 259）") {
 		t.Errorf("path one past the limit = %q", got)
 	}
-	if got := serialPathProblem("windows", strings.Repeat("字", 240), identityTestID); got == "" {
-		t.Error("a long path counted in UTF-16 units passed")
+	room := len(fits)
+	if got := serialPathProblem("windows", strings.Repeat("\U00020000", room/2+1), identityTestID); got == "" {
+		t.Error("a path over the limit in UTF-16 units but under it in runes passed")
+	}
+	if got := serialPathProblem("windows", strings.Repeat("字", room), identityTestID); got != "" {
+		t.Errorf("a path at the limit in UTF-16 units but over it in bytes = %q", got)
 	}
 	if got := serialPathProblem("darwin", fits+"a", identityTestID); got != "" {
 		t.Errorf("non-Windows = %q", got)
@@ -1398,9 +1635,16 @@ func TestSerialPathProblem(t *testing.T) {
 	application := newApp("nrfutil", e.runner.run, true, "ready")
 	application.setProjects([]project{{id: identityTestID, name: "示範耳機", side: []sideRule{textRule}, identity: e.spec}}, nil)
 	application.attachSerials(state, nil, io.Discard)
-	t.Cleanup(func() { _ = application.serials.store.close() })
+	t.Cleanup(func() {
+		if application.serials != nil && application.serials.store != nil {
+			_ = application.serials.store.close()
+		}
+	})
 	if s := application.currentSnapshot().Projects[0].Serials; s == nil || !strings.Contains(s.Problem, "配號紀錄檔的路徑過長") {
 		t.Fatalf("summary = %+v", s)
+	}
+	if _, err := os.Stat(state); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("state dir with every path too long: %v", err)
 	}
 	recorder := httptest.NewRecorder()
 	application.handleFlash(recorder, projectFlashRequest(t, identityTestID, "L", "shared.hex", identityShared("L")))
@@ -1408,17 +1652,43 @@ func TestSerialPathProblem(t *testing.T) {
 		t.Errorf("flash = %d %s", recorder.Code, recorder.Body.String())
 	}
 	handler := serverHandler(application, "127.0.0.1:17832", "token")
-	if code, _, body := serialStartCall(t, handler, startForm("1", true), http.MethodPost); code != http.StatusConflict || !strings.Contains(body, "配號紀錄檔的路徑過長") {
+	if code, _, body := serialStartCall(t, handler, startForm("1", "x"), http.MethodPost); code != http.StatusConflict || !strings.Contains(body, "配號紀錄檔的路徑過長") {
 		t.Errorf("set start = %d %s", code, body)
 	}
-	if _, err := os.Stat(filepath.Join(state, serialsDirName, identityTestID+serialLedgerExt)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("ledger file: %v", err)
+	if _, err := os.Stat(state); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("state dir after the refusals: %v", err)
+	}
+
+	longID := strings.Repeat("p", 40)
+	base := t.TempDir()
+	pad := 210 - len(base) - len("/"+serialsDirName) - 1
+	if pad < 1 {
+		t.Skipf("temp dir %s is too long for the mixed case", base)
+	}
+	mixed := filepath.Join(base, strings.Repeat("m", pad))
+	both := newApp("nrfutil", e.runner.run, true, "ready")
+	both.setProjects([]project{
+		{id: identityTestID, name: "示範耳機", side: []sideRule{textRule}, identity: e.spec},
+		{id: longID, name: "長名稱", side: []sideRule{textRule}, identity: e.spec},
+	}, nil)
+	both.attachSerials(mixed, nil, io.Discard)
+	t.Cleanup(func() {
+		if both.serials != nil && both.serials.store != nil {
+			_ = both.serials.store.close()
+		}
+	})
+	projects := both.currentSnapshot().Projects
+	if s := projects[0].Serials; s == nil || s.Problem != "" {
+		t.Errorf("short id = %+v", s)
+	}
+	if s := projects[1].Serials; s == nil || !strings.Contains(s.Problem, "配號紀錄檔的路徑過長") {
+		t.Errorf("long id = %+v", s)
 	}
 }
 
 func TestIdentitySerialEventsSerialized(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	e.seed(identitySeedStart(t, 1))
+	e.seed(serialWithStart(t, 1))
 	sp := e.sp()
 	var wg sync.WaitGroup
 	for i := range 8 {
@@ -1472,6 +1742,47 @@ func TestIdentitySerialEventsSerialized(t *testing.T) {
 	}
 }
 
+// identityNearLimitLedger writes the canonical encoding directly: building a
+// ledger of this size through events and re-encoding it takes most of a race
+// run.
+func identityNearLimitLedger(t *testing.T, size int) []byte {
+	t.Helper()
+	l, _ := identityPendingFlashed(t, serialWithStart(t, 1), "R", "讀回未完成")
+	stamp := serialTime(serialTestNow)
+	l.Done = map[uint64]serialDone{1000000: {L: &stamp}}
+	data, err := encodeSerialLedger(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := func(n int) string {
+		b, err := json.Marshal(map[string]serialDone{strconv.Itoa(n): {L: &stamp}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b[1 : len(b)-1])
+	}
+	one := entry(1000000)
+	value := strings.TrimPrefix(one, `"1000000"`)
+	at := bytes.Index(data, []byte(one))
+	count := 1 + (size-len(data)+len(one))/(len(one)+1)
+	out := make([]byte, 0, len(data)+count*(len(one)+1))
+	out = append(out, data[:at]...)
+	for i := range count {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = append(out, '"')
+		out = strconv.AppendInt(out, int64(1000000+i), 10)
+		out = append(out, '"')
+		out = append(out, value...)
+	}
+	out = append(out, data[at+len(one):]...)
+	if len(out) < size || len(out) > maxSerialLedgerBytes {
+		t.Fatalf("ledger takes %d bytes, want %d to %d", len(out), size, maxSerialLedgerBytes)
+	}
+	return out
+}
+
 // Once an unconfirmed has grown the ledger past the room a begin needs, the
 // same side's retry is refused before any flash and nothing is lost; the
 // near-limit hint must already be showing by then.
@@ -1480,12 +1791,17 @@ func TestIdentityNearLimitRefusesRetryAfterHint(t *testing.T) {
 		t.Skip("builds a ledger near 16 MiB; skipped with -short")
 	}
 	e := newIdentityEnv(t, false)
-	l := serialPadded(t, maxSerialLedgerBytes-serialLedgerReserve+64, func(l serialLedger) (serialLedger, error) { return l, nil })
-	p := l.Pending["R"]
-	p.Flashed = true
-	l.Pending["R"] = p
-	e.seed(l)
-	if s := e.app.currentSnapshot().Projects[0].Serials; !s.NearLimit || !strings.Contains(s.FileWarning, "配號紀錄檔接近大小上限") {
+	if err := os.WriteFile(e.path(), identityNearLimitLedger(t, maxSerialLedgerBytes-serialLedgerReserve+1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp := e.sp()
+	sp.mu.Lock()
+	sp.loaded = false
+	sp.mu.Unlock()
+	if _, problem := sp.current(); problem != "" {
+		t.Fatal(problem)
+	}
+	if s := e.app.currentSnapshot().Projects[0].Serials; !strings.Contains(s.FileWarning, "配號紀錄檔接近大小上限") {
 		t.Fatalf("summary = %+v", s)
 	}
 	before := e.disk()
@@ -1534,29 +1850,28 @@ func TestClassifyChip(t *testing.T) {
 		spec    *identitySpec
 		ledger  serialLedger
 		chip    []byte
-		plan    chipPlan
 		kind    chipKind
 		serial  uint64
 		blocked string
 	}{
-		{"serial above the limit", wide, base, overLimit, 0, 0, 0, "板子上的裝置識別紀錄無法判定側別或流水號，未燒錄"},
-		{"step 1 rework old", spec, rework(base, 50), record(50, "L"), planAssign, kindReworkBoard, 50, ""},
-		{"step 1 before the reserve that would refuse it", spec, rework(doneL, 1), record(1, "L"), planAssign, kindReworkBoard, 1, ""},
-		{"step 3 linked void", spec, identityReworkLinkedLedger(t), record(1, "L"), planAssign, kindReworkBoard, 1, ""},
-		{"step 4 another board", spec, rework(base, 50), record(7, "L"), 0, 0, 0, "重工進行中（舊號 50、新號 1），這片板子上是流水號 7，請放上重工的板子，或先取消重工"},
-		{"step 7 before step 8", spec, doneLPendingR, record(1, "L"), planReflash, kindReflash, 1, ""},
-		{"step 8 next", spec, otherPending, record(1, "L"), planAssign, kindNextSame, 1, ""},
-		{"step 9", spec, otherPending, record(9, "L"), planAdopt, kindAdopt, 9, ""},
-		{"step 9 held on this side", spec, serialReserve(t, base, "L", 9), record(9, "L"), planAdopt, kindAdopt, 9, ""},
-		{"step 9 held on the other side", spec, serialReserve(t, base, "R", 9), record(9, "L"), planAdopt, kindAdopt, 9, ""},
+		{"serial above the limit", wide, base, overLimit, 0, 0, "板子上的裝置識別紀錄無法判定側別或流水號，未燒錄"},
+		{"step 1 rework old", spec, rework(base, 50), record(50, "L"), kindReworkBoard, 50, ""},
+		{"step 1 before the reserve that would refuse it", spec, rework(doneL, 1), record(1, "L"), kindReworkBoard, 1, ""},
+		{"step 3 linked void", spec, identityReworkLinkedLedger(t), record(1, "L"), kindReworkBoard, 1, ""},
+		{"step 4 another board", spec, rework(base, 50), record(7, "L"), 0, 0, "重工進行中（舊號 50、新號 1），這片板子上是流水號 7，請放上重工的板子，或先取消重工"},
+		{"step 7 before step 8", spec, doneLPendingR, record(1, "L"), kindReflash, 1, ""},
+		{"step 8 next", spec, otherPending, record(1, "L"), kindNextSame, 1, ""},
+		{"step 9", spec, otherPending, record(9, "L"), kindAdopt, 9, ""},
+		{"step 9 held on this side", spec, serialReserve(t, base, "L", 9), record(9, "L"), kindAdopt, 9, ""},
+		{"step 9 held on the other side", spec, serialReserve(t, base, "R", 9), record(9, "L"), kindAdopt, 9, ""},
 	}
 	for _, tc := range cases {
 		d := classifyChip(tc.spec, tc.ledger, "L", limit, tc.chip, nil)
-		if d.blocked != tc.blocked || (tc.blocked == "" && (d.plan != tc.plan || d.kind != tc.kind || d.serial != tc.serial)) {
+		if d.blocked != tc.blocked || (tc.blocked == "" && (d.kind != tc.kind || d.serial != tc.serial)) {
 			t.Errorf("%s: got %+v", tc.name, d)
 		}
 	}
-	if d := classifyChip(spec, base, "L", limit, nil, errChipUnreadable); d.plan != planAssign || d.kind != kindUnreadable {
+	if d := classifyChip(spec, base, "L", limit, nil, errChipUnreadable); !d.assigns() || d.kind != kindUnreadable {
 		t.Errorf("unreadable: %+v", d)
 	}
 }

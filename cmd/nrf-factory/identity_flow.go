@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -38,8 +40,6 @@ const (
 
 var serialPathOS = runtime.GOOS
 
-var serialNow = time.Now
-
 type serialUse struct {
 	side   string
 	serial uint64
@@ -51,19 +51,20 @@ type serialBook struct {
 }
 
 type serialProject struct {
-	mu    sync.Mutex
-	id    string
-	limit uint64
-	store *serialStore
-	// problem is set once at startup when the ledger cannot be used at all.
+	mu      sync.Mutex
+	id      string
+	limit   uint64
+	store   *serialStore
 	problem string
 	loaded  bool
 	loadErr string
 	// The ledger is read from disk once per process: a pending entry's
 	// freshness is not stored, so a reload between begin and abort would keep
 	// an entry that was certainly never flashed.
-	ledger  serialLedger
-	size    int64
+	ledger serialLedger
+	size   int64
+	// flashed is not cleared by a new start: the serial may still be on a
+	// board, so a pending entry for it keeps counting as flashed.
 	flashed map[serialUse]bool
 	view    atomic.Pointer[serialSummary]
 }
@@ -92,7 +93,6 @@ type serialSummary struct {
 	Pending     []serialPendingView `json:"pending,omitempty"`
 	Rework      *serialReworkView   `json:"rework,omitempty"`
 	Problem     string              `json:"problem,omitempty"`
-	NearLimit   bool                `json:"nearLimit,omitempty"`
 	FileWarning string              `json:"fileWarning,omitempty"`
 }
 
@@ -106,9 +106,7 @@ type inspectResponse struct {
 	identityCheck
 }
 
-// checkSharedFile is the shared-file rule of design 6.1 step 1, used by both
-// /api/inspect and /api/flash. An invalid file gets no identity status: the
-// side check already reports it.
+// An invalid file gets no identity status: the side check already reports it.
 func checkSharedFile(firmware io.Reader, spec *identitySpec) identityCheck {
 	img, err := parseIntelHex(firmware)
 	if err != nil {
@@ -132,10 +130,10 @@ func serialPathProblem(goos, dir, projectID string) string {
 	return fmt.Sprintf("配號紀錄檔的路徑過長（存檔時最長 %d 個字元，Windows 上限 %d）：%s；此專案不能燒錄，請工程人員把狀態目錄改到較短的路徑", n, windowsMaxPath, filepath.Join(dir, projectID+serialLedgerExt))
 }
 
-// attachSerials opens the serial ledger directory only when some project has
-// identity, so a station without one never creates the directory or the lock.
-// The store is kept on the app for the whole process: the lock is released
-// when its file is collected.
+// The directory is opened only when some identity project has a ledger path
+// that fits, so a station without one never creates the directory or the
+// lock. The store is kept on the app for the whole process: the lock is
+// released when its file is collected.
 func (a *app) attachSerials(state string, stateErr error, out io.Writer) {
 	a.mu.Lock()
 	var targets []project
@@ -149,30 +147,41 @@ func (a *app) attachSerials(state string, stateErr error, out io.Writer) {
 		return
 	}
 	book := &serialBook{projects: make(map[string]*serialProject, len(targets))}
-	problem := ""
-	dir := ""
+	problems := make(map[string]string, len(targets))
 	if stateErr != nil {
-		problem = "無法取得狀態目錄，有裝置識別設定的專案不能燒錄：" + stateErr.Error()
+		for _, p := range targets {
+			problems[p.id] = "無法取得狀態目錄，有裝置識別設定的專案不能燒錄：" + stateErr.Error()
+		}
 	} else {
-		dir = filepath.Join(state, serialsDirName)
+		dir := filepath.Join(state, serialsDirName)
 		if abs, err := filepath.Abs(dir); err == nil {
 			dir = abs
 		}
-		store, err := openSerialStore(dir)
-		switch {
-		case errors.Is(err, errSerialLockHeld):
-			problem = "配號紀錄目錄 " + dir + " 正由另一個 nrf-factory 使用，這個程式內有裝置識別設定的專案不能燒錄；請關閉另一個程式後重新啟動"
-		case err != nil:
-			problem = "無法開啟配號紀錄目錄，有裝置識別設定的專案不能燒錄：" + err.Error()
-		default:
-			book.store = store
+		usable := false
+		for _, p := range targets {
+			problems[p.id] = serialPathProblem(serialPathOS, dir, p.id)
+			usable = usable || problems[p.id] == ""
+		}
+		problem := ""
+		if usable {
+			store, err := openSerialStore(dir)
+			switch {
+			case errors.Is(err, errSerialLockHeld):
+				problem = "配號紀錄目錄 " + dir + " 正由另一個 nrf-factory 使用，這個程式內有裝置識別設定的專案不能燒錄；請關閉另一個程式後重新啟動"
+			case err != nil:
+				problem = "無法開啟配號紀錄目錄，有裝置識別設定的專案不能燒錄：" + err.Error()
+			default:
+				book.store = store
+			}
+		}
+		for _, p := range targets {
+			if problems[p.id] == "" {
+				problems[p.id] = problem
+			}
 		}
 	}
 	for _, p := range targets {
-		sp := &serialProject{id: p.id, limit: p.identity.serialMax(), store: book.store, problem: problem, flashed: make(map[serialUse]bool)}
-		if sp.problem == "" {
-			sp.problem = serialPathProblem(serialPathOS, dir, p.id)
-		}
+		sp := &serialProject{id: p.id, limit: p.identity.serialMax(), store: book.store, problem: problems[p.id], flashed: make(map[serialUse]bool)}
 		sp.mu.Lock()
 		message := sp.ensureLoadedLocked()
 		sp.mu.Unlock()
@@ -239,9 +248,9 @@ func (sp *serialProject) current() (serialLedger, string) {
 	return sp.ledger, ""
 }
 
-// apply runs one event and saves it. Every call saves, even when the event
-// leaves the ledger as it was: a re-reserve must still pass the size check
-// that guarantees its adoptSucceed will fit (design 5.5).
+// Every call saves, even when the event leaves the ledger as it was: a
+// re-reserve must still pass the size check that guarantees its adoptSucceed
+// will fit (design 5.5).
 func (sp *serialProject) apply(beforeFlash bool, event func(serialLedger) (serialLedger, error)) (serialLedger, error) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -268,6 +277,7 @@ func (sp *serialProject) apply(beforeFlash bool, event func(serialLedger) (seria
 func (sp *serialProject) markFlashed(side string, serial uint64) {
 	sp.mu.Lock()
 	sp.flashed[serialUse{side, serial}] = true
+	sp.publishLocked()
 	sp.mu.Unlock()
 }
 
@@ -305,14 +315,13 @@ func (sp *serialProject) publishLocked() {
 		}
 		for _, side := range []string{"L", "R"} {
 			if p, ok := l.Pending[side]; ok {
-				s.Pending = append(s.Pending, serialPendingView{Side: side, Serial: p.Serial, Started: p.Started, Reason: p.Reason, Flashed: p.Flashed})
+				s.Pending = append(s.Pending, serialPendingView{Side: side, Serial: p.Serial, Started: p.Started, Reason: p.Reason, Flashed: p.Flashed || sp.flashed[serialUse{side, p.Serial}]})
 			}
 		}
 		if r := l.Rework; r != nil {
 			s.Rework = &serialReworkView{Old: r.Old, New: r.New, DoneL: l.doneOn(r.New, "L"), DoneR: l.doneOn(r.New, "R")}
 		}
 		if sp.size >= serialLedgerWarnBytes {
-			s.NearLimit = true
 			s.FileWarning = fmt.Sprintf("配號紀錄檔接近大小上限（%.1f MiB，上限 %d MiB）；請工程人員封存這個檔案，再以大於所有已用號碼的起始流水號重新開始",
 				float64(sp.size)/(1<<20), maxSerialLedgerBytes>>20)
 		}
@@ -320,14 +329,8 @@ func (sp *serialProject) publishLocked() {
 	sp.view.Store(s)
 }
 
-func (sp *serialProject) summary() *serialSummary {
-	return sp.view.Load()
-}
-
-// reworkLinked reports whether serial is void and reachable from the rework's
-// old serial through void entries and their replacements, in either
-// direction (design 7.2). Only void serials are walked, so no usable serial
-// is ever reached.
+// Only void serials are walked, so no usable serial is ever reached (design
+// 7.2).
 func (l serialLedger) reworkLinked(serial uint64) bool {
 	r := l.Rework
 	if r == nil || !l.voided(serial) {
@@ -359,14 +362,6 @@ func (l serialLedger) reworkLinked(serial uint64) bool {
 	return false
 }
 
-type chipPlan int
-
-const (
-	planAssign chipPlan = iota
-	planReflash
-	planAdopt
-)
-
 type chipKind int
 
 const (
@@ -380,27 +375,29 @@ const (
 )
 
 type chipDecision struct {
-	plan    chipPlan
 	kind    chipKind
 	serial  uint64
 	blocked string
 	readErr error
 }
 
-// classifyChip sorts the pre-flash read into the cases of design 6.5. Steps 1
-// to 7 are decided here in their order before reserve is tried: reserve
+func (d chipDecision) assigns() bool {
+	return d.kind != kindReflash && d.kind != kindAdopt
+}
+
+// Steps 1 to 7 of design 6.5 are decided before reserve is tried: reserve
 // checks "pending on any side" before "done on this side", so it alone would
 // send a board whose own side is done to step 8.
 func classifyChip(spec *identitySpec, l serialLedger, side string, limit uint64, chip []byte, readErr error) chipDecision {
 	if readErr != nil {
-		return chipDecision{plan: planAssign, kind: kindUnreadable, readErr: readErr}
+		return chipDecision{kind: kindUnreadable, readErr: readErr}
 	}
 	got, err := spec.parseRecord(chip)
 	if err != nil {
-		return chipDecision{plan: planAssign, kind: kindUnreadable, readErr: err}
+		return chipDecision{kind: kindUnreadable, readErr: err}
 	}
 	if !got.checksumOK || !got.templateOK {
-		return chipDecision{plan: planAssign, kind: kindBlank}
+		return chipDecision{kind: kindBlank}
 	}
 	if got.side == "" || !got.serialOK {
 		return chipDecision{blocked: "板子上的裝置識別紀錄無法判定側別或流水號，未燒錄"}
@@ -413,28 +410,28 @@ func classifyChip(spec *identitySpec, l serialLedger, side string, limit uint64,
 	if r := l.Rework; r != nil {
 		switch {
 		case s == r.Old || l.reworkLinked(s):
-			return chipDecision{plan: planAssign, kind: kindReworkBoard, serial: s}
+			return chipDecision{kind: kindReworkBoard, serial: s}
 		case s == r.New && hasPending && pending.Serial == s:
-			return chipDecision{plan: planAssign, kind: kindPending, serial: s}
+			return chipDecision{kind: kindPending, serial: s}
 		case s == r.New && l.doneOn(s, side):
-			return chipDecision{plan: planReflash, kind: kindReflash, serial: s}
+			return chipDecision{kind: kindReflash, serial: s}
 		case s == r.New:
-			return chipDecision{plan: planAssign, kind: kindNextSame, serial: s}
+			return chipDecision{kind: kindNextSame, serial: s}
 		}
 		return chipDecision{blocked: fmt.Sprintf("重工進行中（舊號 %d、新號 %d），這片板子上是流水號 %d，請放上重工的板子，或先取消重工", r.Old, r.New, s)}
 	}
 	if hasPending && pending.Serial == s {
-		return chipDecision{plan: planAssign, kind: kindPending, serial: s}
+		return chipDecision{kind: kindPending, serial: s}
 	}
 	if l.voided(s) {
 		return chipDecision{blocked: voidBlockedMessage(l, s)}
 	}
 	if l.doneOn(s, side) {
-		return chipDecision{plan: planReflash, kind: kindReflash, serial: s}
+		return chipDecision{kind: kindReflash, serial: s}
 	}
-	if _, err := l.reserve(side, s, limit, serialNow()); errors.Is(err, errSerialAdoptPending) || errors.Is(err, errSerialAdoptRework) {
+	if _, err := l.reserve(side, s, limit, time.Now()); errors.Is(err, errSerialAdoptPending) || errors.Is(err, errSerialAdoptRework) {
 		if next, err := l.planned(side, limit); err == nil && next == s {
-			return chipDecision{plan: planAssign, kind: kindNextSame, serial: s}
+			return chipDecision{kind: kindNextSame, serial: s}
 		}
 		other := "另一"
 		for _, o := range []string{"L", "R"} {
@@ -444,7 +441,7 @@ func classifyChip(spec *identitySpec, l serialLedger, side string, limit uint64,
 		}
 		return chipDecision{blocked: fmt.Sprintf("板子上的流水號 %d 正由 %s 側上一筆使用中，未燒錄；請先完成或放棄 %s 側那一筆再燒", s, other, other)}
 	}
-	return chipDecision{plan: planAdopt, kind: kindAdopt, serial: s}
+	return chipDecision{kind: kindAdopt, serial: s}
 }
 
 func voidBlockedMessage(l serialLedger, s uint64) string {
@@ -486,20 +483,36 @@ func beginRefusal(err error, side string, l serialLedger, limit uint64) string {
 }
 
 type identityOutcome struct {
-	message string
-	success bool
-	credit  bool
-	// cause is the error from the program step, so the caller words a timeout
-	// or a forced stop the same way as for any other flash.
-	cause error
-	note  string
+	message   string
+	success   bool
+	credit    bool
+	cause     error
+	note      string
+	untouched bool
 }
 
-func (a *app) logIdentity(output io.Writer, message string, log bool) {
+func (a *app) logIdentity(output io.Writer, message string) {
 	_, _ = io.WriteString(output, message+"\n")
-	if log {
-		fmt.Fprintln(a.runLog, "燒錄前讀取："+logSafe(message))
+	fmt.Fprintln(a.runLog, "燒錄前讀取："+logSafe(message))
+}
+
+// A chip that already carries the serial to use must get that same serial
+// from begin (design 6.5 step 8), or the board would end up with two serials.
+func (a *app) assignSerial(sp *serialProject, side string, d chipDecision) (uint64, *identityOutcome) {
+	var n uint64
+	l, err := sp.apply(true, func(l serialLedger) (serialLedger, error) {
+		out, got, err := l.begin(side, sp.limit, "燒錄開始", time.Now())
+		n = got
+		return out, err
+	})
+	if err != nil {
+		return 0, &identityOutcome{message: beginRefusal(err, side, l, sp.limit)}
 	}
+	if (d.kind == kindPending || d.kind == kindNextSame) && n != d.serial {
+		out := a.identityFailure(sp, true, side, n, fmt.Sprintf("晶片上是流水號 %d（%s 側），配號紀錄配出的卻是 %d，未燒錄", d.serial, side, n), nil, false, "")
+		return 0, &out
+	}
+	return n, nil
 }
 
 func (a *app) runIdentityFlash(ctx context.Context, output io.Writer, target projectCounts, sp *serialProject, side string, shared []byte) identityOutcome {
@@ -507,11 +520,11 @@ func (a *app) runIdentityFlash(ctx context.Context, output io.Writer, target pro
 	command := a.currentCommand()
 	jlink, err := a.waitForOneJLink(ctx, command, output, a.writesHalted)
 	if err != nil {
-		return identityOutcome{cause: err}
+		return identityOutcome{cause: err, untouched: true}
 	}
 	chip, readErr := readChipBytes(ctx, a.run, command, jlink, spec.address, len(spec.template))
 	if ctx.Err() != nil {
-		return identityOutcome{cause: ctx.Err()}
+		return identityOutcome{cause: ctx.Err(), untouched: true}
 	}
 	ledger, problem := sp.current()
 	if problem != "" {
@@ -526,22 +539,16 @@ func (a *app) runIdentityFlash(ctx context.Context, output io.Writer, target pro
 	}
 
 	serial := d.serial
-	began := false
-	switch d.plan {
-	case planAssign:
-		var n uint64
-		l, err := sp.apply(true, func(l serialLedger) (serialLedger, error) {
-			out, got, err := l.begin(side, sp.limit, "燒錄開始", serialNow())
-			n = got
-			return out, err
-		})
-		if err != nil {
-			return identityOutcome{message: beginRefusal(err, side, l, sp.limit)}
+	switch {
+	case d.assigns():
+		n, refused := a.assignSerial(sp, side, d)
+		if refused != nil {
+			return *refused
 		}
-		serial, began = n, true
-	case planAdopt:
+		serial = n
+	case d.kind == kindAdopt:
 		if _, err := sp.apply(true, func(l serialLedger) (serialLedger, error) {
-			return l.reserve(side, serial, sp.limit, serialNow())
+			return l.reserve(side, serial, sp.limit, time.Now())
 		}); err != nil {
 			return identityOutcome{message: fmt.Sprintf("晶片上是流水號 %d（%s 側），不在本工站的配號紀錄中；保留清單寫不進磁碟，未燒錄：%v", serial, side, err)}
 		}
@@ -549,23 +556,23 @@ func (a *app) runIdentityFlash(ctx context.Context, output io.Writer, target pro
 
 	switch d.kind {
 	case kindUnreadable:
-		a.logIdentity(output, fmt.Sprintf("燒錄前讀不到晶片上的裝置識別紀錄（讀取指令失敗），照配號紀錄使用流水號 %d（%s 側）", serial, side), true)
+		a.logIdentity(output, fmt.Sprintf("燒錄前讀不到晶片上的裝置識別紀錄（讀取指令失敗），照配號紀錄使用流水號 %d（%s 側）", serial, side))
 	case kindBlank:
-		a.logIdentity(output, fmt.Sprintf("晶片上沒有裝置識別紀錄，配發流水號 %d（%s 側）", serial, side), false)
+		_, _ = fmt.Fprintf(output, "晶片上沒有裝置識別紀錄，配發流水號 %d（%s 側）\n", serial, side)
 	case kindPending:
-		a.logIdentity(output, fmt.Sprintf("晶片上是流水號 %d（%s 側），是上次沒有完成的那一號，接續燒錄", serial, side), true)
+		a.logIdentity(output, fmt.Sprintf("晶片上是流水號 %d（%s 側），是上次沒有完成的那一號，接續燒錄", serial, side))
 	case kindReworkBoard:
-		a.logIdentity(output, fmt.Sprintf("晶片上是流水號 %d（%s 側），是重工的板子，改用重工的新號 %d", d.serial, side, serial), true)
+		a.logIdentity(output, fmt.Sprintf("晶片上是流水號 %d（%s 側），是重工的板子，改用重工的新號 %d", d.serial, side, serial))
 	case kindNextSame:
-		a.logIdentity(output, fmt.Sprintf("晶片上是流水號 %d（%s 側），正是這一側接下來要配的號，照配號紀錄使用這一號", serial, side), true)
+		a.logIdentity(output, fmt.Sprintf("晶片上是流水號 %d（%s 側），正是這一側接下來要配的號，照配號紀錄使用這一號", serial, side))
 	case kindReflash:
-		a.logIdentity(output, fmt.Sprintf("晶片上是流水號 %d（%s 側），這一號的 %s 側已完成，沿用原號重燒，成功不計數", serial, side, side), true)
+		a.logIdentity(output, fmt.Sprintf("晶片上是流水號 %d（%s 側），這一號的 %s 側已完成，沿用原號重燒，成功不計數", serial, side, side))
 	case kindAdopt:
-		a.logIdentity(output, fmt.Sprintf("晶片上是流水號 %d（%s 側），不在本工站的配號紀錄中，沿用這一號", serial, side), true)
+		a.logIdentity(output, fmt.Sprintf("晶片上是流水號 %d（%s 側），不在本工站的配號紀錄中，沿用這一號", serial, side))
 	}
 
 	fail := func(message string, cause error, flashed bool, reason string) identityOutcome {
-		return a.identityFailure(sp, d.plan, began, side, serial, message, cause, flashed, reason)
+		return a.identityFailure(sp, d.assigns(), side, serial, message, cause, flashed, reason)
 	}
 
 	address, record, err := spec.buildRecord(serial, side)
@@ -575,7 +582,7 @@ func (a *app) runIdentityFlash(ctx context.Context, output io.Writer, target pro
 	if check, err := spec.parseRecord(record); err != nil || check.serial != serial || !check.serialOK || check.side != side || !check.checksumOK || !check.templateOK {
 		return fail("產生的裝置識別紀錄自我檢查不符，未燒錄", nil, false, "")
 	}
-	if d.plan != planAssign && !bytes.Equal(record, chip) {
+	if !d.assigns() && !bytes.Equal(record, chip) {
 		return fail("產生的裝置識別紀錄與晶片上原有的不同，未燒錄", nil, false, "")
 	}
 	merged, err := mergeIdentityRecord(shared, address, record)
@@ -593,15 +600,20 @@ func (a *app) runIdentityFlash(ctx context.Context, output io.Writer, target pro
 	}
 	defer os.Remove(tempPath)
 
-	trace := &programTrace{onRun: func() { sp.markFlashed(side, serial) }}
+	trace := &programTrace{expect: jlink, onRun: func() { sp.markFlashed(side, serial) }}
 	if err := a.programTraced(ctx, output, tempPath, target.eraseAll, trace); err != nil {
 		if !trace.ran {
-			return fail("", err, false, "")
+			out := fail("", err, false, "")
+			out.untouched = true
+			return out
 		}
 		return fail("", err, true, serialReason("燒錄未完成："+err.Error()))
 	}
+	if trace.serial != jlink {
+		return fail(fmt.Sprintf("燒錄步驟用的 J-Link %s 與燒錄前讀取的 %s 不同，未計數", trace.serial, jlink), nil, true, "讀回未完成")
+	}
 
-	readback, err := readChipBytes(ctx, a.run, command, trace.serial, address, len(record))
+	readback, err := readChipBytes(ctx, a.run, command, jlink, address, len(record))
 	if err != nil {
 		return fail("燒錄完成，但讀回讀不到晶片上的裝置識別紀錄，未計數："+err.Error(), nil, true, "讀回未完成")
 	}
@@ -610,17 +622,15 @@ func (a *app) runIdentityFlash(ctx context.Context, output io.Writer, target pro
 		return fail("燒錄完成，但讀回的裝置識別紀錄不符（"+items+"），未計數", nil, true, "讀回不符："+items)
 	}
 
-	now := serialNow()
-	var event func(serialLedger) (serialLedger, error)
+	now := time.Now()
+	event := func(l serialLedger) (serialLedger, error) { return l.adoptSucceed(side, serial, now) }
 	suffix := ""
-	switch d.plan {
-	case planAssign:
+	switch {
+	case d.assigns():
 		event = func(l serialLedger) (serialLedger, error) { return l.succeed(side, serial, now) }
-	case planAdopt:
-		event = func(l serialLedger) (serialLedger, error) { return l.adoptSucceed(side, serial, now) }
+	case d.kind == kindAdopt:
 		suffix = "（沿用原號）"
-	case planReflash:
-		event = func(l serialLedger) (serialLedger, error) { return l.adoptSucceed(side, serial, now) }
+	default:
 		suffix = "（重燒，不計數）"
 	}
 	if _, err := sp.apply(false, event); err != nil {
@@ -628,22 +638,18 @@ func (a *app) runIdentityFlash(ctx context.Context, output io.Writer, target pro
 	}
 	return identityOutcome{
 		success: true,
-		credit:  d.plan != planReflash,
+		credit:  d.kind != kindReflash,
 		message: fmt.Sprintf("%s 側燒錄成功，流水號 %d%s", side, serial, suffix),
 	}
 }
 
-// identityFailure records the outcome of a flash that got a serial but did not
-// succeed. A serial whose program step ran in any attempt is only ever marked
+// A serial whose program step ran in any attempt is only ever marked
 // unconfirmed, never aborted: abort could drop the pending entry of a board
 // that now carries the serial.
-func (a *app) identityFailure(sp *serialProject, plan chipPlan, began bool, side string, serial uint64, message string, cause error, flashed bool, reason string) identityOutcome {
+func (a *app) identityFailure(sp *serialProject, assigned bool, side string, serial uint64, message string, cause error, flashed bool, reason string) identityOutcome {
 	out := identityOutcome{message: message, cause: cause}
-	if plan != planAssign {
+	if !assigned {
 		out.note = fmt.Sprintf("晶片上的流水號 %d 未記為完成", serial)
-		return out
-	}
-	if !began {
 		return out
 	}
 	ranHere := flashed || sp.wasFlashed(side, serial)
@@ -712,7 +718,6 @@ func writeTempFirmware(data []byte) (string, error) {
 	return temp.Name(), nil
 }
 
-// serialFlashReady is the part of design 6.1 step 1 that needs the ledger.
 func (a *app) serialFlashReady(projectID string) (*serialProject, string) {
 	sp := a.serialProject(projectID)
 	if sp == nil {
@@ -779,6 +784,14 @@ func (a *app) flashIdentity(w http.ResponseWriter, firmware io.Reader, target pr
 	}
 	if message == "" && outcome.cause != nil {
 		message = flashFailureMessage(ctx, outcome.cause, target.id)
+		if outcome.untouched {
+			switch {
+			case errors.Is(ctx.Err(), context.DeadlineExceeded):
+				message = "燒錄逾時，這一筆沒有開始寫入，目標沒有被改動"
+			case errors.Is(ctx.Err(), context.Canceled):
+				message = "燒錄已被強制中止，這一筆沒有開始寫入，目標沒有被改動"
+			}
+		}
 	}
 	if outcome.note != "" {
 		message += "（" + outcome.note + "）"
@@ -805,6 +818,20 @@ type serialStartConfirm struct {
 	Start   uint64               `json:"start"`
 	Pending []serialStartPending `json:"pending,omitempty"`
 	Skip    *serialSkip          `json:"skip,omitempty"`
+	Token   string               `json:"token"`
+}
+
+func (c *serialStartConfirm) digest() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "start=%d", c.Start)
+	for _, p := range c.Pending {
+		fmt.Fprintf(&b, ";pending=%s:%d:%t", p.Side, p.Serial, p.Flashed)
+	}
+	if s := c.Skip; s != nil {
+		fmt.Fprintf(&b, ";skip=%d:%d:%d", s.Count, s.First, s.Last)
+	}
+	sum := sha256.Sum256([]byte(b.String()))
+	return hex.EncodeToString(sum[:8])
 }
 
 func (l serialLedger) usedFrom(start uint64) *serialSkip {
@@ -844,8 +871,8 @@ type serialStartResponse struct {
 	State   *snapshot           `json:"state,omitempty"`
 }
 
-// handleSerialStart takes busy for the whole check and save, so no flash can
-// begin between them and lose its pending entry to the new start.
+// Busy is held for the whole check and save, so no flash can begin between
+// them and lose its pending entry to the new start.
 func (a *app) handleSerialStart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -861,7 +888,13 @@ func (a *app) handleSerialStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "請求格式錯誤")
 		return
 	}
-	target, problem := a.lookupProject(r.FormValue("project"))
+	for _, key := range []string{"project", "start", "confirm"} {
+		if len(r.PostForm[key]) > 1 {
+			writeError(w, http.StatusBadRequest, "欄位 "+key+" 重複")
+			return
+		}
+	}
+	target, problem := a.lookupProject(r.PostFormValue("project"))
 	if problem != "" {
 		writeError(w, http.StatusBadRequest, problem)
 		return
@@ -870,12 +903,11 @@ func (a *app) handleSerialStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "此專案沒有裝置識別設定，不使用起始流水號")
 		return
 	}
-	start, err := strconv.ParseUint(strings.TrimSpace(r.FormValue("start")), 10, 64)
+	start, err := strconv.ParseUint(strings.TrimSpace(r.PostFormValue("start")), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "起始流水號必須是 0 以上的整數")
 		return
 	}
-	confirmed := r.FormValue("confirm") == "1"
 	sp := a.serialProject(target.id)
 	if sp == nil {
 		writeError(w, http.StatusConflict, "配號紀錄沒有開啟，無法設定起始流水號")
@@ -886,15 +918,17 @@ func (a *app) handleSerialStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, a.refusalMessage("燒錄進行中，無法設定起始流水號"))
 		return
 	}
-	facts, err := sp.setStart(start, confirmed)
-	a.clearBusy(gen)
+	facts, err := func() (*serialStartConfirm, error) {
+		defer a.clearBusy(gen)
+		return sp.setStart(start, r.PostFormValue("confirm"))
+	}()
 	switch {
 	case errors.Is(err, errSerialStartConfirm):
 		writeJSON(w, http.StatusOK, serialStartResponse{Status: "confirm", Confirm: facts})
-	case errors.Is(err, errSerialStartRange):
+	case errors.Is(err, errSerialOutOfRange):
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("起始流水號超出上限 %d", serialLimit(sp.limit)))
-	case errors.Is(err, errSerialStartRework):
-		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, errSerialReworkActive):
+		writeError(w, http.StatusConflict, "重工進行中，不能變更起始流水號")
 	case err != nil:
 		writeError(w, http.StatusConflict, "無法設定起始流水號："+err.Error())
 	default:
@@ -903,26 +937,21 @@ func (a *app) handleSerialStart(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-var (
-	errSerialStartRange   = errors.New("起始流水號超出上限")
-	errSerialStartRework  = errors.New("重工進行中，不能變更起始流水號")
-	errSerialStartConfirm = errors.New("需要確認")
-)
+var errSerialStartConfirm = errors.New("需要確認")
 
-// setStart decides whether the change needs the operator's confirmation and
-// applies it under the same lock, so the facts shown are the ones applied.
-func (sp *serialProject) setStart(start uint64, confirmed bool) (*serialStartConfirm, error) {
+// The facts are recomputed under the lock and compared with the token of the
+// question the operator answered; anything that changed since is asked again
+// instead of applied.
+func (sp *serialProject) setStart(start uint64, token string) (*serialStartConfirm, error) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if message := sp.ensureLoadedLocked(); message != "" {
 		return nil, errors.New(message)
 	}
 	l := sp.ledger
-	if l.Rework != nil {
-		return nil, errSerialStartRework
-	}
-	if start > serialLimit(sp.limit) {
-		return nil, errSerialStartRange
+	next, err := l.setStart(start, sp.limit)
+	if err != nil {
+		return nil, err
 	}
 	if l.Start == nil || *l.Start != start {
 		facts := &serialStartConfirm{Start: start, Skip: l.usedFrom(start)}
@@ -935,13 +964,10 @@ func (sp *serialProject) setStart(start uint64, confirmed bool) (*serialStartCon
 				})
 			}
 		}
-		if (len(facts.Pending) > 0 || facts.Skip != nil) && !confirmed {
+		facts.Token = facts.digest()
+		if (len(facts.Pending) > 0 || facts.Skip != nil) && token != facts.Token {
 			return facts, errSerialStartConfirm
 		}
-	}
-	next, err := l.setStart(start, sp.limit)
-	if err != nil {
-		return nil, err
 	}
 	if err := sp.store.save(sp.id, next); err != nil {
 		return nil, err

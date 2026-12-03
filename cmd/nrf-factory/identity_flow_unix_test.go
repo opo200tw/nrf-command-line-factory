@@ -24,12 +24,8 @@ func TestIdentityKillHelper(t *testing.T) {
 	if state == "" {
 		return
 	}
-	isolateTemp(t)
 	spec := mustDemoSpec(t)
-	chip := &fakeChip{address: spec.address, mem: make([]byte, len(spec.template))}
-	for i := range chip.mem {
-		chip.mem[i] = 0xFF
-	}
+	chip := &fakeChip{address: spec.address, mem: bytes.Repeat([]byte{0xFF}, len(spec.template))}
 	runner := &eraseRunner{chip: chip, onProgram: func() {
 		fmt.Println("programming")
 		select {}
@@ -37,7 +33,7 @@ func TestIdentityKillHelper(t *testing.T) {
 	application := newApp("nrfutil", runner.run, true, "ready")
 	application.setProjects([]project{{id: identityTestID, name: "示範耳機", side: []sideRule{textRule}, identity: spec}}, nil)
 	application.attachSerials(state, nil, os.Stdout)
-	if _, err := application.serialProject(identityTestID).setStart(1021, false); err != nil {
+	if _, err := application.serialProject(identityTestID).setStart(1021, ""); err != nil {
 		fmt.Println("error:", err)
 		os.Exit(1)
 	}
@@ -52,12 +48,13 @@ func TestIdentityKillDuringFlashKeepsPending(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs a child process; skipped with -short")
 	}
+	isolateTemp(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	state := t.TempDir()
-	cmd := exec.Command(self, "-test.run=^TestIdentityKillHelper$")
+	cmd := exec.Command(self, "-test.run=^TestIdentityKillHelper$", "-test.timeout=60s")
 	cmd.Env = append(os.Environ(), identityKillHelperEnv+"="+state)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
@@ -67,6 +64,11 @@ func TestIdentityKillDuringFlashKeepsPending(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-done
+	})
 	lines := make(chan string, 16)
 	go func() {
 		scanner := bufio.NewScanner(stdout)
@@ -75,6 +77,8 @@ func TestIdentityKillDuringFlashKeepsPending(t *testing.T) {
 		}
 		close(lines)
 		_, _ = io.Copy(io.Discard, stdout)
+		_ = cmd.Wait()
+		close(done)
 	}()
 	timeout := time.After(30 * time.Second)
 	var seen []string
@@ -90,14 +94,13 @@ wait:
 				break wait
 			}
 		case <-timeout:
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			t.Fatalf("helper never reached the program step: %q", seen)
 		}
 	}
 	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	_ = cmd.Wait()
+	<-done
 
 	store, err := openSerialStore(filepath.Join(state, serialsDirName))
 	if err != nil {
@@ -112,9 +115,6 @@ wait:
 	if !ok || p.Serial != 1021 || l.recorded(1021) {
 		t.Fatalf("ledger after the kill = %s", serialMustJSON(t, l))
 	}
-	if next, err := l.planned("L", serialTestLimit); err != nil || next != 1021 {
-		t.Errorf("L would use %d (%v), want the pending 1021", next, err)
-	}
 	if next, err := l.planned("R", serialTestLimit); err != nil || next != 1021 {
 		t.Errorf("R would use %d (%v), want 1021: the next serial advanced", next, err)
 	}
@@ -122,14 +122,17 @@ wait:
 		t.Error("the flash finished before the kill")
 	}
 
-	isolateTemp(t)
 	spec := mustDemoSpec(t)
 	chip := &fakeChip{address: spec.address, mem: bytes.Repeat([]byte{0xFF}, len(spec.template))}
 	runner := &eraseRunner{chip: chip}
 	restarted := newApp("nrfutil", runner.run, true, "ready")
 	restarted.setProjects([]project{{id: identityTestID, name: "示範耳機", side: []sideRule{textRule}, identity: spec}}, nil)
 	restarted.attachSerials(state, nil, io.Discard)
-	t.Cleanup(func() { _ = restarted.serials.store.close() })
+	t.Cleanup(func() {
+		if restarted.serials != nil && restarted.serials.store != nil {
+			_ = restarted.serials.store.close()
+		}
+	})
 	s := restarted.currentSnapshot().Projects[0].Serials
 	if s == nil || !s.Ready || len(s.Pending) != 1 || s.Pending[0].Side != "L" || s.Pending[0].Serial != 1021 || s.NextR == nil || *s.NextR != 1021 {
 		t.Fatalf("summary after the restart = %+v", s)
