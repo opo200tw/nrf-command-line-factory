@@ -92,6 +92,62 @@ func serialExploreEvents(l serialLedger, now time.Time) []serialExploreEvent {
 	return events
 }
 
+// Written apart from cancelledSources, so a change to that rule does not change
+// this check with it.
+func serialUnrecordedFroms(l serialLedger) []uint64 {
+	var froms []uint64
+	for _, v := range l.Void {
+		if v.From == nil || slices.Contains(froms, *v.From) {
+			continue
+		}
+		n := *v.From
+		_, void := l.Void[n]
+		d := l.Done[n]
+		if !void && d.L == nil && d.R == nil {
+			froms = append(froms, n)
+		}
+	}
+	slices.Sort(froms)
+	return froms
+}
+
+// Derivations written from the ledger's fields, apart from nextSerial and
+// startRework, so a rule that skips too much or too little fails the explore.
+func serialExploreTaken(l serialLedger, n uint64) bool {
+	_, void := l.Void[n]
+	_, held := l.Hold[n]
+	return void || held || l.Done[n].Chip != "" || slices.Contains(serialUnrecordedFroms(l), n)
+}
+
+func serialExploreFirst(from uint64, free func(uint64) bool) (uint64, bool) {
+	for n := from; n <= serialExploreLimit; n++ {
+		if free(n) {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+func serialExploreNext(l serialLedger, side string) (uint64, bool) {
+	return serialExploreFirst(*l.Start, func(n uint64) bool {
+		d := l.Done[n]
+		done := side == "L" && d.L != nil || side == "R" && d.R != nil
+		return !done && !serialExploreTaken(l, n)
+	})
+}
+
+func serialExploreReworkNew(l serialLedger, old uint64) (uint64, bool) {
+	nextL, okL := serialExploreNext(l, "L")
+	nextR, okR := serialExploreNext(l, "R")
+	if !okL || !okR {
+		return 0, false
+	}
+	return serialExploreFirst(max(nextL, nextR), func(n uint64) bool {
+		d := l.Done[n]
+		return n != old && d.L == nil && d.R == nil && !serialExploreTaken(l, n)
+	})
+}
+
 func serialExploreCheck(l, out serialLedger, e serialExploreEvent, serial uint64) []string {
 	var bad []string
 	fail := func(format string, args ...any) { bad = append(bad, fmt.Sprintf(format, args...)) }
@@ -176,6 +232,28 @@ func serialExploreCheck(l, out serialLedger, e serialExploreEvent, serial uint64
 	if e.kind == "rework" && (l.adopted(out.Rework.New) || l.recorded(out.Rework.New)) {
 		fail("rework new serial %d is adopted or recorded", out.Rework.New)
 	}
+	if e.kind == "begin" && slices.Contains(serialUnrecordedFroms(l), serial) {
+		fail("begin handed out %d, the unrecorded old serial of a cancelled rework", serial)
+	}
+	if e.kind == "rework" && slices.Contains(serialUnrecordedFroms(l), out.Rework.New) {
+		fail("rework new serial %d is the unrecorded old serial of a cancelled rework", out.Rework.New)
+	}
+	if _, pending := l.Pending[e.side]; e.kind == "begin" && !pending && l.Rework == nil && l.Start != nil {
+		if want, ok := serialExploreNext(l, e.side); !ok || serial != want {
+			fail("begin %s handed out %d, want %d (found %t)", e.side, serial, want, ok)
+		}
+	}
+	if e.kind == "rework" {
+		want, ok := serialExploreReworkNew(l, out.Rework.Old)
+		if !ok || out.Rework.New != want {
+			fail("rework of %d chose new serial %d, want %d (found %t)", out.Rework.Old, out.Rework.New, want, ok)
+		}
+	}
+	for side, p := range out.Pending {
+		if slices.Contains(serialUnrecordedFroms(out), p.Serial) {
+			fail("pending %s %d is the unrecorded old serial of a cancelled rework", side, p.Serial)
+		}
+	}
 	for _, side := range []string{"L", "R"} {
 		p, ok := l.Pending[side]
 		if !ok || p.fresh && !p.Flashed {
@@ -219,6 +297,7 @@ func TestSerialExploreAllEvents(t *testing.T) {
 	seen := map[string]bool{serialExploreKey(t, first): true}
 	front := []node{{first, nil}}
 	failures := 0
+	skipBegins := 0
 	for depth := 1; depth <= maxDepth && failures == 0; depth++ {
 		var next []node
 		for _, nd := range front {
@@ -229,6 +308,11 @@ func TestSerialExploreAllEvents(t *testing.T) {
 				var bad []string
 				if serialExploreKey(t, nd.l) != before {
 					bad = append(bad, "event changed its input")
+				}
+				if err == nil && e.kind == "begin" && slices.ContainsFunc(serialUnrecordedFroms(nd.l), func(n uint64) bool {
+					return n >= *nd.l.Start && n <= serialExploreLimit
+				}) {
+					skipBegins++
 				}
 				if err == nil {
 					data, err := encodeSerialLedger(out)
@@ -258,5 +342,9 @@ func TestSerialExploreAllEvents(t *testing.T) {
 		}
 		t.Logf("depth %d: %d new states, %d in all", depth, len(next), len(seen))
 		front = next
+	}
+	t.Logf("begins with an unrecorded old serial of a cancelled rework in range: %d", skipBegins)
+	if failures == 0 && skipBegins == 0 {
+		t.Error("the explore never began with an unrecorded old serial of a cancelled rework in range")
 	}
 }

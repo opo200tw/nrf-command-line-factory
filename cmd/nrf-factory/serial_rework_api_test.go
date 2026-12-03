@@ -315,6 +315,40 @@ func TestReworkOldNotInLedger(t *testing.T) {
 	}
 }
 
+func TestReworkCancelledForeignOldNotHandedOut(t *testing.T) {
+	e, h := reworkEnv(t)
+	if facts, _ := startReworkConfirmed(t, h, 5); facts.New != 4 || !facts.OldUnrecorded {
+		t.Fatalf("rework of 5 = %+v", facts)
+	}
+	if last := e.flashFails("L", e.record(5, "L")); last.Success {
+		t.Fatalf("failing flash = %+v", last)
+	}
+	facts := askReworkCancel(t, h)
+	state := answerDone[reworkCancelConfirm](t, h, reworkCancelPath, cancelForm(identityTestID, facts.Token))
+	l := e.diskLedger()
+	if v := l.Void[4]; l.Rework != nil || v.From == nil || *v.From != 5 || l.voided(5) || l.recorded(5) {
+		t.Fatalf("after cancel = %s", serialMustJSON(t, l))
+	}
+	if s := state.Projects[0].Serials; *s.NextL != 6 || *s.NextR != 6 {
+		t.Fatalf("summary after cancel: next L %d, next R %d; want 6", *s.NextL, *s.NextR)
+	}
+	if last := e.flashBlank("L"); last.Message != "L 側燒錄成功，流水號 6" {
+		t.Fatalf("blank L = %+v", last)
+	}
+	if last := e.flashBlank("R"); last.Message != "R 側燒錄成功，流水號 6" {
+		t.Fatalf("blank R = %+v", last)
+	}
+	if last := e.flashBoard("L", 5); !last.Success {
+		t.Fatalf("L board with 5 = %+v", last)
+	}
+	if d := e.diskLedger().Done[5]; d.L == nil || d.Chip != "L" {
+		t.Fatalf("done[5] = %+v", d)
+	}
+	if last := e.flashBlank("R"); last.Message != "R 側燒錄成功，流水號 7" {
+		t.Fatalf("blank R after 5 adopted = %+v", last)
+	}
+}
+
 func TestReworkVoidSerialAsOld(t *testing.T) {
 	e, h := reworkEnv(t)
 	e.flashFails("L", e.blank())

@@ -256,6 +256,25 @@ func firstFreeSerial(from, limit uint64, free func(uint64) bool) (uint64, error)
 	return 0, errSerialsExhausted
 }
 
+// The old serial of a cancelled rework may be another station's serial still on
+// a board of that pair, so while this ledger records nothing else about it no
+// side hands it out to a new board (design 5.5). Collected in one pass per
+// derivation rather than per candidate, so the cost stays linear in the void
+// records, as the clone and save of every event already are.
+func (l serialLedger) cancelledSources() map[uint64]bool {
+	var sources map[uint64]bool
+	for _, v := range l.Void {
+		if v.From == nil || l.voided(*v.From) || l.recorded(*v.From) {
+			continue
+		}
+		if sources == nil {
+			sources = make(map[uint64]bool)
+		}
+		sources[*v.From] = true
+	}
+	return sources
+}
+
 func (l serialLedger) nextSerial(side string, limit uint64) (uint64, error) {
 	if !validSerialSide(side) {
 		return 0, errSerialSide
@@ -263,8 +282,9 @@ func (l serialLedger) nextSerial(side string, limit uint64) (uint64, error) {
 	if l.Start == nil {
 		return 0, errSerialStartUnset
 	}
+	sources := l.cancelledSources()
 	return firstFreeSerial(*l.Start, limit, func(n uint64) bool {
-		return !l.doneOn(n, side) && !l.voided(n) && (l.Rework == nil || l.Rework.New != n) && !l.adopted(n)
+		return !l.doneOn(n, side) && !l.voided(n) && (l.Rework == nil || l.Rework.New != n) && !l.adopted(n) && !sources[n]
 	})
 }
 
@@ -503,8 +523,9 @@ func (l serialLedger) startRework(old, limit uint64) (serialLedger, uint64, erro
 	if err != nil {
 		return l, 0, err
 	}
+	sources := l.cancelledSources()
 	serial, err := firstFreeSerial(max(nextL, nextR), limit, func(n uint64) bool {
-		return n != old && !l.recorded(n) && !l.voided(n) && !l.adopted(n)
+		return n != old && !l.recorded(n) && !l.voided(n) && !l.adopted(n) && !sources[n]
 	})
 	if err != nil {
 		return l, 0, err

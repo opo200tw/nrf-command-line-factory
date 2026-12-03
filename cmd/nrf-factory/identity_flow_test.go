@@ -1516,6 +1516,34 @@ func TestSerialStartEndpoint(t *testing.T) {
 	}
 }
 
+func TestSerialStartSkipCountsCancelledReworkSource(t *testing.T) {
+	e := newIdentityEnv(t, false)
+	e.seed(serialCancelRework(t, serialPairs(t, serialWithStart(t, 1), 3), 7, 4, "L"))
+	handler := serverHandler(e.app, "127.0.0.1:17832", "token")
+	for _, c := range []struct {
+		start string
+		want  serialSkip
+	}{
+		{"5", serialSkip{Count: 1, First: 7, Last: 7}},
+		{"7", serialSkip{Count: 1, First: 7, Last: 7}},
+		{"2", serialSkip{Count: 4, First: 2, Last: 7}},
+	} {
+		code, response, body := serialStartCall(t, handler, startForm(c.start, ""), http.MethodPost)
+		if code != http.StatusOK || response.Status != "confirm" || response.Confirm.Skip == nil || *response.Confirm.Skip != c.want {
+			t.Fatalf("start %s = %d %s, want skip %+v", c.start, code, body, c.want)
+		}
+	}
+	if code, body := setStartConfirmed(t, handler, "5"); code != http.StatusOK || !strings.Contains(body, `"status":"done"`) {
+		t.Fatalf("start 5 confirmed = %d %s", code, body)
+	}
+	if l := e.diskLedger(); *l.Start != 5 || serialNext(t, l, "L") != 5 {
+		t.Fatalf("ledger = %s", serialMustJSON(t, l))
+	}
+	if code, response, body := serialStartCall(t, handler, startForm("8", ""), http.MethodPost); code != http.StatusOK || response.Status != "done" {
+		t.Fatalf("start past the skipped serial = %d %s", code, body)
+	}
+}
+
 func TestSerialStartKeepsHold(t *testing.T) {
 	e := newIdentityEnv(t, false)
 	e.seed(serialReserve(t, serialWithStart(t, 1), "L", 2003))
