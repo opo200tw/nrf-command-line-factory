@@ -254,6 +254,47 @@ func TestSerialPendingSurvivesRetryAndAbort(t *testing.T) {
 	}
 }
 
+func TestSerialRetryAfterLostOutcomeKeepsPending(t *testing.T) {
+	t.Run("plain", func(t *testing.T) {
+		l, serial := serialBegin(t, serialWithStart(t, 8800), "L")
+		l, again := serialBegin(t, l, "L")
+		if again != serial {
+			t.Fatalf("retry begin = %d, want %d", again, serial)
+		}
+		l, err := l.abort("L", serial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, ok := l.Pending["L"]; !ok || p.Serial != serial {
+			t.Fatalf("pending after begin, begin, abort = %+v, %v; want %d kept", p, ok, serial)
+		}
+	})
+	t.Run("rework serial", func(t *testing.T) {
+		l, serial, err := serialPairs(t, serialWithStart(t, 1), 10).startRework(4, serialTestLimit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, _ = serialBegin(t, l, "L")
+		l, again := serialBegin(t, l, "L")
+		if again != serial {
+			t.Fatalf("retry begin = %d, want the rework serial %d", again, serial)
+		}
+		if l, err = l.abort("L", serial); err != nil {
+			t.Fatal(err)
+		}
+		if p, ok := l.Pending["L"]; !ok || p.Serial != serial {
+			t.Fatalf("pending after begin, begin, abort = %+v, %v; want %d kept", p, ok, serial)
+		}
+		if l, err = l.cancelRework(serialTestNow); err != nil {
+			t.Fatal(err)
+		}
+		serialRoundTrip(t, l)
+		if !l.voided(serial) || len(l.Pending) != 0 {
+			t.Errorf("after cancel: void %+v pending %+v; want %d void", l.Void, l.Pending, serial)
+		}
+	})
+}
+
 func TestSerialBeginRefusesOtherPendingSerial(t *testing.T) {
 	const at = `"2031-04-05T06:07:08Z"`
 	l, err := decodeSerialLedger([]byte(`{"schema":1,"start":1,"pending":{"L":{"serial":3,"started":` + at + `,"reason":"r","flashed":true}}}`))
@@ -314,20 +355,16 @@ func TestSerialSetStart(t *testing.T) {
 		wantErr      error
 		wantL, wantR uint64
 		wantPending  bool
-		wantSkips    bool
 	}{
-		{"first start", newSerialLedger(), 50, nil, 50, 50, false, false},
-		{"same start keeps pending", withPending, 300, nil, 305, 301, true, true},
-		{"changed start clears pending", withPending, 900, nil, 900, 900, false, false},
-		{"lower start skips used serials", used, 302, nil, 305, 302, false, true},
-		{"lower start before all used", used, 1, nil, 1, 1, false, true},
-		{"above the limit", used, maxSerialValue + 1, errSerialOutOfRange, 0, 0, false, false},
+		{"first start", newSerialLedger(), 50, nil, 50, 50, false},
+		{"same start keeps pending", withPending, 300, nil, 305, 301, true},
+		{"changed start clears pending", withPending, 900, nil, 900, 900, false},
+		{"lower start skips used serials", used, 302, nil, 305, 302, false},
+		{"lower start before all used", used, 1, nil, 1, 1, false},
+		{"above the limit", used, maxSerialValue + 1, errSerialOutOfRange, 0, 0, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.from.startSkipsUsed(tt.start); got != tt.wantSkips {
-				t.Errorf("startSkipsUsed(%d) = %v, want %v", tt.start, got, tt.wantSkips)
-			}
 			l, err := tt.from.setStart(tt.start, serialTestLimit)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
@@ -839,6 +876,106 @@ func TestSerialTimesStoredToTheSecond(t *testing.T) {
 	}
 }
 
+func TestSerialReasonNormalized(t *testing.T) {
+	tests := []struct {
+		name   string
+		reason string
+		want   string
+	}{
+		{"invalid UTF-8", "read \xff\xfe back \xc3", "read � back �"},
+		{"short", "flash failed", "flash failed"},
+		{"at the cap", strings.Repeat("a", maxSerialReasonBytes+10), strings.Repeat("a", maxSerialReasonBytes)},
+		{"cut inside a character", "a" + strings.Repeat("é", maxSerialReasonBytes), "a" + strings.Repeat("é", maxSerialReasonBytes/2-1)},
+		{"replacements past the cap", strings.Repeat("\xffa", maxSerialReasonBytes), strings.Repeat("�a", maxSerialReasonBytes/4)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			store := openTestSerialStore(t, dir)
+			l, serial, err := serialWithStart(t, 1).begin("L", serialTestLimit, tt.reason, serialTestNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, _, err = l.begin("R", serialTestLimit, "flashing", serialTestNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if l, err = l.unconfirmed("R", serial, tt.reason); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.saveBegun("demo-earbud", l); err != nil {
+				t.Fatal(err)
+			}
+			back, err := store.load("demo-earbud")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, side := range []string{"L", "R"} {
+				if got := back.Pending[side].Reason; got != tt.want {
+					t.Errorf("%s reason read back = %q, want %q", side, got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestSerialSaveRefusesUnreadableLedger(t *testing.T) {
+	dir := t.TempDir()
+	store := openTestSerialStore(t, dir)
+	l, serial := serialBegin(t, serialWithStart(t, 1), "L")
+	if err := store.saveBegun("demo-earbud", l); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "demo-earbud.json")
+	old, _ := os.ReadFile(path)
+	bad := l.clone()
+	bad.Pending["L"] = serialPending{Serial: serial, Started: serialTime(serialTestNow), Reason: "bad \xff"}
+	err := store.save("demo-earbud", bad)
+	// Go 1.22 writes invalid UTF-8 as an escaped U+FFFD, which reads back as
+	// the raw character and so fails the canonical check; later releases write
+	// the raw character, which reads back.
+	if escaped, _ := json.Marshal("\xff"); !bytes.ContainsRune(escaped, '\\') {
+		if err != nil {
+			t.Fatalf("save = %v; this Go release writes invalid UTF-8 in a form that reads back", err)
+		}
+		if _, err := store.load("demo-earbud"); err != nil {
+			t.Fatalf("saved ledger does not load: %v", err)
+		}
+		return
+	}
+	if !errors.Is(err, errSerialLedgerInvalid) {
+		t.Fatalf("save of a ledger that does not read back = %v, want errSerialLedgerInvalid", err)
+	}
+	if now, _ := os.ReadFile(path); !bytes.Equal(now, old) {
+		t.Error("refused save changed the ledger file")
+	}
+	if got := strings.Join(serialDirNames(t, dir), ","); got != serialLockName+",demo-earbud.json" {
+		t.Errorf("files after a refused save = %s", got)
+	}
+}
+
+func TestSerialLedgerGolden(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "serial_ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := decodeSerialLedger(data)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if l.Rework == nil || len(l.Done) == 0 || len(l.Void[3].Replacements) == 0 || len(l.Pending) != 2 ||
+		l.Pending["L"].Flashed == l.Pending["R"].Flashed {
+		t.Fatalf("golden ledger no longer covers every record kind: %+v", l)
+	}
+	again, err := encodeSerialLedger(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(again, data) {
+		t.Errorf("re-encoded golden ledger differs:\n%s\nwant\n%s", again, data)
+	}
+}
+
 func TestSerialLedgerPairSize(t *testing.T) {
 	size := func(pairs uint64) int {
 		l := serialWithStart(t, 10000)
@@ -883,44 +1020,104 @@ func TestSerialSucceedGrowth(t *testing.T) {
 	}
 }
 
-func TestSerialBeginLeavesRoomForSucceed(t *testing.T) {
-	base, serial := serialBegin(t, serialWithStart(t, 1), "R")
-	base, err := base.unconfirmed("R", serial, "")
+var serialWorstReason = strings.Repeat("<", maxSerialReasonBytes)
+
+func serialEncodedSize(t *testing.T, l serialLedger) int {
+	t.Helper()
+	data, err := json.Marshal(l)
 	if err != nil {
 		t.Fatal(err)
 	}
-	begun, _ := serialBegin(t, base, "L")
-	padding := maxSerialLedgerBytes - serialLedgerReserve - len(serialMustJSON(t, begun))
-	padded := func(extra int) serialLedger {
-		l, err := base.unconfirmed("R", serial, strings.Repeat("a", padding+extra))
-		if err != nil {
-			t.Fatal(err)
+	return len(data) + 1
+}
+
+func serialPadded(t *testing.T, size int) serialLedger {
+	t.Helper()
+	base, _, err := serialWithStart(t, 1).begin("R", serialTestLimit, "", serialTestNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := serialTime(serialTestNow)
+	withDone := func(n int) serialLedger {
+		l := base.clone()
+		l.Done = make(map[uint64]serialSideTimes, n)
+		for i := range n {
+			l.Done[1000000+uint64(i)] = serialSideTimes{L: &stamp}
 		}
 		return l
 	}
+	begunSize := func(l serialLedger) int {
+		begun, _, err := l.begin("L", serialTestLimit, "flashing", serialTestNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return serialEncodedSize(t, begun)
+	}
+	one := begunSize(withDone(1))
+	entry := begunSize(withDone(2)) - one
+	l := withDone(1 + (size-one-maxSerialReasonBytes+entry-1)/entry)
+	p := l.Pending["R"]
+	p.Reason = strings.Repeat("a", size-begunSize(l)+len(p.Reason))
+	l.Pending["R"] = p
+	if got := begunSize(l); got != size || len(p.Reason) > maxSerialReasonBytes {
+		t.Fatalf("padded begun ledger takes %d bytes with a %d-byte reason, want %d", got, len(p.Reason), size)
+	}
+	return l
+}
 
+func TestSerialUnconfirmedGrowth(t *testing.T) {
+	begun, serial, err := serialWithStart(t, maxSerialValue).begin("L", serialTestLimit, "", serialTestNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := begun.unconfirmed("L", serial, serialWorstReason+"tail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	growth := len(serialMustJSON(t, out)) - len(serialMustJSON(t, begun))
+	t.Logf("unconfirmed with the longest escaped reason grows the ledger by %d bytes", growth)
+	if growth > 6*maxSerialReasonBytes+len(`,"flashed":true`) {
+		t.Errorf("unconfirmed grows the ledger by %d bytes", growth)
+	}
+	if 2*(growth+200) > serialLedgerReserve {
+		t.Errorf("an unconfirmed and a succeed on each side need %d bytes; the reserve is %d", 2*(growth+200), serialLedgerReserve)
+	}
+}
+
+func TestSerialBeginLeavesRoomForOutcomes(t *testing.T) {
 	dir := t.TempDir()
 	store := openTestSerialStore(t, dir)
-	fits := padded(0)
+	fits := serialPadded(t, maxSerialLedgerBytes-serialLedgerReserve)
 	if err := store.save("demo-earbud", fits); err != nil {
 		t.Fatal(err)
 	}
-	l, serialL, err := fits.begin("L", serialTestLimit, "flashing", serialTestNow)
+	l, serial, err := fits.begin("L", serialTestLimit, "flashing", serialTestNow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.saveBegun("demo-earbud", l); err != nil {
 		t.Fatalf("begin at exactly the reserve refused: %v", err)
 	}
-	l, err = l.succeed("L", serialL, serialTestNow)
-	if err != nil {
-		t.Fatal(err)
+	steps := []struct {
+		name  string
+		apply func(serialLedger) (serialLedger, error)
+	}{
+		{"unconfirmed L", func(l serialLedger) (serialLedger, error) { return l.unconfirmed("L", serial, serialWorstReason) }},
+		{"unconfirmed R", func(l serialLedger) (serialLedger, error) { return l.unconfirmed("R", serial, serialWorstReason) }},
+		{"succeed L", func(l serialLedger) (serialLedger, error) { return l.succeed("L", serial, serialTestNow) }},
+		{"succeed R", func(l serialLedger) (serialLedger, error) { return l.succeed("R", serial, serialTestNow) }},
 	}
-	if err := store.save("demo-earbud", l); err != nil {
-		t.Fatalf("succeed after an accepted begin refused: %v", err)
+	for _, step := range steps {
+		if l, err = step.apply(l); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.save("demo-earbud", l); err != nil {
+			t.Fatalf("%s after an accepted begin refused: %v", step.name, err)
+		}
+		t.Logf("after %s the ledger leaves %d bytes", step.name, maxSerialLedgerBytes-serialEncodedSize(t, l))
 	}
 
-	over := padded(1)
+	over := serialPadded(t, maxSerialLedgerBytes-serialLedgerReserve+1)
 	if err := store.save("demo-earbud", over); err != nil {
 		t.Fatal(err)
 	}
@@ -937,10 +1134,18 @@ func TestSerialBeginLeavesRoomForSucceed(t *testing.T) {
 	}
 }
 
+type serialFlashedKey struct {
+	side   string
+	serial uint64
+}
+
 type serialRandomChecker struct {
 	t          *testing.T
 	last       map[string]uint64
 	everVoided map[uint64]bool
+	// Serials the flash command ran for on a side, kept apart from the
+	// ledger's own Flashed field so a ledger that lost that fact is caught.
+	flashed map[serialFlashedKey]bool
 }
 
 func (c *serialRandomChecker) check(step int, kind, side string, before, out serialLedger, serial uint64, startChanged bool) {
@@ -970,25 +1175,23 @@ func (c *serialRandomChecker) check(step int, kind, side string, before, out ser
 	if startChanged {
 		clear(c.last)
 	}
-	for s, bp := range before.Pending {
-		if !bp.Flashed {
+	for k := range c.flashed {
+		if p, ok := out.Pending[k.side]; ok && p.Serial == k.serial {
 			continue
 		}
-		if ap, ok := out.Pending[s]; ok && ap.Serial == bp.Serial && ap.Flashed {
-			continue
+		if !out.doneOn(k.serial, k.side) && !out.voided(k.serial) && !startChanged {
+			t.Fatalf("step %d %s %s: flashed serial %d on %s is neither pending, done nor void", step, kind, side, k.serial, k.side)
 		}
-		allowed := (kind == "succeed" && side == s) || kind == "abandon" || startChanged ||
-			(kind == "cancel" && before.Rework != nil && bp.Serial == before.Rework.New)
-		if !allowed {
-			t.Fatalf("step %d %s %s: unconfirmed pending %s %+v disappeared", step, kind, side, s, bp)
-		}
+		delete(c.flashed, k)
 	}
 }
 
 func TestSerialRandomEvents(t *testing.T) {
 	rng := rand.New(rand.NewSource(20311))
 	l := serialWithStart(t, 100)
-	c := &serialRandomChecker{t: t, last: map[string]uint64{}, everVoided: map[uint64]bool{}}
+	c := &serialRandomChecker{t: t, last: map[string]uint64{}, everVoided: map[uint64]bool{}, flashed: map[serialFlashedKey]bool{}}
+	// A caller aborts only an attempt whose flash command has not run.
+	attemptFlashed := map[string]bool{}
 	now := serialTestNow
 	for step := range 3000 {
 		now = now.Add(time.Second)
@@ -1001,20 +1204,40 @@ func TestSerialRandomEvents(t *testing.T) {
 		var kind string
 		startChanged := false
 		switch k := rng.Intn(100); {
-		case k < 30:
+		case k < 28:
 			kind = "begin"
 			out, serial, err = l.begin(side, serialTestLimit, "flashing", now)
-		case k < 55:
+			if err == nil {
+				attemptFlashed[side] = false
+			}
+		case k < 50:
 			kind = "succeed"
 			serial = l.Pending[side].Serial
 			out, err = l.succeed(side, serial, now)
-		case k < 66:
+		case k < 60:
 			kind = "unconfirmed"
-			out, err = l.unconfirmed(side, l.Pending[side].Serial, fmt.Sprintf("failure %d", step))
-		case k < 74:
+			serial = l.Pending[side].Serial
+			out, err = l.unconfirmed(side, serial, fmt.Sprintf("failure %d", step))
+			if err == nil {
+				c.flashed[serialFlashedKey{side, serial}] = true
+				attemptFlashed[side] = true
+			}
+		case k < 68:
+			if attemptFlashed[side] {
+				continue
+			}
 			kind = "abort"
 			out, err = l.abort(side, l.Pending[side].Serial)
-		case k < 78:
+		case k < 76:
+			kind = "flashed, outcome not saved"
+			p, ok := l.Pending[side]
+			if !ok {
+				continue
+			}
+			c.flashed[serialFlashedKey{side, p.Serial}] = true
+			attemptFlashed[side] = true
+			out = l
+		case k < 80:
 			kind = "abandon"
 			out, err = l.abandonPending(side, now)
 		case k < 84:
@@ -1173,12 +1396,12 @@ func TestSerialStoreBadFile(t *testing.T) {
 func TestSerialStoreRefusesOversizedSave(t *testing.T) {
 	dir := t.TempDir()
 	store := openTestSerialStore(t, dir)
-	l, serial := serialBegin(t, serialWithStart(t, 1), "L")
+	l, _ := serialBegin(t, serialWithStart(t, 1), "L")
 	if err := store.saveBegun("demo-earbud", l); err != nil {
 		t.Fatal(err)
 	}
 	old, _ := os.ReadFile(filepath.Join(dir, "demo-earbud.json"))
-	big, err := l.unconfirmed("L", serial, strings.Repeat("a", maxSerialLedgerBytes))
+	big, _, err := serialPadded(t, maxSerialLedgerBytes+1).begin("L", serialTestLimit, "flashing", serialTestNow)
 	if err != nil {
 		t.Fatal(err)
 	}

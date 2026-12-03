@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -24,11 +27,13 @@ const (
 	// whole-second times (TestSerialLedgerPairSize), so this holds about 260,000
 	// pairs. Past it the ledger fails closed rather than slowing every flash.
 	maxSerialLedgerBytes = 16 << 20
-	// Room a begin leaves for its succeed, so a flash whose pending entry was
-	// saved can always record its success. A succeed adds one done entry and
-	// one void entry with their maps, under 200 bytes at the largest serial
-	// (TestSerialSucceedGrowth).
-	serialLedgerReserve = 1 << 10
+	maxSerialReasonBytes = 256
+	// Room a begin leaves for what follows a flash on both sides, so a flash
+	// whose pending entry was saved can always record its outcome. Per side an
+	// unconfirmed can grow the ledger by its reason escaped to six bytes per byte
+	// (1,536 bytes at the cap) and a succeed by under 200 bytes
+	// (TestSerialSucceedGrowth, TestSerialBeginLeavesRoomForOutcomes).
+	serialLedgerReserve = 4 << 10
 	// The page shows serials as JavaScript numbers, which are exact only up to here (design 4.3).
 	maxSerialValue = 1<<53 - 1
 )
@@ -205,20 +210,6 @@ func (l serialLedger) serialFor(side string, limit uint64) (uint64, error) {
 	return l.nextSerial(side, limit)
 }
 
-func (l serialLedger) startSkipsUsed(start uint64) bool {
-	for n := range l.Done {
-		if n >= start {
-			return true
-		}
-	}
-	for n := range l.Void {
-		if n >= start {
-			return true
-		}
-	}
-	return false
-}
-
 func (l serialLedger) setStart(start, limit uint64) (serialLedger, error) {
 	if l.Rework != nil {
 		return l, errSerialReworkActive
@@ -244,14 +235,31 @@ func (l serialLedger) begin(side string, limit uint64, reason string, now time.T
 		if p.Serial != serial {
 			return l, 0, errSerialPendingConflict
 		}
-		return l.clone(), serial, nil
+		// The caller may hold this entry from before a flash whose outcome it
+		// failed to save, so it is no longer certain the serial was not flashed.
+		out := l.clone()
+		p.fresh = false
+		out.Pending[side] = p
+		return out, serial, nil
 	}
 	out := l.clone()
 	if out.Pending == nil {
 		out.Pending = make(map[string]serialPending)
 	}
-	out.Pending[side] = serialPending{Serial: serial, Started: serialTime(now), Reason: reason, fresh: true}
+	out.Pending[side] = serialPending{Serial: serial, Started: serialTime(now), Reason: serialReason(reason), fresh: true}
 	return out, serial, nil
+}
+
+func serialReason(reason string) string {
+	reason = strings.ToValidUTF8(reason, string(utf8.RuneError))
+	if len(reason) <= maxSerialReasonBytes {
+		return reason
+	}
+	cut := maxSerialReasonBytes
+	for cut > 0 && !utf8.RuneStart(reason[cut]) {
+		cut--
+	}
+	return reason[:cut]
 }
 
 func (l serialLedger) matchPending(side string, serial uint64) error {
@@ -282,7 +290,7 @@ func (l serialLedger) unconfirmed(side string, serial uint64, reason string) (se
 	}
 	out := l.clone()
 	p := out.Pending[side]
-	p.Reason = reason
+	p.Reason = serialReason(reason)
 	p.Flashed = true
 	out.Pending[side] = p
 	return out, nil
@@ -316,7 +324,7 @@ func (l serialLedger) succeed(side string, serial uint64, now time.Time) (serial
 				out.Void = make(map[uint64]serialVoid)
 			}
 			out.Void[r.Old] = v
-			out.Pending = withoutPending(out.Pending, r.Old)
+			maps.DeleteFunc(out.Pending, func(_ string, p serialPending) bool { return p.Serial == r.Old })
 		}
 		if out.doneOn(r.New, "L") && out.doneOn(r.New, "R") {
 			out.Rework = nil
@@ -357,21 +365,6 @@ func (l serialLedger) startRework(old, limit uint64) (serialLedger, uint64, erro
 	return out, serial, nil
 }
 
-// A pending entry on a void serial would contradict the ledger.
-func withoutPending(pending map[string]serialPending, serial uint64) map[string]serialPending {
-	var out map[string]serialPending
-	for side, p := range pending {
-		if p.Serial == serial {
-			continue
-		}
-		if out == nil {
-			out = make(map[string]serialPending, len(pending))
-		}
-		out[side] = p
-	}
-	return out
-}
-
 // Once the new serial has been flashed on either side, or may have been
 // (pending), a board can carry it, so it is voided rather than handed out again.
 func (l serialLedger) cancelRework(now time.Time) (serialLedger, error) {
@@ -386,7 +379,7 @@ func (l serialLedger) cancelRework(now time.Time) (serialLedger, error) {
 			out.Void = make(map[uint64]serialVoid)
 		}
 		out.Void[r.New] = serialVoid{At: serialTime(now)}
-		out.Pending = withoutPending(out.Pending, r.New)
+		maps.DeleteFunc(out.Pending, func(_ string, p serialPending) bool { return p.Serial == r.New })
 	}
 	return out, nil
 }
@@ -407,7 +400,7 @@ func (l serialLedger) abandonPending(side string, now time.Time) (serialLedger, 
 		out.Void = make(map[uint64]serialVoid)
 	}
 	out.Void[p.Serial] = serialVoid{At: serialTime(now)}
-	out.Pending = withoutPending(out.Pending, p.Serial)
+	maps.DeleteFunc(out.Pending, func(_ string, q serialPending) bool { return q.Serial == p.Serial })
 	return out, nil
 }
 
@@ -592,6 +585,9 @@ func (s *serialStore) write(projectID string, l serialLedger, maxBytes int) erro
 	data, err := encodeSerialLedger(l)
 	if err == nil && len(data) > maxBytes {
 		err = errSerialLedgerTooLarge
+	}
+	if err == nil {
+		_, err = decodeSerialLedger(data)
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)

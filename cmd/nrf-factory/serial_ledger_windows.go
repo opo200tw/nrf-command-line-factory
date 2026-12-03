@@ -14,8 +14,6 @@ import (
 const (
 	moveFileReplaceExisting = 0x1
 	moveFileWriteThrough    = 0x8
-	// ERROR_ACCESS_DENIED from winerror.h; package syscall does not define it.
-	errAccessDenied = syscall.Errno(5)
 )
 
 // Antivirus and indexing programs open a freshly written file for a moment,
@@ -59,8 +57,9 @@ func lockSerialDir(dir string) (*os.File, error) {
 	}
 }
 
-// MOVEFILE_WRITE_THROUGH returns only after the move is flushed to disk, which
-// os.Rename does not ask for.
+// os.Rename does not pass MOVEFILE_WRITE_THROUGH, which asks for the move to be
+// written before the call returns; a rename within one volume also relies on
+// the file system journal.
 func replaceSerialLedger(temp, path string) error {
 	from, err := syscall.UTF16PtrFromString(temp)
 	if err != nil {
@@ -76,7 +75,7 @@ func replaceSerialLedger(temp, path string) error {
 		if r != 0 {
 			return nil
 		}
-		retry := errors.Is(callErr, errSharingViolation) || errors.Is(callErr, errAccessDenied)
+		retry := errors.Is(callErr, errSharingViolation) || errors.Is(callErr, syscall.ERROR_ACCESS_DENIED)
 		if !retry || attempt == serialReplaceAttempts {
 			return &os.LinkError{Op: "rename", Old: temp, New: path, Err: callErr}
 		}
