@@ -97,6 +97,10 @@ var (
 	date    = "unknown"
 )
 
+// bundledNRFUtilSHA256 is set by make dist; empty marks a development build,
+// which accepts the bundled copy without checking it.
+var bundledNRFUtilSHA256 string
+
 // After nrfutil is force-stopped the J-Link probe drops off USB and
 // re-enumerates on its own; the measured gap was up to about 4 seconds.
 // program() waits up to jlinkSettleWait for it to come back when the list
@@ -2032,11 +2036,12 @@ func findBundledNRFUtil(dirs []string) (string, bool) {
 
 // An empty command means no nrfutil may run, not "look it up on PATH".
 type nrfutilChoice struct {
-	command      string
-	source       string
-	block        string
-	rejectedPath string
-	warnings     []string
+	command        string
+	source         string
+	block          string
+	rejectedPath   string
+	rejectedSource string
+	warnings       []string
 }
 
 func resolveNRFUtil(dev bool, configPath string) nrfutilChoice {
@@ -2063,12 +2068,19 @@ func resolveNRFUtil(dev bool, configPath string) nrfutilChoice {
 			case errors.Is(err, fs.ErrNotExist):
 				pinMissing = true
 			default:
-				choice.block, choice.rejectedPath = nrfutilReplacedText, pin.Path
+				choice.block, choice.rejectedPath, choice.rejectedSource = nrfutilReplacedText, pin.Path, toolSourcePinned
 				return choice
 			}
 		}
 	}
-	if path, ok := useBundledNRFUtil(bundledNRFUtilDirs()); ok {
+	if path, ok, trusted := useBundledNRFUtil(bundledNRFUtilDirs()); ok {
+		if !trusted {
+			if pinMissing {
+				choice.warnings = append(choice.warnings, pinnedMissingBlockText)
+			}
+			choice.block, choice.rejectedPath, choice.rejectedSource = nrfutilReplacedText, path, toolSourceBundled
+			return choice
+		}
 		if pinMissing {
 			choice.warnings = append(choice.warnings, pinnedMissingText)
 		}
@@ -2108,7 +2120,7 @@ func (c nrfutilChoice) rejectedText() string {
 	if c.block == "" || c.rejectedPath == "" {
 		return ""
 	}
-	return "nrfutil 來源：" + sourceLabel(toolSourcePinned) + "，未採用：" + logSafe(c.rejectedPath)
+	return "nrfutil 來源：" + sourceLabel(c.rejectedSource) + "，未採用：" + logSafe(c.rejectedPath)
 }
 
 func choiceProbe(choice nrfutilChoice, probe func(string) toolStatus) func(string) toolStatus {
@@ -2136,16 +2148,21 @@ func startupApp(choice nrfutilChoice, probe func(string) toolStatus, out io.Writ
 	return application
 }
 
-// useBundledNRFUtil is the single place that accepts the bundled copy. It is
-// not hash-verified yet; that check belongs here once the release embeds the
-// expected SHA-256.
-func useBundledNRFUtil(dirs []string) (string, bool) {
-	path, ok := findBundledNRFUtil(dirs)
-	if !ok {
-		return "", false
+// useBundledNRFUtil is the single place that accepts the bundled copy. A copy
+// that is found but not trusted is left untouched, so a replaced file is not
+// made executable or un-quarantined.
+func useBundledNRFUtil(dirs []string) (path string, found, trusted bool) {
+	path, found = findBundledNRFUtil(dirs)
+	if !found {
+		return "", false, false
+	}
+	if bundledNRFUtilSHA256 != "" {
+		if sum, err := hashFile(path); err != nil || sum != bundledNRFUtilSHA256 {
+			return path, true, false
+		}
 	}
 	prepareBundled(path)
-	return path, true
+	return path, true, true
 }
 
 func sourceLabel(source string) string {

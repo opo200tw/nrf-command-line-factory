@@ -830,6 +830,125 @@ func tamperPin(t *testing.T, f resolveFixture) string {
 	return configPath
 }
 
+func setBundledSHA256ForTest(t *testing.T, sum string) {
+	t.Helper()
+	previous := bundledNRFUtilSHA256
+	bundledNRFUtilSHA256 = sum
+	t.Cleanup(func() { bundledNRFUtilSHA256 = previous })
+}
+
+func assertBundledRejected(t *testing.T, choice nrfutilChoice, bundled string) {
+	t.Helper()
+	if choice.block != nrfutilReplacedText || choice.command != "" || choice.source != "" {
+		t.Fatalf("choice = %+v, want block %q with no command", choice, nrfutilReplacedText)
+	}
+	assertResolvesTo(t, choice.rejectedPath, bundled)
+	if want := "nrfutil 來源：內附（3rd/），未採用：" + choice.rejectedPath; choice.rejectedText() != want {
+		t.Errorf("rejectedText = %q, want %q", choice.rejectedText(), want)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(bundled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o644 {
+			t.Errorf("rejected bundled copy mode = %v, want it left untouched", info.Mode().Perm())
+		}
+	}
+}
+
+func TestResolveNRFUtilBundledHash(t *testing.T) {
+	t.Run("matching hash adopts the bundled copy", func(t *testing.T) {
+		f := newResolveFixture(t, true, false, true)
+		sum, err := hashFile(f.bundled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBundledSHA256ForTest(t, sum)
+		choice := resolveNRFUtil(false, noConfigPath(t))
+		info := assertResolvesTo(t, choice.command, f.bundled)
+		if choice.source != toolSourceBundled || choice.block != "" || len(choice.warnings) != 0 {
+			t.Fatalf("choice = %+v, want the bundled copy", choice)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm()&0o100 == 0 {
+			t.Errorf("adopted bundled copy mode = %v, want it made executable", info.Mode().Perm())
+		}
+	})
+	t.Run("unreadable bundled copy blocks", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("os.Chmod cannot make a file unreadable on Windows")
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root can read a mode 000 file")
+		}
+		f := newResolveFixture(t, true, false, true)
+		sum, err := hashFile(f.bundled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBundledSHA256ForTest(t, sum)
+		if err := os.Chmod(f.bundled, 0); err != nil {
+			t.Fatal(err)
+		}
+		choice := resolveNRFUtil(false, noConfigPath(t))
+		if choice.block != nrfutilReplacedText || choice.command != "" || choice.source != "" {
+			t.Fatalf("choice = %+v, want block %q with no command", choice, nrfutilReplacedText)
+		}
+		info := assertResolvesTo(t, choice.rejectedPath, f.bundled)
+		if choice.rejectedSource != toolSourceBundled {
+			t.Errorf("rejectedSource = %q, want %q", choice.rejectedSource, toolSourceBundled)
+		}
+		if info.Mode().Perm() != 0 {
+			t.Errorf("rejected bundled copy mode = %v, want it left untouched", info.Mode().Perm())
+		}
+	})
+	for _, dev := range []bool{false, true} {
+		name := "mismatch blocks without PATH fallback"
+		if dev {
+			name += " in dev mode"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newResolveFixture(t, true, false, true)
+			setBundledSHA256ForTest(t, fakeSHA256)
+			choice := resolveNRFUtil(dev, noConfigPath(t))
+			if len(choice.warnings) != 0 {
+				t.Errorf("dev=%v: warnings = %q, want none", dev, choice.warnings)
+			}
+			assertBundledRejected(t, choice, f.bundled)
+		})
+	}
+	t.Run("empty expected hash adopts unchecked", func(t *testing.T) {
+		f := newResolveFixture(t, true, false, false)
+		setBundledSHA256ForTest(t, "")
+		choice := resolveNRFUtil(false, noConfigPath(t))
+		assertResolvesTo(t, choice.command, f.bundled)
+		if choice.source != toolSourceBundled || choice.block != "" {
+			t.Fatalf("choice = %+v, want the bundled copy", choice)
+		}
+	})
+	t.Run("missing pin with a mismatched bundled copy blocks", func(t *testing.T) {
+		f := newResolveFixture(t, true, false, true)
+		configPath := pinnedConfig(t, f.pinned)
+		if err := os.Remove(f.pinned); err != nil {
+			t.Fatal(err)
+		}
+		setBundledSHA256ForTest(t, fakeSHA256)
+		choice := resolveNRFUtil(false, configPath)
+		if len(choice.warnings) != 1 || choice.warnings[0] != pinnedMissingBlockText {
+			t.Errorf("warnings = %q, want [%q]", choice.warnings, pinnedMissingBlockText)
+		}
+		assertBundledRejected(t, choice, f.bundled)
+	})
+	t.Run("valid pin wins over a mismatched bundled copy", func(t *testing.T) {
+		f := newResolveFixture(t, true, false, true)
+		setBundledSHA256ForTest(t, fakeSHA256)
+		choice := resolveNRFUtil(false, pinnedConfig(t, f.pinned))
+		if choice.command != f.pinned || choice.source != toolSourcePinned || choice.block != "" || len(choice.warnings) != 0 {
+			t.Fatalf("choice = %+v, want the pinned tool", choice)
+		}
+	})
+}
+
 func TestResolveNRFUtilDevModeOrder(t *testing.T) {
 	t.Run("NRFUTIL_PATH beats pin and a broken config", func(t *testing.T) {
 		f := newResolveFixture(t, true, true, true)
@@ -958,7 +1077,7 @@ func TestStartupAppWithoutToolProbesNothing(t *testing.T) {
 }
 
 func TestStartupAppBlockedPinLogsRejectedPath(t *testing.T) {
-	choice := nrfutilChoice{block: nrfutilReplacedText, rejectedPath: "/opt/fake/nrfutil"}
+	choice := nrfutilChoice{block: nrfutilReplacedText, rejectedPath: "/opt/fake/nrfutil", rejectedSource: toolSourcePinned}
 	application := startupApp(choice, nil, io.Discard)
 	want := "工具檢查：nrfutil 來源：釘選（設定檔），未採用：/opt/fake/nrfutil；J-Link 軟體：未檢查（nrfutil 或 device 命令未就緒）；狀態：" + nrfutilReplacedText
 	if got := application.toolCheckLine("工具檢查："); got != want {
@@ -974,7 +1093,7 @@ func TestStartupAppBlockedPinLogsRejectedPath(t *testing.T) {
 }
 
 func TestRejectedTextKeepsAPathWithANewlineOnOneLine(t *testing.T) {
-	choice := nrfutilChoice{block: nrfutilReplacedText, rejectedPath: "/opt/fake\n[PASS] nrfutil：偽造的一行"}
+	choice := nrfutilChoice{block: nrfutilReplacedText, rejectedPath: "/opt/fake\n[PASS] nrfutil：偽造的一行", rejectedSource: toolSourcePinned}
 	if got := choice.rejectedText(); strings.ContainsAny(got, "\r\n") || got != "nrfutil 來源：釘選（設定檔），未採用：/opt/fake [PASS] nrfutil：偽造的一行" {
 		t.Errorf("rejectedText = %q, want it on one line", got)
 	}
@@ -1064,7 +1183,7 @@ func TestDevUploadClearsTheBlock(t *testing.T) {
 
 func TestDevUploadDropsTheRejectedPinFromTheLog(t *testing.T) {
 	isolateTemp(t)
-	choice := nrfutilChoice{block: nrfutilReplacedText, rejectedPath: "/opt/fake/nrfutil"}
+	choice := nrfutilChoice{block: nrfutilReplacedText, rejectedPath: "/opt/fake/nrfutil", rejectedSource: toolSourcePinned}
 	application := startupApp(choice, nil, io.Discard)
 	application.devMode = true
 	application.probe = func(path string) toolStatus {

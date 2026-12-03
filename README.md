@@ -51,7 +51,7 @@ nrfutil device list --traits jlink --json
 正式模式（沒有 `-dev`）依序只找兩個來源：
 
 1. 設定的 nrfutil：工程師執行一次 `-set-nrfutil <路徑>`，程式把那個檔的實際路徑與 SHA-256 記在本帳號的設定檔。每次啟動時，在第一次執行之前先比對雜湊。驗證的範圍只有入口這一個執行檔，nrfutil 自己再啟動的子命令與元件不在驗證範圍內。Windows 上請用主控台版 `nrf-factory-windows-amd64-console.exe` 執行 `-set-nrfutil`、`-unset-nrfutil` 與 `-check` 這些命令，GUI 版看不到輸出。
-2. 內附的 nrfutil：執行檔旁或上一層的 `3rd`。內附檔目前還不做雜湊驗證。
+2. 內附的 nrfutil：執行檔旁或上一層的 `3rd`。以 `make dist` 或 `make package` 建置的正式版會先比對建置時記下的 SHA-256，不符就擋下、不改用其他來源；自行以 `go build` 建置的開發版不比對。
 
 PATH 上的 nrfutil 在正式模式不採用。沒有設定、也沒有內附時，畫面與主控台顯示「找不到 nrfutil，請聯絡工程人員」，燒錄、偵測與安裝 device 命令都會被拒絕；這時 PATH 上若有 nrfutil，主控台與畫面的燒錄軌跡另顯示一行「PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev」。
 
@@ -277,9 +277,9 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 
 | 現象 | 可能原因 | 處理 |
 |------|----------|------|
-| 狀態紅：找不到 nrfutil；畫面顯示「找不到 nrfutil，請聯絡工程人員」，燒錄、偵測與安裝 device 命令都被拒絕 | 沒有設定的 nrfutil，內附的 `3rd` 也不在執行檔旁或上一層（正式模式不採用 PATH 上的 nrfutil） | 由工程人員以 `-set-nrfutil` 設定，或把 nrfutil 放回內附的 `3rd`；除錯時可改以 `-dev` 啟動，再設 `NRFUTIL_PATH`、在畫面上傳或使用 PATH 上的 nrfutil |
+| 狀態紅：找不到 nrfutil；畫面顯示「找不到 nrfutil，請聯絡工程人員」，燒錄、偵測與安裝 device 命令都被拒絕 | 沒有設定的 nrfutil，內附的 `3rd` 也不在執行檔旁或上一層（正式模式不採用 PATH 上的 nrfutil） | 重新解壓同一版 release zip，把 `3rd` 放回；或由工程人員以 `-set-nrfutil` 設定一份可信的 nrfutil；除錯時可改以 `-dev` 啟動，再設 `NRFUTIL_PATH`、在畫面上傳或使用 PATH 上的 nrfutil |
 | 主控台或畫面的燒錄軌跡出現「PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev」 | 升級前靠 PATH 上的 nrfutil 運作的工站 | 工程人員對那個 nrfutil 執行一次 `-set-nrfutil`，或改用內附的 `3rd` |
-| 狀態紅：「nrfutil 已被更換（雜湊不符），請工程師重新設定」 | 設定的 nrfutil 在設定之後被更新或替換 | 工程人員確認那個檔是可信的 nrfutil 後重新執行 `-set-nrfutil`；在這之前燒錄、偵測與安裝 device 命令都會被拒絕 |
+| 狀態紅：「nrfutil 已被更換（雜湊不符），請工程師重新設定」 | 設定的 nrfutil 在設定之後被更新或替換；或正式版內附的 `3rd` nrfutil 與建置時記下的雜湊不符（記錄檔與 `-check` 輸出的「未採用」標明是釘選還是內附） | 設定的那份，工程人員確認檔案可信後重新執行 `-set-nrfutil`；內附的那份，重新解壓同一版 release zip，或以 `-set-nrfutil` 設定一份可信的 nrfutil；在這之前燒錄、偵測與安裝 device 命令都會被拒絕 |
 | 狀態紅：「nrfutil 設定檔無法讀取，請工程師重新設定」 | 設定檔被手動改壞或內容不完整 | 工程人員執行 `-unset-nrfutil` 後重新 `-set-nrfutil`；只要改用內附的 `3rd` 時，執行 `-unset-nrfutil` 即可 |
 | 燒錄軌跡出現「設定的 nrfutil 不存在，已改用內附的 nrfutil」 | 設定的 nrfutil 被移走或解除安裝 | 可以照常燒錄；工程人員之後重新執行 `-set-nrfutil` 或 `-unset-nrfutil` |
 | 主控台或燒錄軌跡出現「已忽略 NRFUTIL_PATH（需 -dev）」 | 沒有 `-dev` 時不採用 `NRFUTIL_PATH` | 改用 `-set-nrfutil` 或內附的 `3rd` 並移除這個變數；除錯時才加 `-dev` |
