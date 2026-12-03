@@ -595,7 +595,7 @@ func TestInstallDeviceStreamsAndRefreshes(t *testing.T) {
 	if want := "工具檢查（更新）：nrfutil：nrfutil · nrfutil 8.0.0；nrfutil device：nrfutil-device 2.8.0；J-Link 軟體：V9.24a；狀態：nrfutil ok · device ok\n"; runLog.String() != want {
 		t.Errorf("run log = %q, want %q", runLog.String(), want)
 	}
-	if !reflect.DeepEqual(gotArgs, []string{"install", "device=" + testedDeviceVersion}) {
+	if !reflect.DeepEqual(gotArgs, []string{"install", "device=2.19.4"}) {
 		t.Fatalf("args = %v", gotArgs)
 	}
 	events := decodeEvents(t, recorder.Body.Bytes())

@@ -721,8 +721,6 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, state)
 }
 
-// handleInstallDevice streams `nrfutil install device=<testedDeviceVersion>` to the client and
-// re-runs preflight when it finishes.
 func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
