@@ -341,6 +341,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("/api/install-device", a.handleInstallDevice)
 	mux.HandleFunc("/api/detect", a.handleDetect)
 	mux.HandleFunc("/api/serial-start", a.handleSerialStart)
+	mux.HandleFunc("/api/serial-pairing", a.handleSerialPairing)
 	return mux
 }
 

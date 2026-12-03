@@ -10,8 +10,14 @@ import (
 	"time"
 )
 
-// A full 16 MiB ledger holds about 260,000 pairs (design 5.1); a CSV this long is about 90 MB.
+// A full 16 MiB ledger holds about 260,000 pairs (design 5.1); its CSV over
+// the widest range is about 37 MB (measured in the PR 115 review).
 const maxPairingSpan = 1_000_000
+
+// A pathological ledger yields some 880,000 exceptions, a 40 MB JSON reply and
+// about 300 MB of peak memory (PR 115 review), more than the page can show; the
+// summary stays complete and the CSV still has every serial.
+const maxPairingExceptions = 10_000
 
 const (
 	pairingPaired     = "paired"
@@ -70,12 +76,19 @@ type pairingException struct {
 	OtherSideUnfinished bool     `json:"otherSideUnfinished,omitempty"`
 }
 
+// ExceptionsTotal counts the exceptions before the cut and is set only when
+// ExceptionsTruncated is. last is the latest exception, kept or not, so ranges
+// past the cut still merge as they would in the full list.
 type pairingReport struct {
-	From       uint64             `json:"from"`
-	To         uint64             `json:"to"`
-	Summary    pairingSummary     `json:"summary"`
-	Exceptions []pairingException `json:"exceptions"`
-	Notes      []string           `json:"notes"`
+	From                uint64             `json:"from"`
+	To                  uint64             `json:"to"`
+	Summary             pairingSummary     `json:"summary"`
+	Exceptions          []pairingException `json:"exceptions"`
+	ExceptionsTruncated bool               `json:"exceptionsTruncated,omitempty"`
+	ExceptionsTotal     int                `json:"exceptionsTotal,omitempty"`
+	Notes               []string           `json:"notes"`
+	last                pairingException
+	total               int
 }
 
 // Top is the largest serial this station handed out within the limit; when
@@ -215,22 +228,28 @@ func (r *pairingReport) add(from, to uint64, e pairingEntry) {
 	if e.status == pairingPaired && e.chip == "" {
 		return
 	}
-	if n := len(r.Exceptions); n > 0 {
-		last := &r.Exceptions[n-1]
-		if last.To+1 == from && last.Status == e.status && last.Chip == e.chip &&
-			last.OtherSideUnfinished == e.otherSideUnfinished && slices.Equal(last.Replacements, e.replacements) {
-			last.To = to
-			return
+	if last := &r.last; r.total > 0 && last.To+1 == from && last.Status == e.status && last.Chip == e.chip &&
+		last.OtherSideUnfinished == e.otherSideUnfinished && slices.Equal(last.Replacements, e.replacements) {
+		last.To = to
+		if r.total <= maxPairingExceptions {
+			r.Exceptions[len(r.Exceptions)-1].To = to
 		}
+		return
 	}
-	r.Exceptions = append(r.Exceptions, pairingException{
+	r.total++
+	r.last = pairingException{
 		From:                from,
 		To:                  to,
 		Status:              e.status,
 		Replacements:        slices.Clone(e.replacements),
 		Chip:                e.chip,
 		OtherSideUnfinished: e.otherSideUnfinished,
-	})
+	}
+	if r.total <= maxPairingExceptions {
+		r.Exceptions = append(r.Exceptions, r.last)
+		return
+	}
+	r.ExceptionsTruncated, r.ExceptionsTotal = true, r.total
 }
 
 // Serials from other stations, which come in as adopted chip serials or as
