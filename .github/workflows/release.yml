@@ -26,7 +26,7 @@ jobs:
       - name: vet
         run: go vet ./...
       - name: test
-        run: go test -race ./...
+        run: go test -race -timeout 20m ./...
 
   ui-test:
     runs-on: ubuntu-latest
@@ -61,7 +61,7 @@ jobs:
           # Stdlib-only module (no go.sum); default cache would warn and no-op.
           cache: false
       - name: test
-        run: go test ./...
+        run: go test -timeout 20m ./...
       - name: third-party manifest
         run: make check-3rd
       - name: package

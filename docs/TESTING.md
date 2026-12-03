@@ -18,7 +18,7 @@
 | Windows 執行檔的 PE subsystem | `make dist` 或 `make package` 之後跑 `make check-subsystem`（不自己建置，以 debug/pe 檢查 dist 裡的 GUI 版為 2 Windows GUI、主控台版為 3 Windows CUI）；CI 的 build-test 與 Release workflow 也跑 | 1 Mac | 只讀建置產物的檔頭，不需要執行；旗標只寫在 Makefile 一處，程式執行時讀的也是同一個欄位 |
 | 網頁 UI 功能測試（Playwright） | 首次 `npm ci` 與 `npx playwright install chromium`（CI 的 ui-test 與 Release workflow 改用 `npx playwright install --only-shell chromium`，不另裝 Linux 系統相依，理由寫在 .github/workflows/ci.yml 的註解），之後 `npx playwright test` 或 `npm test` | 1 Mac | 測試攔截所有 API 請求，不需要 nrfutil、J-Link 或 Windows |
 | 要送進 VM 的 PowerShell 指令預檢 | 在 Mac 的 pwsh 剖析或執行同一段文字；用 pwsh 解開 `-EncodedCommand` 的字串確認內容 | 1 Mac | 只檢查語法、引用與編碼，不能取代 Windows 上的執行結果 |
-| Windows 上的 go vet 與整套 go 測試 | CI 的 `windows-test` job，在 GitHub 代管的 Windows runner 跑 `go vet ./...` 與 `go test ./...` | 2 CI | 需要真的 Windows 核心，但不需要桌面 session 或裝置 |
+| Windows 上的 go vet 與整套 go 測試 | CI 的 `windows-test` job，在 GitHub 代管的 Windows runner 跑 `go vet ./...` 與 `go test -timeout 20m ./...` | 2 CI | 需要真的 Windows 核心，但不需要桌面 session 或裝置 |
 | Windows 行程樹處理 | 同上，包含在 `windows-test` 內 | 2 CI | 只在 Windows 編譯的測試：取消與逾時時結束整棵行程樹、以隱藏 console 啟動時輸出管線仍正常 |
 | GUI 版的無畫面煙霧測試 | 同上，包含在 `windows-test` 內，加 `-short` 跳過：測試內只以 `-H windowsgui` 建置 GUI 版並檢查 PE subsystem 為 GUI，以 `-no-browser`、隨機埠與隔離的狀態目錄啟動，記錄檔有 GUI 版的 `-no-browser` 警告（表示程式從自己的檔頭判斷為 GUI 版），從記錄檔讀出網址，`/api/state` 回 200，最後結束行程；拿得到主控台行程清單時另檢查行程不在測試的主控台上，拿不到時在測試記錄註明沒有比對。測試行程的標準輸出入接在空裝置上，所以這個測試會走到接管當機輸出的呼叫，但不會觸發也不驗證對話框 | 2 CI | 驗 GUI 版在沒有主控台時能啟動與服務；看不到的視窗與對話框屬第三層，CI 不觸發真的對話框 |
 | 致命錯誤出口與 GUI 版的瀏覽器處理 | 包含在 `go test ./...` 內：以注入的對話框函式檢查兩種變體（GUI 版顯示對話框、主控台版不顯示，訊息都進記錄檔；GUI 版的對話框附上啟動時掃描到的未確認燒錄提示，最多 5 則）、輸出被導向或在 session 0 時不跳對話框的判斷、GUI 版找不到瀏覽器與無法開啟 app 視窗時的訊息、命令列參數錯誤與用法衝突的結束碼與對話框、啟動時停止方式的提示行與 `-no-browser` 的警告、app 視窗在載入頁面前結束的判斷，以及開視窗到停止這一段（以假的視窗工作階段檢查舊視窗訊息與提示的傳遞）；另以建置的主控台版執行檔比對 `-h` 與未知參數的結束碼與 stderr 開頭（只在 Unix 執行） | 1 Mac | 對話框與結束都可注入，不需要 Windows |
@@ -38,7 +38,7 @@
 
 ## 第一層：Mac 上就能做
 
-- 一般開發指令與 make 目標的對應見 README.md 的「開發指令」一節，交叉編譯與版本戳記見 AGENTS.md。CI 的 build-test job 依序跑格式檢查、vet、`make check-3rd`、`go test -race ./...`、`make dist`、`make check-subsystem` 與 `make package`，ui-test job 跑 Playwright，兩者都在 Linux runner 上，都不需要 Windows。
+- 一般開發指令與 make 目標的對應見 README.md 的「開發指令」一節，交叉編譯與版本戳記見 AGENTS.md。CI 的 build-test job 依序跑格式檢查、vet、`make check-3rd`、`go test -race -timeout 20m ./...`、`make dist`、`make check-subsystem` 與 `make package`，ui-test job 跑 Playwright，兩者都在 Linux runner 上，都不需要 Windows。加 `-race` 建置時，配號紀錄的窮舉探索（只在單一 goroutine 上運算，競態偵測抓不到東西，只會讓它慢上許多倍）探索的深度較淺；不加 `-race` 的建置，包含 windows-test，仍探索完整深度。
 - 暫存目錄要隔離。程式把上傳的工具存在系統暫存目錄下、以 nrf-factory-tool 開頭的專用目錄（檔名隨機），啟動時會清理暫存目錄裡過期的韌體檔，以及舊版留下的固定檔名 nrf-factory-nrfutil 副本；設定工具的 handler 測試會在暫存目錄建立這種專用目錄。會建立這種專用目錄的測試都已用 main_test.go 的 isolateTemp 把暫存目錄改到測試專屬目錄；啟動清理與行程層測試仍可能碰到系統暫存目錄，所以同一台機器上若有正在執行的 nRF Factory，跑 go 測試前把 TMPDIR 指向一個臨時目錄。
 - 設定檔要隔離。程式從使用者設定目錄下 `nrf-factory` 資料夾的 config.json 讀取設定的 nrfutil，環境變數 `NRF_FACTORY_CONFIG_DIR` 非空時改用它指定的目錄。所有會啟動真執行檔的 go 測試都把它指向測試自己的暫存目錄（startup_process_unix_test.go 的 appTestEnv）；Playwright 啟動的服務指向 tests/.bin/config，real-backend-jlink-count.spec.ts 啟動的實例指向它自己的暫存目錄。自己手動跑 go 測試或啟動程式試驗時，也先把它指向臨時目錄，避免讀到或寫到開發機上真正的設定。跑完可以確認使用者設定目錄下沒有多出 nrf-factory 資料夾。
 - 設定 nrfutil 的行程層測試（pin_process_unix_test.go）會用 go build 編出一個假的 nrfutil 執行檔，因為 `-set-nrfutil` 要求本平台的執行檔頭，shell 腳本過不了；以設定的 nrfutil 啟動服務的測試則直接寫 config.json，可以用 shell 腳本。純函式的部分（設定檔讀寫、`-set-nrfutil` 的檢查、來源解析）在 config_test.go，Windows 上也會執行。

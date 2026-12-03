@@ -168,6 +168,7 @@ func serialExploreCheck(l, out serialLedger, e serialExploreEvent, serial uint64
 // Every sequence of events up to the depth, from one ledger with serials
 // limited to 5, with duplicate states pruned.
 func TestSerialExploreAllEvents(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("explores every event sequence")
 	}
@@ -180,10 +181,21 @@ func TestSerialExploreAllEvents(t *testing.T) {
 		l    serialLedger
 		path []string
 	}
+	// Without -race depth 6 reaches 111,805 states in about 8 seconds on an
+	// Apple silicon Mac; depth 7 would take several times longer. The explore
+	// runs on one goroutine, so -race finds nothing here and only slows it:
+	// depth 6 took 142 seconds and depth 5 took 29, so race builds stop at 5.
+	// The full depth still runs in every build without -race, windows-test
+	// included.
+	maxDepth := 6
+	if raceEnabled {
+		maxDepth = 5
+	}
+	t.Logf("exploring to depth %d", maxDepth)
 	seen := map[string]bool{serialExploreKey(t, first): true}
 	front := []node{{first, nil}}
 	failures := 0
-	for depth := 1; depth <= serialExploreDepth && failures == 0; depth++ {
+	for depth := 1; depth <= maxDepth && failures == 0; depth++ {
 		var next []node
 		for _, nd := range front {
 			before := serialExploreKey(t, nd.l)

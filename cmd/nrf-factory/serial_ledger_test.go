@@ -1628,7 +1628,12 @@ func TestSerialUnconfirmedGrowth(t *testing.T) {
 	}
 }
 
+// The 16 MiB ledgers make this the slowest test under -race (264 seconds run
+// one subtest at a time on an Apple silicon Mac), so it runs in parallel with
+// the other slow single-goroutine serial tests. Parallel tests here must not
+// change package state such as renameSerialLedger.
 func TestSerialBeginLeavesRoomForOutcomes(t *testing.T) {
+	t.Parallel()
 	const serial = 1
 	type outcome struct {
 		name  string
@@ -1666,6 +1671,7 @@ func TestSerialBeginLeavesRoomForOutcomes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			store := openTestSerialStore(t, dir)
 			fits := serialPadded(t, maxSerialLedgerBytes-serialLedgerReserve, tt.step)
@@ -1814,6 +1820,7 @@ func (c *serialRandomChecker) check(step int, kind, side string, before, out ser
 }
 
 func TestSerialRandomEvents(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(20311))
 	l := serialWithStart(t, 100)
 	c := &serialRandomChecker{t: t, last: map[string]uint64{}, everVoided: map[uint64]bool{}, flashed: map[serialFlashedKey]bool{},
@@ -2109,6 +2116,7 @@ func TestSerialStoreBadFile(t *testing.T) {
 }
 
 func TestSerialStoreRefusesOversizedSave(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := openTestSerialStore(t, dir)
 	l, _ := serialBegin(t, serialWithStart(t, 1), "L")
