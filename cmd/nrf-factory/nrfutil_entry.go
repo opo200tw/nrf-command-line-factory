@@ -142,7 +142,9 @@ func (w installTraceWriter) Write(p []byte) (int, error) {
 // startNRFUtilInstall runs the install flow in the background so the window
 // opens at once; until it ends every nrfutil handler is refused.
 func (a *app) startNRFUtilInstall(o nrfutilInstallOptions) {
-	ctx, cancel := a.opContext(o.deadline)
+	// No deadline here: ensure applies its own, and one here would also cut
+	// short the J-Link check that follows a long install.
+	ctx, cancel := context.WithCancel(a.opCtx)
 	done := make(chan struct{})
 	o.onInstallStart = func() {
 		a.mu.Lock()
@@ -170,6 +172,15 @@ func (a *app) finishNRFUtilInstall(ctx context.Context, result nrfutilInstallRes
 		return
 	}
 	status := preflightInstalled(ctx, a.currentCommand(), result)
+	if ctx.Err() != nil {
+		// A cancelled J-Link check reads as a missing J-Link version; the
+		// stop, not the station, is the reason it ended.
+		a.mu.Lock()
+		a.installBlock = nrfutilCheckAbortedText
+		a.mu.Unlock()
+		fmt.Fprintln(a.console, nrfutilCheckAbortedText)
+		return
+	}
 	a.mu.Lock()
 	a.env = result.env
 	a.setToolStatus(status)

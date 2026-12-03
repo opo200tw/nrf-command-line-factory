@@ -129,9 +129,10 @@ test.describe("production startup installs nRF Util in the background", () => {
 
   test("the page blocks flash and detect while installing, then shows the trace and unblocks", async ({ page }) => {
     if (!instance) throw new Error("the app did not start");
-    await page.goto(instance.url);
+    const app: Instance = instance;
+    await page.goto(app.url);
     await expect(page.locator("#toolMessage")).toHaveText(new RegExp(`^(${CHECKING}|${INSTALLING})$`));
-    await expect.poll(() => existsSync(path.join(instance.fakeDir, "started"))).toBe(true);
+    await expect.poll(() => existsSync(path.join(app.fakeDir, "started"))).toBe(true);
 
     await expect(page.locator("#toolMessage")).toHaveText(INSTALLING, { timeout: 10_000 });
     await expect(page.locator("#toolContact")).toHaveText(INSTALLING);
@@ -144,7 +145,7 @@ test.describe("production startup installs nRF Util in the background", () => {
     await expect(page.locator("#installButton")).toHaveCount(0);
     await expect(page.locator(".log-line.info", { hasText: START })).toHaveCount(1, { timeout: 10_000 });
 
-    writeFileSync(path.join(instance.fakeDir, "release"), "");
+    writeFileSync(path.join(app.fakeDir, "release"), "");
     await expect(page.locator(".log-line.success", { hasText: RESULT })).toHaveCount(1, { timeout: 15_000 });
     await expect(page.locator(".log-line.error", { hasText: RESULT })).toHaveCount(0);
     await expect(page.locator("#toolStatus")).not.toHaveClass(/pending/);
@@ -153,11 +154,11 @@ test.describe("production startup installs nRF Util in the background", () => {
     await expect(page.locator("#flashButton")).toBeEnabled();
     await expect(page.locator("#detectButton")).toBeEnabled();
 
-    const calls = readFileSync(path.join(instance.fakeDir, "calls"), "utf8").trim().split("\n");
+    const calls = readFileSync(path.join(app.fakeDir, "calls"), "utf8").trim().split("\n");
     const homes = new Set(calls.map((line) => line.split("|")[0]));
     expect([...homes]).toHaveLength(1);
-    expect([...homes][0].startsWith(instance.state + path.sep)).toBe(true);
-    expect(existsSync(path.join(instance.root, "shared-home"))).toBe(false);
-    expect(existsSync(path.join(instance.fakeDir, "refused"))).toBe(false);
+    expect([...homes][0].startsWith(app.state + path.sep)).toBe(true);
+    expect(existsSync(path.join(app.root, "shared-home"))).toBe(false);
+    expect(existsSync(path.join(app.fakeDir, "refused"))).toBe(false);
   });
 });

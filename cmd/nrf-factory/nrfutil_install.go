@@ -471,15 +471,16 @@ const (
 )
 
 type nrfutilInstallResult struct {
-	ready         bool
-	installed     bool
-	failure       nrfutilInstallFailure
-	message       string
-	rejectedPaths []string
-	home          string
-	coreVersion   string
-	deviceVersion string
-	env           nrfutilEnv
+	ready          bool
+	installed      bool
+	installStarted bool
+	failure        nrfutilInstallFailure
+	message        string
+	rejectedPaths  []string
+	home           string
+	coreVersion    string
+	deviceVersion  string
+	env            nrfutilEnv
 }
 
 func (r nrfutilInstallResult) versionMismatch() bool {
@@ -545,19 +546,11 @@ func (o nrfutilInstallOptions) logf(format string, args ...any) {
 // ensureNRFUtilInstalled installs at most once per call, so a station whose
 // install keeps failing does not reinstall in a loop.
 func ensureNRFUtilInstalled(ctx context.Context, o nrfutilInstallOptions) nrfutilInstallResult {
-	started := false
-	onInstallStart := o.onInstallStart
-	o.onInstallStart = func() {
-		started = true
-		if onInstallStart != nil {
-			onInstallStart()
-		}
-	}
 	result := o.ensure(ctx)
 	if !result.ready && errors.Is(ctx.Err(), context.Canceled) {
 		home := result.home
 		message := nrfutilCheckAbortedText
-		if started {
+		if result.installStarted {
 			message = nrfutilInstallAbortedText
 		}
 		result = nrfutilFailed(nrfutilFailAborted, message)
@@ -688,6 +681,7 @@ func (o nrfutilInstallOptions) checkAndInstall(ctx context.Context, root string)
 	default:
 		o.logf("%s失敗：%s", nrfutilInstallResultPrefix, result.message)
 	}
+	result.installStarted = true
 	return result
 }
 

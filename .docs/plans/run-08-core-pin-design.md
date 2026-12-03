@@ -594,5 +594,6 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
 - 確認與安裝的結果不是就緒時，不得執行任何 nrfutil。處理：不是就緒的結果所帶的環境是零值，`nrfutilCommand` 拒絕組出指令；handler 由安裝狀態擋下（409）。測試：TestNoNRFUtilRunsWithoutAReadyResult、TestStartupInstallFailureKeepsHandlersRefused、TestEveryNRFUtilCallCarriesTheDedicatedEnvironment。
 - 正式入口一定要傳入燒錄中的判斷函式。處理：三個正式入口都經同一個函式組出選項，這個函式一律傳入對狀態目錄 inflight 資料夾的燒錄中判斷。測試：TestStartupWaitsForAnotherInstanceFlashing、TestStationFlashActiveReadsTheStateDir。
 - Nordic 若改變 tarball 格式或這兩個環境變數的行為，換版時要重新實測；6.9 的第 1 步與 7.2 會發現。處理：不變，仍是換版步驟的一部分（6.9 第 1 步、7.2）。
-- app 視窗開不起來（找不到瀏覽器、舊視窗還開著）時，程式經對話框或 stderr 結束，這條路徑不經 `runStop`，背景的確認與安裝會被留下繼續寫版本目錄。處理：結束之前先中止安裝並等 nrfutil 的行程樹結束（上限 `abortGrace`），未確認燒錄的提示在鎖內複製後才交給對話框。測試：TestWindowFailureAbortsTheStartupInstall（安裝進行中走這條路徑，之後沒有殘留的啟動器行程、沒有完成標記，-race 無報告）。
+- app 視窗開不起來（找不到瀏覽器、無法啟動 app 視窗）時，程式經對話框或 stderr 結束，這條路徑不經停止流程，背景的確認與安裝會被留下繼續寫版本目錄。舊視窗還開著（app 視窗在載入頁面前就結束）的那條路徑不同：它先走停止流程，安裝在那裡已經中止，之後才顯示對話框。處理：兩條路徑結束之前都先中止安裝並等 nrfutil 的行程樹結束（上限 `abortGrace`；已中止時立即返回），未確認燒錄的提示在鎖內複製後才交給對話框。測試：TestWindowFailureAbortsTheStartupInstall（安裝進行中走這條路徑，之後沒有殘留的啟動器行程、沒有完成標記，-race 無報告）。
 - `-set-nrfutil` 的安裝過程訊息不加前綴（`-check` 的加 `[INFO] `）；`-check` 找不到狀態目錄時不印 nRF Util 安裝目錄那一行。
+- 安裝就緒之後的 J-Link 檢查若因停止要求被取消，讀不到 J-Link 版本會被誤報為 J-Link 的問題。處理：正常啟動的背景工作只帶可取消、不帶期限的 context，總期限只由確認與安裝流程自己套用，長時間安裝之後的 J-Link 檢查不被截短；J-Link 檢查之後 context 已取消時，不更新工具狀態、不寫「工具檢查：」那一行，擋下的訊息是「nRF Util 檢查已中止」。測試：TestCancelledJLinkCheckAfterInstallSaysCheckAborted、TestJLinkCheckAfterALongInstallRunsInFull。

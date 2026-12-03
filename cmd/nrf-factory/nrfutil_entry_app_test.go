@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -125,7 +126,13 @@ func TestEveryNRFUtilCallCarriesTheDedicatedEnvironment(t *testing.T) {
 
 			status := preflightInstalled(context.Background(), launcher, result)
 			if !status.ready || status.jLinkDetail != "V9.24a" {
-				t.Fatalf("tool check after install = %+v", status)
+				// The text fallback keeps going so the per-call environment
+				// check below names the call that ran without it.
+				report := t.Fatalf
+				if tc.jsonOut != "" {
+					report = t.Errorf
+				}
+				report("tool check after install = %+v", status)
 			}
 			if got := probeNRFUtilCore(result.env, launcher); got.coreVersion == "" {
 				t.Errorf("-set-nrfutil verification = %+v", got)
@@ -270,6 +277,74 @@ func TestStartupInstallFailureKeepsHandlersRefused(t *testing.T) {
 	assertRefused(t, a.app, nrfutilInstallFailedText)
 	if n := len(state.InstallTrace); n == 0 || state.InstallTrace[n-1].Level != "error" || !strings.HasPrefix(state.InstallTrace[n-1].Message, nrfutilInstallResultPrefix+"失敗") {
 		t.Errorf("installTrace = %+v, want the failure result last as an error", state.InstallTrace)
+	}
+}
+
+// With the context cancelled, the J-Link check after a ready install cannot
+// read the version of a J-Link whose folder name carries none, and must not
+// report that as a J-Link fault.
+func TestCancelledJLinkCheckAfterInstallSaysCheckAborted(t *testing.T) {
+	f := newInstallFixture(t)
+	f.setLauncher(fakeLauncherConfig{Answers: stationAnswers()})
+	result := f.mustInstall()
+	t.Setenv(fakeLauncherConfigEnv, f.config)
+	stationJLink(t)
+	application := startupInstallApp(nrfutilChoice{command: f.opts.command, source: toolSourceBundled}, io.Discard)
+	console, runLog := &lockedBuffer{}, &lockedBuffer{}
+	application.console, application.runLog = console, runLog
+	application.mu.Lock()
+	probe, ready, message := application.toolProbe, application.toolReady, application.toolMessage
+	application.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	application.finishNRFUtilInstall(ctx, result)
+
+	application.mu.Lock()
+	unchanged := reflect.DeepEqual(application.toolProbe, probe) && application.toolReady == ready && application.toolMessage == message
+	application.mu.Unlock()
+	if !unchanged {
+		t.Errorf("the tool status changed after a cancelled J-Link check: %+v", application.currentSnapshot())
+	}
+	if state := application.currentSnapshot(); !state.ToolBlocked || state.ToolReady || state.ToolMessage != nrfutilCheckAbortedText {
+		t.Errorf("state = %+v, want blocked with %q", state, nrfutilCheckAbortedText)
+	}
+	if strings.Contains(runLog.String(), "工具檢查：") {
+		t.Errorf("run log = %q, want no tool check line", runLog.String())
+	}
+	if !strings.Contains(console.String(), nrfutilCheckAbortedText+"\n") {
+		t.Errorf("console = %q, want the check-aborted line", console.String())
+	}
+}
+
+// The install deadline bounds the check and install only; a J-Link check that
+// starts near it after a long install still runs to the end.
+func TestJLinkCheckAfterALongInstallRunsInFull(t *testing.T) {
+	f := newInstallFixture(t)
+	f.opts.deadline = 3 * time.Second
+	f.setLauncher(fakeLauncherConfig{
+		Answers: stationAnswers(),
+		DelayMs: map[string]int{"install": 2000, "other": 1500},
+	})
+	isolateTemp(t)
+	a := startFixtureInstall(t, f)
+	a.mu.Lock()
+	done := a.installDone
+	a.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the install flow did not end")
+	}
+	state := a.currentSnapshot()
+	a.mu.Lock()
+	detail := a.toolProbe.jLinkDetail
+	a.mu.Unlock()
+	if state.ToolBlocked || !state.ToolReady || detail != "V9.24a" {
+		t.Fatalf("state = %+v, J-Link detail %q; want ready with V9.24a", state, detail)
+	}
+	if n := len(state.InstallTrace); n == 0 || state.InstallTrace[n-1].Level != "success" {
+		t.Errorf("installTrace = %+v, want a finished install", state.InstallTrace)
 	}
 }
 
