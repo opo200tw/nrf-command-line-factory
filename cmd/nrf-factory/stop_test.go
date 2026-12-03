@@ -344,6 +344,8 @@ func TestStopAcceptingRejectsNewOperations(t *testing.T) {
 		tc.handler(recorder, tc.request)
 		if recorder.Code != http.StatusConflict {
 			t.Errorf("%s: status = %d, want %d, body = %s", tc.name, recorder.Code, http.StatusConflict, recorder.Body.String())
+		} else if got := decodeAPIError(t, recorder); got != stoppingRefusedText {
+			t.Errorf("%s: error = %q, want %q", tc.name, got, stoppingRefusedText)
 		}
 		if application.isBusy() {
 			t.Errorf("%s: a rejected request left the app busy", tc.name)
