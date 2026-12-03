@@ -29,7 +29,7 @@
 
 ### 工站前置條件
 
-程式執行檔本身**不嵌入** Nordic / SEGGER 工具。release zip 內附 Nordic 的 nrfutil 執行檔（launcher，`3rd/nrfutil`、`3rd/nrfutil.exe`；它在首次執行時另行安裝下表的 nRF Util core，需要網路），來源、版本與 SHA-256 記在 `3rd/MANIFEST.json`，授權聲明在 `3rd/NOTICE`；`device` 子命令與 J-Link 工站需先裝好。  
+程式執行檔本身**不嵌入** Nordic / SEGGER 工具。release zip 內附 Nordic 的 nrfutil 執行檔（launcher，`3rd/nrfutil`、`3rd/nrfutil.exe`；它在首次執行時另行安裝下表的 nRF Util core，需要網路），來源、版本與 SHA-256 記在 `3rd/MANIFEST.json`，授權聲明在 `3rd/NOTICE`；`device` 子命令與 J-Link 工站需先裝好。`3rd/` 另附該平台的 nRF Util core 8.2.0 與 device 命令 2.19.4 的套件檔（tarball），目前程式還不使用它們。  
 **固定版本與官方下載步驟**見 **[docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md)**（對齊本開發機已驗證組合）。
 
 | 項目 | 版本 | 用途 |
@@ -117,7 +117,7 @@ make package    # 先跑 make check-3rd 與 make dist，另外把各平台打包
 | `nrf-factory-windows-amd64-console.exe` | Windows 10/11 x64 主控台版：除錯與 `-check`、`-version` 等命令列用途 |
 | `nrf-factory-darwin-arm64` | macOS Apple Silicon |
 
-`make package` 會為每個平台產出 `dist/nrf-factory-<version>-<os>-<arch>.zip`（內含 `dist/` 執行檔、`3rd/` 的 nrfutil 執行檔（launcher）與 `3rd/MANIFEST.json`、`3rd/NOTICE`、`CHANGELOG.md`、`docs/INSTALL-AND-RUN.md`、`docs/PROJECT-PROFILES.md`、`examples/project.example.json`；Windows zip 內有 GUI 版與主控台版兩個執行檔），以及對應的 `dist/SHA256SUMS`。`make check-subsystem` 檢查 `dist/` 裡現有兩個 Windows 執行檔的 PE subsystem（GUI 版為 Windows GUI、主控台版為 Windows CUI），本身不建置，要在 `make dist` 或 `make package` 之後執行；CI 的 build-test 與 Release workflow 都會跑這一步。
+`make package` 會為每個平台產出 `dist/nrf-factory-<version>-<os>-<arch>.zip`（內含 `dist/` 執行檔、`3rd/` 的 nrfutil 執行檔（launcher）、該平台的 core 與 device 套件檔（目前程式還不使用）與 `3rd/MANIFEST.json`、`3rd/NOTICE`、`CHANGELOG.md`、`docs/INSTALL-AND-RUN.md`、`docs/PROJECT-PROFILES.md`、`examples/project.example.json`；Windows zip 內有 GUI 版與主控台版兩個執行檔），以及對應的 `dist/SHA256SUMS`。`make check-subsystem` 檢查 `dist/` 裡現有兩個 Windows 執行檔的 PE subsystem（GUI 版為 Windows GUI、主控台版為 Windows CUI），本身不建置，要在 `make dist` 或 `make package` 之後執行；CI 的 build-test 與 Release workflow 都會跑這一步。
 
 建置會用 `-ldflags -X` 把版本注入執行檔（`main.version` / `main.commit` / `main.date`），版本字串取自 `git describe --tags --always --dirty`；執行 `<binary> -version` 會印出目前版本。Windows GUI 版另外以 `-H windowsgui` 連結，主控台版與 macOS 版不帶這一項。程式在 Windows 上啟動時讀自己執行檔 PE 檔頭的 subsystem 判斷是不是 GUI 版，與 `make check-subsystem` 檢查的是同一個欄位，不另外以連結參數標記。
 

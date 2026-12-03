@@ -22,6 +22,8 @@
 
 ## 進度
 - 2026-12-03：設計草稿在 .docs/plans/run-08-core-pin-design.md，含產品負責人當天的決定（內附 core 8.2.0 與 device 2.19.4 的 tarball，裝在程式專屬的安裝目錄）、實測事實、PR 拆分，以及架構審查後定案的設計決定（背景安裝、以版本命名的安裝目錄）；仍未決的事列在設計文件的未解決問題；尚未實作。
+- 2026-12-03：設計第 8 節的 PR 2：3rd 加入四個套件檔、MANIFEST.json、3rd/NOTICE 與決策紀錄的延伸、make package 打包、Release workflow 的內容清單；四個套件檔的雜湊都與 Nordic 套件索引的記載相同（含先前未比對的 macOS 兩個）。程式還不使用這些檔。
+- 2026-12-03：確認與安裝流程已合併（#109）；產品負責人決定套件檔不用 git-lfs、直接進 git，3rd/NOTICE 指向套件檔內的授權檔。
 
 ## 相關
 - 檔案: docs/INSTALL-AND-RUN.md

@@ -14,6 +14,8 @@ nRF Factory 執行檔本身**不內嵌** Nordic / SEGGER 工具。release zip �
 > nrfutil 已內附於 release（`3rd/nrfutil` / `3rd/nrfutil.exe`），程式啟動會自動採用，通常**不需**手動安裝 nrfutil core。但仍需依 A.2 安裝 `device` 子命令（可用畫面上的「安裝 device 命令」按鈕），並依 A.3 安裝 SEGGER J-Link。正式啟動（沒有 `-dev`）時，nrfutil 只從工程人員以 `-set-nrfutil` 設定的那一份（見 A.5 節）與內附的 `3rd`（執行檔旁或上一層；正式版會先比對建置時記下的雜湊，不符就擋下、不回退，見 A.5 節）依序採用，PATH 上的 nrfutil 不採用，操作員也不能在畫面上換工具；環境變數 `NRFUTIL_PATH` 會被忽略，畫面上也沒有指定 nrfutil 的選取項目，找不到 nrfutil 時改顯示「找不到 nrfutil，請聯絡工程人員」。工程人員除錯時若要改用自己的 nrfutil，以開發者模式 `-dev` 啟動（見 B.2 節），再設 `NRFUTIL_PATH`、用畫面上的選取項目指定，或使用 PATH 上的 nrfutil。畫面上傳的檔案必須是本平台的執行檔，程式把它存放在程式專用的暫存目錄，程式結束時刪除；強制結束時可能留下，可以手動刪除暫存目錄下 nrf-factory-tool 開頭的目錄。
 >
 > 內附的是 Nordic 的 nrfutil 執行檔（launcher），nRF Util core 由它在首次啟動時經網路另行安裝到使用者目錄並呼叫。已經裝過 core 的安裝目錄沿用原本的版本；2026-12-03 在新建的安裝目錄取到的是 9.0.0。內附檔的來源、版本與 SHA-256 見 zip 內的 `3rd/MANIFEST.json`，授權聲明見 `3rd/NOTICE`。
+>
+> zip 的 `3rd/` 另附該平台的 nRF Util core 8.2.0 與 device 命令 2.19.4 的套件檔（tarball，見 B.1 節）。目前程式還不使用它們，上面的安裝方式不變。
 
 ### A.1 已驗證版本
 
@@ -218,8 +220,12 @@ examples/project.example.json        （專案設定檔的範例）
 3rd/
   nrfutil.exe                        （Windows 版才有）
   nrfutil                            （macOS 版才有）
+  nrfutil-x86_64-pc-windows-msvc-8.2.0.tar.gz          （Windows 版才有，core 套件檔，目前程式不使用）
+  nrfutil-device-x86_64-pc-windows-msvc-2.19.4.tar.gz  （Windows 版才有，device 套件檔，目前程式不使用）
+  nrfutil-aarch64-apple-darwin-8.2.0.tar.gz            （macOS 版才有，core 套件檔，目前程式不使用）
+  nrfutil-device-aarch64-apple-darwin-2.19.4.tar.gz    （macOS 版才有，device 套件檔，目前程式不使用）
   MANIFEST.json                      （內附檔的來源、版本、SHA-256、授權）
-  NOTICE                             （nrfutil 的版權與授權聲明）
+  NOTICE                             （nrfutil 與套件檔的版權與授權聲明）
 dist/
   nrf-factory-windows-amd64.exe          （Windows 版才有，GUI 版，產線雙擊這個）
   nrf-factory-windows-amd64-console.exe  （Windows 版才有，主控台版，除錯與命令列用途）

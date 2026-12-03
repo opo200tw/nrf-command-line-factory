@@ -22,11 +22,18 @@ var osMetadataFiles = map[string]bool{
 	"Thumbs.db": true,
 }
 
+var packageNames = map[string]bool{
+	"nrfutil":        true,
+	"nrfutil-device": true,
+}
+
 type manifest struct {
 	Files []struct {
-		File   string `json:"file"`
-		SHA256 string `json:"sha256"`
-		Size   int64  `json:"size"`
+		File     string `json:"file"`
+		Platform string `json:"platform"`
+		Package  string `json:"package"`
+		SHA256   string `json:"sha256"`
+		Size     int64  `json:"size"`
 	} `json:"files"`
 }
 
@@ -83,6 +90,27 @@ func TestManifestMatchesFiles(t *testing.T) {
 		if size != e.Size {
 			t.Errorf("%s: size is %d, manifest says %d", e.File, size, e.Size)
 		}
+	}
+}
+
+func TestPackageEntriesIdentifiable(t *testing.T) {
+	m := loadManifest(t)
+	seen := map[[2]string]string{}
+	for _, e := range m.Files {
+		if e.Package == "" {
+			continue
+		}
+		if !packageNames[e.Package] {
+			t.Errorf("%s: package %q is not nrfutil or nrfutil-device", e.File, e.Package)
+		}
+		if e.Platform == "" {
+			t.Errorf("%s: package entry has no platform", e.File)
+		}
+		key := [2]string{e.Platform, e.Package}
+		if prev, ok := seen[key]; ok {
+			t.Errorf("%s and %s are both package %s for platform %s", prev, e.File, e.Package, e.Platform)
+		}
+		seen[key] = e.File
 	}
 }
 

@@ -31,6 +31,66 @@
       "license_url": "https://docs.nordicsemi.com/r/bundle/nrfutil/page/readme.html/licenses",
       "license_note": "Nordic's license page does not carry the text; it says to run the command with --license. The text in 3rd/NOTICE was taken from that output on 2026-12-01, which the locally installed nRF Util core 8.2.0 produced; the launcher file itself carries no readable license text.",
       "signature_verification": "Authenticode. The embedded certificate chain read offline on macOS names the signer 'CN=Nordic Semiconductor, O=Nordic Semiconductor' issued by 'Microsoft ID Verified CS EOC CA 04', signingTime 2026-04-23. Chain trust and digest validity are not verified offline; verify on Windows with Get-AuthenticodeSignature (expect Status Valid) or signtool verify /pa."
+    },
+    {
+      "file": "nrfutil-x86_64-pc-windows-msvc-8.2.0.tar.gz",
+      "platform": "windows-x86_64",
+      "package": "nrfutil",
+      "component": "nRF Util core package file (tarball)",
+      "upstream_url": "https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/packages/nrfutil/nrfutil-x86_64-pc-windows-msvc-8.2.0.tar.gz",
+      "version": "8.2.0",
+      "version_source": "SHA-256 equals the cksum of version 8.2.0 (yanked false) in Nordic's package index https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/index/x86_64-pc-windows-msvc/nrfutil; queried 2026-12-03",
+      "size": 3109081,
+      "sha256": "a0284c4f9f7cd58185c9b6cb184f9456c6de701c27cc63c89a8260b4c649bcce",
+      "license": "LicenseRef-Nordic-1-Clause",
+      "license_url": "https://docs.nordicsemi.com/r/bundle/nrfutil/page/readme.html/licenses",
+      "license_note": "The package carries its license file at data/share/nrfutil-core/licenses.json (package license, Nordic components and third-party components with full texts) and a CycloneDX SBOM at data/share/nrfutil-core/sbom.gzip. The package license text is the one reproduced in 3rd/NOTICE.",
+      "signature_verification": "None checked. The tarball contains no signature file, and the 2026-12-03 server directory listing shows no signature file beside it; the signatures of the binaries inside were not inspected. Authenticity rests on the SHA-256 alone."
+    },
+    {
+      "file": "nrfutil-device-x86_64-pc-windows-msvc-2.19.4.tar.gz",
+      "platform": "windows-x86_64",
+      "package": "nrfutil-device",
+      "component": "nRF Util device command package file (tarball)",
+      "upstream_url": "https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/packages/nrfutil-device/nrfutil-device-x86_64-pc-windows-msvc-2.19.4.tar.gz",
+      "version": "2.19.4",
+      "version_source": "SHA-256 equals the cksum of version 2.19.4 (yanked false) in Nordic's package index https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/index/x86_64-pc-windows-msvc/nrfutil-device; queried 2026-12-03",
+      "size": 9441928,
+      "sha256": "c652971efe0235eca4214191afad10454cfc3ce4e91953f1b71a10d71607b8dd",
+      "license": "LicenseRef-Nordic-1-Clause",
+      "license_url": "https://docs.nordicsemi.com/r/bundle/nrfutil/page/readme.html/licenses",
+      "license_note": "The package carries its license file at data/share/nrfutil-device/licenses.json (package license, Nordic components and third-party components with full texts) and a CycloneDX SBOM at data/share/nrfutil-device/sbom.gzip. The package license text is the one reproduced in 3rd/NOTICE.",
+      "signature_verification": "None checked. The tarball contains no signature file, and the 2026-12-03 server directory listing shows no signature file beside it; the signatures of the binaries inside were not inspected. Authenticity rests on the SHA-256 alone."
+    },
+    {
+      "file": "nrfutil-aarch64-apple-darwin-8.2.0.tar.gz",
+      "platform": "darwin-arm64",
+      "package": "nrfutil",
+      "component": "nRF Util core package file (tarball)",
+      "upstream_url": "https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/packages/nrfutil/nrfutil-aarch64-apple-darwin-8.2.0.tar.gz",
+      "version": "8.2.0",
+      "version_source": "SHA-256 equals the cksum of version 8.2.0 (yanked false) in Nordic's package index https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/index/aarch64-apple-darwin/nrfutil; queried 2026-12-03",
+      "size": 2815231,
+      "sha256": "994d34c4814bd9da7fd05e02320a92e127137ff485e12c95b3816b11352180b6",
+      "license": "LicenseRef-Nordic-1-Clause",
+      "license_url": "https://docs.nordicsemi.com/r/bundle/nrfutil/page/readme.html/licenses",
+      "license_note": "The package carries its license file at data/share/nrfutil-core/licenses.json (package license, Nordic components and third-party components with full texts) and a CycloneDX SBOM at data/share/nrfutil-core/sbom.gzip. The package license text is the one reproduced in 3rd/NOTICE.",
+      "signature_verification": "None checked. The tarball contains no signature file, and the 2026-12-03 server directory listing shows no signature file beside it; the signatures of the binaries inside were not inspected. Authenticity rests on the SHA-256 alone."
+    },
+    {
+      "file": "nrfutil-device-aarch64-apple-darwin-2.19.4.tar.gz",
+      "platform": "darwin-arm64",
+      "package": "nrfutil-device",
+      "component": "nRF Util device command package file (tarball)",
+      "upstream_url": "https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/packages/nrfutil-device/nrfutil-device-aarch64-apple-darwin-2.19.4.tar.gz",
+      "version": "2.19.4",
+      "version_source": "SHA-256 equals the cksum of version 2.19.4 (yanked false) in Nordic's package index https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/index/aarch64-apple-darwin/nrfutil-device; queried 2026-12-03",
+      "size": 8660259,
+      "sha256": "82053d55ac98999de98722bbd089cc5b172ab91e30f430a5974a3ddd5ee4d287",
+      "license": "LicenseRef-Nordic-1-Clause",
+      "license_url": "https://docs.nordicsemi.com/r/bundle/nrfutil/page/readme.html/licenses",
+      "license_note": "The package carries its license file at data/share/nrfutil-device/licenses.json (package license, Nordic components and third-party components with full texts) and a CycloneDX SBOM at data/share/nrfutil-device/sbom.gzip. The package license text is the one reproduced in 3rd/NOTICE.",
+      "signature_verification": "None checked. The tarball contains no signature file, and the 2026-12-03 server directory listing shows no signature file beside it; the signatures of the binaries inside were not inspected. Authenticity rests on the SHA-256 alone."
     }
   ]
 }
