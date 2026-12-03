@@ -107,7 +107,7 @@ func runTree(ctx context.Context, script string) <-chan runResult {
 	go func() {
 		begin := time.Now()
 		var output bytes.Buffer
-		err := execCommand(ctx, script, nil, &output)
+		err := execCommand(ctx, passthroughNRFUtilEnv(), script, nil, &output)
 		result <- runResult{err: err, elapsed: time.Since(begin)}
 	}()
 	return result
@@ -219,7 +219,7 @@ func TestExecCommandSucceedsWhenDescendantKeepsPipeOpen(t *testing.T) {
 
 	var output bytes.Buffer
 	begin := time.Now()
-	err := execCommand(context.Background(), script, nil, &output)
+	err := execCommand(context.Background(), passthroughNRFUtilEnv(), script, nil, &output)
 	elapsed := time.Since(begin)
 
 	if err != nil {

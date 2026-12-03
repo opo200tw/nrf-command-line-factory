@@ -3,11 +3,9 @@ import {
   defaultState,
   firmwareFile,
   gotoApp,
-  makeGate,
   ndjson,
   AppState,
   FLASH_ROUTE,
-  INSTALL_ROUTE,
   STATE_ROUTE,
 } from "./helpers";
 
@@ -28,21 +26,6 @@ async function openApp(page: Page, initial: Partial<AppState> = {}) {
   const state = await gotoApp(page, initial);
   await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
   return state;
-}
-
-async function holdInstall(page: Page) {
-  const gate = makeGate();
-  await page.route(INSTALL_ROUTE, async (route) => {
-    await gate.opened;
-    await route.fulfill({
-      status: 200,
-      contentType: "application/x-ndjson; charset=utf-8",
-      body: ndjson([
-        { level: "success", message: "device 命令安裝完成", done: true, success: true, state: defaultState() },
-      ]),
-    });
-  });
-  return gate;
 }
 
 async function recordBusyTexts(page: Page) {
@@ -72,51 +55,13 @@ async function expectNeutralBusy(page: Page) {
 }
 
 test.describe("busy display by kind", () => {
-  test("installing the device command shows install wording, not flashing", async ({ page }) => {
-    await gotoApp(page, { deviceReady: false });
-    const gate = await holdInstall(page);
-
-    await page.locator("#installButton").click();
-
-    await expect(page.locator("body")).toHaveClass(/busy/);
-    await expect(flashButton(page)).toHaveText(/^正在安裝 device 命令/);
-    await expect(flashButton(page)).not.toContainText("燒錄");
-    await expect(busyMark(page)).toBeVisible();
-    await expect(busyMark(page)).toHaveText("INSTALLING", { useInnerText: true });
-    await expect(busyMark(page)).not.toHaveText(/programming/i, { useInnerText: true });
-
-    gate.open();
+  test("the startup nRF Util install is not shown as busy and does not prevent beforeunload", async ({ page }) => {
+    await openApp(page, { toolReady: false, toolBlocked: true, toolMessage: "正在安裝 nRF Util…" });
 
     await expect(page.locator("body")).not.toHaveClass(/busy/);
-    await expect(flashButton(page)).toHaveText("開始燒錄 L");
     await expect(busyMark(page)).toBeHidden();
-  });
-
-  test("both buttons show the same elapsed seconds while installing", async ({ page }) => {
-    await openApp(page, { deviceReady: false });
-    const gate = await holdInstall(page);
-
-    await page.locator("#installButton").click();
-    await expect(page.locator("body")).toHaveClass(/busy/);
-    await page.clock.runFor(7000);
-    await expect(page.locator("#installButton")).toHaveText("安裝 device 命令 · 7 秒");
-    await expect(flashButton(page)).toHaveText("正在安裝 device 命令 · 7 秒");
-
-    gate.open();
-    await expect(page.locator("body")).not.toHaveClass(/busy/);
-  });
-
-  test("an install started by this page prevents beforeunload until it ends", async ({ page }) => {
-    await gotoApp(page, { deviceReady: false });
-    const gate = await holdInstall(page);
-
-    expect(await dispatchBeforeUnload(page)).toBe(false);
-    await page.locator("#installButton").click();
-    await expect(page.locator("body")).toHaveClass(/busy/);
-    expect(await dispatchBeforeUnload(page)).toBe(true);
-
-    gate.open();
-    await expect(page.locator("body")).not.toHaveClass(/busy/);
+    await expect(flashButton(page)).toHaveText("開始燒錄 L");
+    await expect(flashButton(page)).toBeDisabled();
     expect(await dispatchBeforeUnload(page)).toBe(false);
   });
 

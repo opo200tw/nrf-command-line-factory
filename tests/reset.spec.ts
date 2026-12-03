@@ -50,16 +50,16 @@ test.describe("reset counters", () => {
     await expect(page.locator("body")).toHaveClass(/busy/);
   });
 
-  test("offline on load locks reset (and flash + install) together", async ({ page }) => {
+  test("offline on load locks reset (and flash + detect) together", async ({ page }) => {
     // markOffline() re-applies the disabled state via setBusy(), so every
     // server-dependent action locks when the backend is unreachable — reset and
-    // install now lock alongside flash instead of staying clickable.
+    // detect lock alongside flash instead of staying clickable.
     await page.route(STATE_ROUTE, (route) => route.abort("failed"));
     await page.goto("/");
 
     await expect(page.locator("#toolMessage")).toContainText("無法連線本機服務");
     await expect(page.locator("#flashButton")).toBeDisabled();
     await expect(page.locator("#resetButton")).toBeDisabled();
-    await expect(page.locator("#installButton")).toBeDisabled();
+    await expect(page.locator("#detectButton")).toBeDisabled();
   });
 });

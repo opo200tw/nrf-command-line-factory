@@ -28,6 +28,11 @@ import (
 	"time"
 )
 
+type answer struct {
+	Output string ` + "`json:\"output\"`" + `
+	Exit   int    ` + "`json:\"exit\"`" + `
+}
+
 type config struct {
 	Log         string            ` + "`json:\"log\"`" + `
 	Preamble    []string          ` + "`json:\"preamble\"`" + `
@@ -36,7 +41,9 @@ type config struct {
 	Block       map[string]bool   ` + "`json:\"block\"`" + `
 	StartedFile map[string]string ` + "`json:\"startedFile\"`" + `
 	MakeDirs    map[string]string ` + "`json:\"makeDirs\"`" + `
+	WaitFile    map[string]string ` + "`json:\"waitFile\"`" + `
 	SkipInstall bool              ` + "`json:\"skipInstall\"`" + `
+	Answers     map[string]answer ` + "`json:\"answers\"`" + `
 }
 
 type call struct {
@@ -44,6 +51,7 @@ type call struct {
 	Home         string   ` + "`json:\"home\"`" + `
 	Bootstrap    string   ` + "`json:\"bootstrap\"`" + `
 	BootstrapSet bool     ` + "`json:\"bootstrapSet\"`" + `
+	Pid          int      ` + "`json:\"pid\"`" + `
 }
 
 func step(args []string) string {
@@ -68,6 +76,13 @@ func behave(cfg config, name string) {
 	}
 	if ms := cfg.DelayMs[name]; ms > 0 {
 		time.Sleep(time.Duration(ms) * time.Millisecond)
+	}
+	if path := cfg.WaitFile[name]; path != "" {
+		for deadline := time.Now().Add(10 * time.Minute); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(path); err == nil {
+				break
+			}
+		}
 	}
 	if cfg.Block[name] {
 		time.Sleep(time.Hour)
@@ -98,7 +113,7 @@ func main() {
 	bootstrap, bootstrapSet := os.LookupEnv("NRFUTIL_BOOTSTRAP_TARBALL_PATH")
 	if cfg.Log != "" {
 		if f, err := os.OpenFile(cfg.Log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-			line, _ := json.Marshal(call{Args: args, Home: home, Bootstrap: bootstrap, BootstrapSet: bootstrapSet})
+			line, _ := json.Marshal(call{Args: args, Home: home, Bootstrap: bootstrap, BootstrapSet: bootstrapSet, Pid: os.Getpid()})
 			_, _ = f.Write(append(line, '\n'))
 			_ = f.Close()
 		}
@@ -155,20 +170,49 @@ func main() {
 		}
 		_ = os.WriteFile(filepath.Join(bin, "device-version"), []byte(version+"\n"), 0o600)
 	default:
-		os.Exit(2)
+		joined, best := strings.Join(args, " "), ""
+		for key := range cfg.Answers {
+			if (joined == key || strings.HasPrefix(joined, key+" ")) && len(key) > len(best) {
+				best = key
+			}
+		}
+		if best == "" {
+			os.Exit(2)
+		}
+		fmt.Print(cfg.Answers[best].Output)
+		os.Exit(cfg.Answers[best].Exit)
 	}
 }
 `
 
+type fakeLauncherAnswer struct {
+	Output string `json:"output"`
+	Exit   int    `json:"exit"`
+}
+
+// Answers are matched against the joined arguments by the longest key that is
+// the whole argument list or a prefix of it ending at an argument boundary.
 type fakeLauncherConfig struct {
-	Log         string            `json:"log"`
-	Preamble    []string          `json:"preamble,omitempty"`
-	DelayMs     map[string]int    `json:"delayMs,omitempty"`
-	Fail        map[string]bool   `json:"fail,omitempty"`
-	Block       map[string]bool   `json:"block,omitempty"`
-	StartedFile map[string]string `json:"startedFile,omitempty"`
-	MakeDirs    map[string]string `json:"makeDirs,omitempty"`
-	SkipInstall bool              `json:"skipInstall,omitempty"`
+	Log         string                        `json:"log"`
+	Preamble    []string                      `json:"preamble,omitempty"`
+	DelayMs     map[string]int                `json:"delayMs,omitempty"`
+	Fail        map[string]bool               `json:"fail,omitempty"`
+	Block       map[string]bool               `json:"block,omitempty"`
+	StartedFile map[string]string             `json:"startedFile,omitempty"`
+	MakeDirs    map[string]string             `json:"makeDirs,omitempty"`
+	WaitFile    map[string]string             `json:"waitFile,omitempty"`
+	SkipInstall bool                          `json:"skipInstall,omitempty"`
+	Answers     map[string]fakeLauncherAnswer `json:"answers,omitempty"`
+}
+
+// stationAnswers lets an installed fake launcher pass the tool check and
+// -check against one fake J-Link whose target does not answer.
+func stationAnswers() map[string]fakeLauncherAnswer {
+	return map[string]fakeLauncherAnswer{
+		"device --version --json": {Output: `{"expectedVersion":{"version":"JLink_V9.24a"},"dependencies":[{"name":"JlinkARM","version":"JLink_V9.24a"}]}` + "\n"},
+		"device list":             {Output: `{"type":"info","data":{"devices":[{"serialNumber":"FAKE0001","traits":{"jlink":true}}]}}` + "\n"},
+		"device device-info":      {Output: "Error: Failed to configure Coresight (LOW_VOLTAGE)\n", Exit: 1},
+	}
 }
 
 type fakeLauncherCall struct {
@@ -176,6 +220,7 @@ type fakeLauncherCall struct {
 	Home         string   `json:"home"`
 	Bootstrap    string   `json:"bootstrap"`
 	BootstrapSet bool     `json:"bootstrapSet"`
+	Pid          int      `json:"pid"`
 }
 
 var (

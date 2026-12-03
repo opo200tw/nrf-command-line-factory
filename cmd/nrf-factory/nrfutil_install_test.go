@@ -64,6 +64,7 @@ func newInstallFixture(t *testing.T) *installFixture {
 		stateDir:       func() (string, error) { return state, nil },
 		packageDirs:    []string{f.third},
 		versions:       pinnedNRFUtilVersions(),
+		flashActive:    func() bool { return false },
 		log:            f.log,
 		deadline:       time.Minute,
 		probeTimeout:   10 * time.Second,
@@ -713,7 +714,7 @@ func TestNRFUtilInstallConfirmCannotRunLeavesDirectory(t *testing.T) {
 				}
 			}
 			result := f.run()
-			assertFailure(t, result, nrfutilFailCannotRun, nrfutilInstallCannotRunText)
+			assertFailure(t, result, nrfutilFailCannotRun, nrfutilCannotRunText)
 			after, err := os.ReadFile(f.marker())
 			if err != nil || !bytes.Equal(before, after) {
 				t.Fatalf("marker changed: %v", err)
@@ -787,7 +788,7 @@ func TestNRFUtilInstallVerifyCannotRun(t *testing.T) {
 				f.setLauncher(fakeLauncherConfig{Block: map[string]bool{"device-version": true}})
 			}
 			result := f.run()
-			assertFailure(t, result, nrfutilFailCannotRun, nrfutilInstallCannotRunText)
+			assertFailure(t, result, nrfutilFailCannotRun, nrfutilCannotRunText)
 			assertNoMarker(t, f)
 		})
 	}
@@ -903,7 +904,7 @@ func TestNRFUtilInstallVerifyNoVersionLine(t *testing.T) {
 	f := newInstallFixture(t)
 	f.writePackages(f.opts.versions, "garbled", testedDeviceVersion)
 	result := f.run()
-	assertFailure(t, result, nrfutilFailCannotRun, nrfutilInstallCannotRunText)
+	assertFailure(t, result, nrfutilFailCannotRun, nrfutilCannotRunText)
 	assertNoMarker(t, f)
 }
 

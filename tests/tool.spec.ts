@@ -1,10 +1,9 @@
 import { test, expect } from "@playwright/test";
-import { gotoApp, defaultState, ndjson, toolFile, makeGate, TOOL_ROUTE, INSTALL_ROUTE } from "./helpers";
+import { gotoApp, defaultState, toolFile, firmwareFile, TOOL_ROUTE } from "./helpers";
 
 // Tool-setup panel: uploading an nrfutil executable (#toolFile -> POST /api/tool),
-// installing the device command (#installButton -> POST /api/install-device), and
-// the resulting tool status / command-path display. Mirrors the toolFile "change"
-// handler, the installButton click handler, and the command-path branch of
+// the nRF Util check and install state the server reports, and the resulting
+// tool status / command-path display. Mirrors the toolFile "change" handler and
 // renderState() in cmd/nrf-factory/web/index.html.
 test.describe("tool setup", () => {
   test("uploading a tool file succeeds and shows the ready state", async ({ page }) => {
@@ -87,111 +86,49 @@ test.describe("tool setup", () => {
     await expect(page.locator(".log-line.error")).toContainText("無法儲存 nrfutil 執行檔");
   });
 
-  test("installing the device command succeeds and shows the ready state", async ({ page }) => {
-    await gotoApp(page, {
-      toolReady: false,
-      deviceReady: false,
-      toolMessage: "缺少 nrfutil device command；請執行 nrfutil install device=2.19.4",
-    });
-
-    await page.route(INSTALL_ROUTE, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: "application/x-ndjson; charset=utf-8",
-        body: ndjson([
-          { level: "info", message: "安裝 nrfutil device 命令（2.19.4）…" },
-          {
-            level: "success",
-            message: "device 命令安裝完成",
-            done: true,
-            success: true,
-            state: defaultState({ toolReady: true, toolMessage: "nrfutil 7.13.0 · device 2.7.6 · SEGGER J-Link V9.60 OK" }),
-          },
-        ]),
-      }),
-    );
-
-    await page.locator("#installButton").click();
-
-    await expect(page.locator("#terminal")).toContainText("開始安裝 nrfutil device 命令…（下載需一點時間）");
-    await expect(page.locator(".log-line.success")).toContainText("device 命令安裝完成");
-    await expect(page.locator("#toolStatus")).toHaveClass(/ready/);
-    await expect(page.locator("#toolMessage")).toContainText("SEGGER J-Link V9.60 OK");
-    // Now that the device command is installed, the button greys out.
-    await expect(page.locator("#installButton")).toBeDisabled();
-    await expect(page.locator("#installButton")).toHaveText("device 命令已安裝");
-  });
-
-  test("busy lock: installing disables inputs mid-request, then releases on completion", async ({ page }) => {
+  test("the page has no device-command install button", async ({ page }) => {
     await gotoApp(page, { deviceReady: false });
 
-    // No pre-ping before POSTing /api/install-device (unlike flash/tool), so the
-    // busy lock is driven purely by the gated response below.
-    const gate = makeGate();
-    await page.route(INSTALL_ROUTE, async (route) => {
-      await gate.opened;
-      await route.fulfill({
-        status: 200,
-        contentType: "application/x-ndjson; charset=utf-8",
-        body: ndjson([
-          {
-            level: "success",
-            message: "device 命令安裝完成",
-            done: true,
-            success: true,
-            state: defaultState(),
-          },
-        ]),
-      });
+    await expect(page.locator("#installButton")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /安裝/ })).toHaveCount(0);
+  });
+
+  for (const message of [
+    "正在檢查 nRF Util…",
+    "正在安裝 nRF Util…",
+    "nRF Util 安裝失敗，請重新啟動程式；仍然如此請聯絡工程人員",
+  ]) {
+    test(`"${message}" blocks flash and detect until the state clears`, async ({ page }) => {
+      const state = await gotoApp(page, { toolReady: false, toolBlocked: true, toolMessage: message, command: "" });
+      await page.setInputFiles("#firmware", firmwareFile());
+
+      await expect(page.locator("#toolMessage")).toHaveText(message);
+      await expect(page.locator("#toolContact")).toHaveText(message);
+      await expect(page.locator("#flashButton")).toBeDisabled();
+      await expect(page.locator("#detectButton")).toBeDisabled();
+      await expect(page.locator("#firmware")).toBeEnabled();
+
+      Object.assign(state, defaultState({ toolSource: "bundled", command: "/opt/app/3rd/nrfutil" }), { toolBlocked: false });
+      await expect(page.locator("#toolStatus")).toHaveClass(/ready/, { timeout: 10_000 });
+      await expect(page.locator("#flashButton")).toBeEnabled();
+      await expect(page.locator("#detectButton")).toBeEnabled();
+      await expect(page.locator("#toolContact")).toBeHidden();
     });
+  }
 
-    await page.locator("#installButton").click();
-
-    await expect(page.locator("#installButton")).toBeDisabled();
-    await expect(page.locator("#firmware")).toBeDisabled();
-    await expect(page.locator("#resetButton")).toBeDisabled();
-    await expect(page.locator('.station[data-side="L"]')).toBeDisabled();
-    await expect(page.locator('.station[data-side="R"]')).toBeDisabled();
-    await expect(page.locator("body")).toHaveClass(/busy/);
-
-    gate.open();
-
-    await expect(page.locator("body")).not.toHaveClass(/busy/);
-    await expect(page.locator("#firmware")).toBeEnabled();
-  });
-
-  test("installing fails with an HTTP error and logs the message", async ({ page }) => {
-    await gotoApp(page, { deviceReady: false });
-
-    await page.route(INSTALL_ROUTE, (route) =>
-      route.fulfill({
-        status: 500,
-        contentType: "application/json",
-        body: JSON.stringify({ error: "安裝失敗：network down" }),
-      }),
-    );
-
-    await page.locator("#installButton").click();
-
-    await expect(page.locator(".log-line.error")).toContainText("安裝失敗：network down");
-  });
-
-  test("install button is greyed out when the device command is already installed", async ({ page }) => {
-    await gotoApp(page, { deviceReady: true });
-
-    await expect(page.locator("#installButton")).toBeDisabled();
-    await expect(page.locator("#installButton")).toHaveText("device 命令已安裝");
-  });
-
-  test("install button is enabled when the device command is missing", async ({ page }) => {
-    await gotoApp(page, {
+  test("install trace lines arrive as notices and are logged once", async ({ page }) => {
+    const start = "安裝 nRF Util 開始：core 8.2.0、device 2.19.4（首次安裝）";
+    const state = await gotoApp(page, {
       toolReady: false,
-      deviceReady: false,
-      toolMessage: "缺少 nrfutil device command；請執行 nrfutil install device=2.19.4",
+      toolBlocked: true,
+      toolMessage: "正在安裝 nRF Util…",
+      notices: [start],
     });
 
-    await expect(page.locator("#installButton")).toBeEnabled();
-    await expect(page.locator("#installButton")).toHaveText("安裝 device 命令");
+    await expect(page.locator(".log-line.error", { hasText: start })).toHaveCount(1);
+    state.notices = [start, "安裝 nRF Util 結果：完成"];
+    await expect(page.locator(".log-line", { hasText: "安裝 nRF Util 結果：完成" })).toHaveCount(1, { timeout: 10_000 });
+    await expect(page.locator(".log-line", { hasText: start })).toHaveCount(1);
   });
 
   test("loading with a bundled 3rd/ command shows the bundled hint", async ({ page }) => {
@@ -216,7 +153,6 @@ test.describe("developer mode", () => {
     await expect(page.locator("#toolContact")).toBeVisible();
     await expect(page.locator("#toolContact")).toHaveText("找不到 nrfutil，請聯絡工程人員");
     await expect(page.locator("#devBanner")).toBeHidden();
-    await expect(page.locator("#installButton")).toBeVisible();
   });
 
   test("a missing nrfutil hides the tool source in both modes", async ({ page }) => {
@@ -253,7 +189,6 @@ test.describe("developer mode", () => {
     await expect(page.locator("#toolFileName")).toHaveText("nrfutil");
     await expect(page.locator("#toolFileHint")).toHaveText("使用內附的 nrfutil");
     await expect(page.locator('label[for="toolFile"]')).toBeHidden();
-    await expect(page.locator("#installButton")).toBeVisible();
   });
 
   test("production mode names a pinned nrfutil as the configured one", async ({ page }) => {

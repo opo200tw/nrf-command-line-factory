@@ -37,7 +37,6 @@ func TestHandlersRejectWrongMethod(t *testing.T) {
 		{"/api/flash", http.MethodPost, post, true},
 		{"/api/inspect", http.MethodPost, post, true},
 		{"/api/tool", http.MethodPost, post, true},
-		{"/api/install-device", http.MethodPost, post, true},
 		{"/api/detect", http.MethodPost, post, true},
 		{"/", http.MethodGet, get, false},
 	}
@@ -76,5 +75,24 @@ func TestHandlersRejectWrongMethod(t *testing.T) {
 	state := application.currentSnapshot()
 	if state.Busy || state.LeftCount != 2 || state.RightCount != 3 {
 		t.Errorf("state = %+v, want idle with counts 2/3 untouched", state)
+	}
+}
+
+func TestInstallDeviceRouteIsGone(t *testing.T) {
+	var runnerCalls atomic.Int32
+	application := newApp("nrfutil", func(context.Context, string, []string, io.Writer) error {
+		runnerCalls.Add(1)
+		return nil
+	}, true, "ready")
+	handler := application.routes()
+	for _, method := range []string{http.MethodPost, http.MethodGet} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(method, "/api/install-device", nil))
+		if recorder.Code != http.StatusNotFound {
+			t.Errorf("%s /api/install-device = %d, want 404", method, recorder.Code)
+		}
+	}
+	if got := runnerCalls.Load(); got != 0 {
+		t.Errorf("nrfutil ran %d time(s)", got)
 	}
 }

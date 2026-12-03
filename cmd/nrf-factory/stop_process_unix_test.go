@@ -143,6 +143,7 @@ func launchApp(t *testing.T, writeSeconds string, sharedPipe bool, stateDir stri
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(appTestEnv(t),
 		"NRFUTIL_PATH="+script,
+		"NRFUTIL_HOME="+t.TempDir(),
 		"FAKE_DIR="+fakeDir,
 		"FAKE_SECONDS="+writeSeconds,
 		"TMPDIR="+tempDir,
@@ -533,6 +534,7 @@ func TestNonLoopbackAddrRefusesToStart(t *testing.T) {
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(appTestEnv(t),
 		"NRFUTIL_PATH="+script,
+		"NRFUTIL_HOME="+t.TempDir(),
 		"FAKE_DIR="+fakeDir,
 		"FAKE_SECONDS=1",
 		"TMPDIR="+t.TempDir(),

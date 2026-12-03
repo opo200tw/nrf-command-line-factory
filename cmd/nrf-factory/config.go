@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -320,17 +321,37 @@ func earlyExitConflict(given map[string]bool) error {
 	return nil
 }
 
-func runPinCommand(set bool, path string, stdout, stderr io.Writer) int {
+func runPinCommand(set, dev bool, path string, stdout, stderr io.Writer) int {
 	configPath, err := stationConfigPath()
 	if err != nil {
 		fmt.Fprintf(stderr, "找不到設定目錄：%v\n", err)
 		return 1
 	}
 	if set {
-		result, err := pinNRFUtil(path, configPath, toolMagics(runtime.GOOS), probeNRFUtilCore)
+		probe := probeNRFUtilCoreWith(passthroughNRFUtilEnv())
+		var install nrfutilInstallResult
+		if !dev {
+			flashActive := stationFlashActive()
+			probe = func(candidate string) toolStatus {
+				opts := stationInstallOptions(candidate, flashActive, stdout)
+				install = untilStopSignal(func(ctx context.Context) nrfutilInstallResult { return ensureStationNRFUtil(ctx, opts) })
+				if !install.ready {
+					return toolStatus{}
+				}
+				return probeNRFUtilCore(install.env, candidate)
+			}
+		}
+		result, err := pinNRFUtil(path, configPath, toolMagics(runtime.GOOS), probe)
 		if err != nil {
-			fmt.Fprintln(stderr, "未設定 nrfutil："+err.Error())
+			message := err.Error()
+			if install.failure != nrfutilNoFailure {
+				message = install.message
+			}
+			fmt.Fprintln(stderr, "未設定 nrfutil："+message)
 			return 1
+		}
+		if install.installed {
+			fmt.Fprintln(stdout, nrfutilInstalledNotice())
 		}
 		fmt.Fprintf(stdout, "已設定 nrfutil：%s\n", result.path)
 		fmt.Fprintf(stdout, "SHA-256：%s\n", result.sha256)

@@ -504,10 +504,10 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
 | PR | 內容 | 驗收條件 | 依賴 |
 |---|---|---|---|
 | 1（已合併，#108） | 版本解析改為找符合格式的行（`firstOutputLine` 的呼叫端與 `pinNRFUtil` 的判定） | 7.1 的版本解析測試；現行行為只差在多印的行不再造成誤判 | 無 |
-| 2（審查中） | 3rd 加入四個套件檔、MANIFEST.json、3rd/NOTICE、決定紀錄的延伸、`make package` 打包、release workflow 的內容清單。不含產品程式（只動 tools/thirdparty 的測試） | `make check-3rd` 與 `make package` 通過；zip 多了套件檔，程式行為不變 | 已滿足：macOS 的套件檔已取得並與套件索引比對、C16 已定案、套件檔的授權清單已檢視（6.12） |
+| 2（已合併，#111） | 3rd 加入四個套件檔、MANIFEST.json、3rd/NOTICE、決定紀錄的延伸、`make package` 打包、release workflow 的內容清單。不含產品程式（只動 tools/thirdparty 的測試） | `make check-3rd` 與 `make package` 通過；zip 多了套件檔，程式行為不變 | 已滿足：macOS 的套件檔已取得並與套件索引比對、C16 已定案、套件檔的授權清單已檢視（6.12） |
 | 3（已合併，#107） | 把編譯式假 nrfutil 移到不限平台的測試檔，在 Windows 也能編譯；只搬移，不改行為 | 既有測試在 Mac、Linux 與 windows-test 照常通過 | 無 |
 | 4（已合併，#109） | 確認與安裝流程本身，全部放在新檔：固定版本的 core 常數、版本目錄與完成標記、鎖、分類、刪除重試、子行程環境的輔助函式、擴充後的假啟動器與 7.1 的流程測試；windows-test 的真啟動器測試（7.2） | 流程與鎖的測試通過；7.2 的測試在 PR 2 合併前跳過，PR 2 合併後必須在 windows-test 通過；沒有任何呼叫端，主線行為不變 | 3（假啟動器要能在 Windows 編譯）；不必等 2：manifest 沒有列出本平台的套件檔時真啟動器測試跳過，2 合併後它才開始執行，列出而缺檔時失敗 |
-| 5 | 接進入口：正常啟動的背景安裝與安裝狀態、`-check` 與 `-set-nrfutil` 的同步安裝與停止處理、`runStop` 在安裝中的立即中止、所有 nrfutil 呼叫改走輔助函式（含兩個 J-Link 查詢）、`stateDir` 轉絕對路徑、`main` 寫 `NRFUTIL_HOME`；移除按鈕、路由與安裝忙碌顯示；6.8 的訊息；Makefile 的雜湊寫入與檢查；`shutdownWaitLimit`；manifest 與常數一致的測試；7.1 的既有測試改寫與隔離；6.8 列出的使用者文件與 CHANGELOG | 7.1 全部、7.2 通過；Playwright 確認安裝結束轉為就緒後燒錄與偵測按鈕解鎖（6.6）；7.3 第 1 項的結果記在 PR | 1、2、4（Makefile 把套件檔的雜湊編進正式版，需要套件檔已在 3rd） |
+| 5（審查中） | 接進入口：正常啟動的背景安裝與安裝狀態、`-check` 與 `-set-nrfutil` 的同步安裝與停止處理、`runStop` 在安裝中的立即中止、所有 nrfutil 呼叫改走輔助函式（含兩個 J-Link 查詢）、`stateDir` 轉絕對路徑、`main` 寫 `NRFUTIL_HOME`；移除按鈕、路由與安裝忙碌顯示；6.8 的訊息；Makefile 的雜湊寫入與檢查；`shutdownWaitLimit`；manifest 與常數一致的測試；7.1 的既有測試改寫與隔離；6.8 列出的使用者文件與 CHANGELOG | 7.1 全部、7.2 通過；Playwright 確認安裝結束轉為就緒後燒錄與偵測按鈕解鎖（6.6）；7.3 第 1 項的結果記在 PR | 1、2、4（Makefile 把套件檔的雜湊編進正式版，需要套件檔已在 3rd） |
 | 6 | 第三層其餘項目的紀錄、docs/TESTING.md 的實測結果、ticket 結案 | 7.3 的紀錄 | 5 |
 
 - 每個 PR 合併後 main 都能正常使用：
@@ -516,7 +516,7 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
   - 3 只搬移測試輔助。
   - 4 只新增沒有呼叫端的檔案；真啟動器測試在 windows-test 執行。
   - 5 一次切換：自動安裝、移除按鈕與文件同時上線。
-- 1、2、3 改的檔案不重疊，當初可以平行（1、3、4 已合併）：1 只改 main.go 的版本解析與 config.go 的 `pinNRFUtil`；2 不動產品程式（只動 tools/thirdparty 的測試），Makefile 只改 `package` 目標；3 只動測試檔。Makefile 的 `dist` 目標留給 5。
+- 1、2、3 改的檔案不重疊，當初可以平行（1、2、3、4 已合併）：1 只改 main.go 的版本解析與 config.go 的 `pinNRFUtil`；2 不動產品程式（只動 tools/thirdparty 的測試），Makefile 只改 `package` 目標；3 只動測試檔。Makefile 的 `dist` 目標留給 5。
 - 5 不再拆：移除按鈕之前必須已經有自動安裝，否則新工站無法安裝 device 命令；而自動安裝上線之後，按鈕的索引式安裝在沒有網路時必定失敗。使用者文件放在同一個 PR，是因為驗收條件第三條要求文件與行為一致。文件可由另一位作者在同一個分支上平行起草，合併前併入。
 - 6.13 的未驗證項目由 #104 追蹤，不在這組 PR 內。
 
@@ -589,7 +589,7 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
 
 給 PR 5 的事項：
 
-- 使用者文件要寫：完成標記在、而 nrfutil 無法執行時的恢復方法。
-- 確認與安裝的結果不是就緒時，不得執行任何 nrfutil。
-- 正式入口一定要傳入燒錄中的判斷函式。
-- Nordic 若改變 tarball 格式或這兩個環境變數的行為，換版時要重新實測；6.9 的第 1 步與 7.2 會發現。
+- 使用者文件要寫：完成標記在、而 nrfutil 無法執行時的恢復方法。處理：寫在 docs/INSTALL-AND-RUN.md 的 A.2 節「完成標記在、nrfutil 卻無法執行時」，B.4 節與 README.md 的常見問題指向它。
+- 確認與安裝的結果不是就緒時，不得執行任何 nrfutil。處理：不是就緒的結果所帶的環境是零值，`nrfutilCommand` 拒絕組出指令；handler 由安裝狀態擋下（409）。測試：TestNoNRFUtilRunsWithoutAReadyResult、TestStartupInstallFailureKeepsHandlersRefused、TestEveryNRFUtilCallCarriesTheDedicatedEnvironment。
+- 正式入口一定要傳入燒錄中的判斷函式。處理：三個正式入口都經同一個函式組出選項，這個函式一律傳入對狀態目錄 inflight 資料夾的燒錄中判斷。測試：TestStartupWaitsForAnotherInstanceFlashing、TestStationFlashActiveReadsTheStateDir。
+- Nordic 若改變 tarball 格式或這兩個環境變數的行為，換版時要重新實測；6.9 的第 1 步與 7.2 會發現。處理：不變，仍是換版步驟的一部分（6.9 第 1 步、7.2）。

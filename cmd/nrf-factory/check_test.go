@@ -465,7 +465,8 @@ exit 1
 		t.Fatal(err)
 	}
 
-	status := preflight("nrfutil")
+	env := passthroughNRFUtilEnv()
+	status := preflight(env, "nrfutil")
 	if status.ready || !status.deviceReady || status.jLinkReady {
 		t.Fatalf("without J-Link: %+v", status)
 	}
@@ -483,7 +484,7 @@ exit 1
 	if err := os.WriteFile(filepath.Join(instDir, "JLinkExe"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	status = preflight("nrfutil")
+	status = preflight(env, "nrfutil")
 	if !status.ready || !status.deviceReady || !status.jLinkReady || status.jLinkDetail != "V7.94" {
 		t.Fatalf("with J-Link: %+v", status)
 	}
@@ -493,7 +494,7 @@ exit 1
 
 	var out bytes.Buffer
 	list := &fakeList{output: oneJLink, t: t}
-	if !runCheck("nrfutil", preflight, suggestedJLinkVersion, list.run, "", &out) {
+	if !runCheck("nrfutil", preflightWith(env), suggestedJLinkVersionWith(env), list.run, "", &out) {
 		t.Fatalf("runCheck with real preflight failed:\n%s", out.String())
 	}
 	want := "[PASS] nrfutil：" + nrfutil + " · nrfutil 8.0.0\n" +
@@ -509,7 +510,7 @@ exit 1
 	if err := os.Remove(nrfutil); err != nil {
 		t.Fatal(err)
 	}
-	status = preflight("nrfutil")
+	status = preflight(env, "nrfutil")
 	if status.path != "" || status.coreVersion != "" || status.ready || status.deviceReady {
 		t.Fatalf("missing nrfutil: %+v", status)
 	}

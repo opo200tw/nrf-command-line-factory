@@ -8,11 +8,10 @@ import {
   AppState,
   ApiEvent,
   FLASH_ROUTE,
-  INSTALL_ROUTE,
 } from "./helpers";
 
-// Elapsed-time display and long-wait notices while /api/flash or
-// /api/install-device is in flight, driven by the page clock.
+// Elapsed-time display and long-wait notices while /api/flash is in flight,
+// driven by the page clock.
 const WAIT_NOTICE = "已等待 30 秒，nrfutil 仍在執行…";
 const TIMEOUT_NOTICE = /即將逾時/;
 
@@ -149,26 +148,5 @@ test.describe("flash progress", () => {
 
     gate.open();
     await expect(page.locator("#leftCount")).toHaveText("1");
-  });
-
-  test("install button shows elapsed seconds while installing", async ({ page }) => {
-    await openApp(page, { deviceReady: false, installTimeoutSeconds: 600 });
-    const gate = await holdRoute(page, INSTALL_ROUTE, [
-      { level: "success", message: "device 命令安裝完成", done: true, success: true, state: defaultState({ deviceReady: false }) },
-    ]);
-
-    await page.locator("#installButton").click();
-    await expect(page.locator("body")).toHaveClass(/busy/);
-    await page.clock.runFor(7000);
-    await expect(page.locator("#installButton")).toHaveText("安裝 device 命令 · 7 秒");
-
-    await page.clock.runFor(473_000);
-    await expect(notices(page, TIMEOUT_NOTICE)).toHaveText("即將逾時（上限 10 分鐘），逾時後會自動停止");
-
-    gate.open();
-    await expect(page.locator("body")).not.toHaveClass(/busy/);
-    await expect(page.locator("#installButton")).toHaveText("安裝 device 命令");
-    await page.clock.runFor(5000);
-    await expect(page.locator("#installButton")).toHaveText("安裝 device 命令");
   });
 });

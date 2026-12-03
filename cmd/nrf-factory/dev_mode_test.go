@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -89,7 +88,7 @@ func TestToolUploadOutsideDevModeStillRejectsWrongMethod(t *testing.T) {
 
 func stateAfterPreflight(t *testing.T, command string) (toolStatus, snapshot) {
 	t.Helper()
-	status := preflight(command)
+	status := preflight(passthroughNRFUtilEnv(), command)
 	application := newApp(command, nil, status.ready, status.message)
 	application.setToolStatus(status)
 	recorder := httptest.NewRecorder()
@@ -166,7 +165,7 @@ fi
 				t.Fatal(err)
 			}
 			command := writeFakeNRFUtil(t, fakeCoreAnswer+deviceWithoutJLinkVersion)
-			application := startupApp(nrfutilChoice{command: command, source: toolSourceEnv}, preflight, io.Discard)
+			application := startupApp(nrfutilChoice{command: command, source: toolSourceEnv}, preflightWith(passthroughNRFUtilEnv()), io.Discard)
 			var runLog strings.Builder
 			fmt.Fprintln(&runLog, application.toolCheckLog("工具檢查："))
 
@@ -180,31 +179,6 @@ fi
 				t.Fatalf("run log = %q, want only the tool check line", lines)
 			}
 		})
-	}
-}
-
-func TestInstallDeviceReportsToolMissingFromProbe(t *testing.T) {
-	application := newApp("nrfutil", func(context.Context, string, []string, io.Writer) error { return nil }, true, "ready")
-	application.probe = func(string) toolStatus {
-		return toolStatus{message: "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command"}
-	}
-
-	recorder := httptest.NewRecorder()
-	application.handleInstallDevice(recorder, httptest.NewRequest(http.MethodPost, "/api/install-device", nil))
-
-	lines := strings.Split(strings.TrimSpace(recorder.Body.String()), "\n")
-	var last apiEvent
-	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
-		t.Fatal(err)
-	}
-	if !last.Done || last.State == nil {
-		t.Fatalf("last event = %+v, want a final event with state", last)
-	}
-	if !last.State.ToolMissing || last.State.ToolReady {
-		t.Errorf("toolMissing = %v, toolReady = %v; want true, false", last.State.ToolMissing, last.State.ToolReady)
-	}
-	if !application.currentSnapshot().ToolMissing {
-		t.Error("the app state did not keep toolMissing")
 	}
 }
 

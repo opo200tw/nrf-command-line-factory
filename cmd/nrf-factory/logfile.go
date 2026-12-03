@@ -27,7 +27,7 @@ var runLogNameRe = regexp.MustCompile(`^nrf-factory-\d{8}-\d{6}-\d+\.log$`)
 
 func stateDir() (string, error) {
 	if dir := os.Getenv("NRF_FACTORY_STATE_DIR"); dir != "" {
-		return dir, nil
+		return filepath.Abs(dir)
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
@@ -194,7 +194,7 @@ func (a *app) toolCheckLine(prefix string) string {
 	default:
 		parts = append(parts, "J-Link 軟體：未檢查（nrfutil 或 device 命令未就緒）")
 	}
-	parts = append(parts, "狀態："+a.toolMessage)
+	parts = append(parts, "狀態："+a.statusMessageLocked())
 	return prefix + logSafe(strings.Join(parts, "；"))
 }
 

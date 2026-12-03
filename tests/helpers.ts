@@ -8,7 +8,6 @@ export const STATE_ROUTE = "**/api/state";
 export const FLASH_ROUTE = "**/api/flash";
 export const RESET_ROUTE = "**/api/reset";
 export const TOOL_ROUTE = "**/api/tool";
-export const INSTALL_ROUTE = "**/api/install-device";
 export const DETECT_ROUTE = "**/api/detect";
 
 // Intercepted specs never reach Go, so any token works; it only proves the page
@@ -47,13 +46,13 @@ export type AppState = {
   toolMissing?: boolean;
   // Where the nrfutil in use came from; absent when none is in use.
   toolSource?: "pinned" | "bundled" | "env" | "upload" | "path";
-  // True when a pinned nrfutil no longer matches or the config is unreadable.
+  // True while nRF Util is checked or installed, when that failed, when a pinned
+  // nrfutil no longer matches, or when the config is unreadable.
   toolBlocked?: boolean;
   // Unconfirmed flashes found at startup; absent when there are none.
   notices?: string[];
   // Only GET /api/state carries the operation limits.
   flashTimeoutSeconds?: number;
-  installTimeoutSeconds?: number;
 };
 
 export type ProjectState = {
@@ -96,8 +95,8 @@ export type InspectResult = {
   version?: string;
 };
 
-// Mirror of the Go `apiEvent` struct emitted line-by-line by /api/flash and
-// /api/install-device (NDJSON: one JSON object per line).
+// Mirror of the Go `apiEvent` struct emitted line-by-line by /api/flash
+// (NDJSON: one JSON object per line).
 export type ApiEvent = {
   level: "info" | "success" | "error";
   message: string;
@@ -120,7 +119,7 @@ export function defaultState(overrides: Partial<AppState> = {}): AppState {
   };
 }
 
-// Serialize apiEvents into the NDJSON body /api/flash + /api/install-device send.
+// Serialize apiEvents into the NDJSON body /api/flash sends.
 export function ndjson(events: ApiEvent[]): string {
   return events.map((event) => JSON.stringify(event)).join("\n") + "\n";
 }
@@ -195,16 +194,4 @@ export async function gotoApp(
 //    await page.route(RESET_ROUTE, (route) =>
 //      route.fulfill({ status: 409, contentType: "application/json",
 //        body: JSON.stringify({ error: "燒錄進行中，無法清除計數" }) }));
-//
-//  Observe busy-lock during install (no pre-ping) with a gate:
-//    const gate = makeGate();
-//    await page.route(INSTALL_ROUTE, async (route) => {
-//      await gate.opened;
-//      await route.fulfill({ status: 200, contentType: "application/x-ndjson",
-//        body: ndjson([{ level: "success", message: "device 命令安裝完成",
-//          done: true, success: true, state: defaultState() }]) });
-//    });
-//    await page.locator("#installButton").click();
-//    await expect(page.locator("#installButton")).toBeDisabled();
-//    gate.open();
 // ---------------------------------------------------------------------------

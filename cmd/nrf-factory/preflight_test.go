@@ -48,11 +48,11 @@ func writeFakeNRFUtil(t *testing.T, body string) string {
 
 func TestPreflightWithoutNRFUtil(t *testing.T) {
 	isolatePreflight(t)
-	status := preflight("nrfutil")
+	status := preflight(passthroughNRFUtilEnv(), "nrfutil")
 	if status.ready || status.deviceReady {
 		t.Errorf("status = %+v, want neither ready nor deviceReady", status)
 	}
-	if want := "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command"; status.message != want {
+	if want := "找不到 nrfutil"; status.message != want {
 		t.Errorf("message = %q, want %q", status.message, want)
 	}
 }
@@ -78,7 +78,7 @@ func TestPreflightWithFakeNRFUtil(t *testing.T) {
 		{
 			name:        "device command not installed",
 			body:        fakeCoreAnswer,
-			wantMessage: "缺少 nrfutil device command；請執行 nrfutil install device=" + testedDeviceVersion,
+			wantMessage: "缺少 nrfutil device 命令",
 		},
 		{
 			name:            "J-Link not installed",
@@ -107,7 +107,7 @@ func TestPreflightWithFakeNRFUtil(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			status := preflight(writeFakeNRFUtil(t, tc.body))
+			status := preflight(passthroughNRFUtilEnv(), writeFakeNRFUtil(t, tc.body))
 
 			if status.ready != tc.wantReady || status.deviceReady != tc.wantDeviceReady {
 				t.Errorf("ready = %v, deviceReady = %v; want %v, %v (message %q)",

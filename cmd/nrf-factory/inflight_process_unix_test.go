@@ -68,6 +68,7 @@ func TestCheckSkipsConnectWhileAnotherInstanceFlashes(t *testing.T) {
 	script, calls := markerNRFUtil(t)
 	env := []string{
 		"NRFUTIL_PATH=" + script,
+		"NRFUTIL_HOME=" + t.TempDir(),
 		"NRF_FACTORY_STATE_DIR=" + stateDir,
 		"PATH=" + fakeJLinkPath(t),
 		"TMPDIR=" + t.TempDir(),

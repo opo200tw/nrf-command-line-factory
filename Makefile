@@ -11,11 +11,26 @@ LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.dat
 GOBUILD := CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)"
 
 sha256_of = $(firstword $(shell ( command -v sha256sum >/dev/null 2>&1 && sha256sum $(1) || shasum -a 256 $(1) ) 2>/dev/null))
+# The package files are matched by pattern, not by name: the package target
+# must be the only place in this file that names each one (tools/thirdparty
+# checks that). A hash is left empty unless exactly one file matches, so a
+# missing or doubled package stops make dist instead of hashing stdin or two files.
+sha256_of_one = $(if $(filter 1,$(words $(1))),$(call sha256_of,$(1)))
+CORE_PACKAGE_WIN   = $(wildcard 3rd/nrfutil-x86_64-pc-windows-msvc-*.tar.gz)
+DEVICE_PACKAGE_WIN = $(wildcard 3rd/nrfutil-device-x86_64-pc-windows-msvc-*.tar.gz)
+CORE_PACKAGE_MAC   = $(wildcard 3rd/nrfutil-aarch64-apple-darwin-*.tar.gz)
+DEVICE_PACKAGE_MAC = $(wildcard 3rd/nrfutil-device-aarch64-apple-darwin-*.tar.gz)
 NRFUTIL_SHA256_WIN = $(call sha256_of,3rd/nrfutil.exe)
 NRFUTIL_SHA256_MAC = $(call sha256_of,3rd/nrfutil)
-GOBUILD_WIN     = CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS) -X main.bundledNRFUtilSHA256=$(NRFUTIL_SHA256_WIN)"
-GOBUILD_WIN_GUI = CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS) -X main.bundledNRFUtilSHA256=$(NRFUTIL_SHA256_WIN) -H windowsgui"
-GOBUILD_MAC     = CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS) -X main.bundledNRFUtilSHA256=$(NRFUTIL_SHA256_MAC)"
+CORE_SHA256_WIN    = $(call sha256_of_one,$(CORE_PACKAGE_WIN))
+DEVICE_SHA256_WIN  = $(call sha256_of_one,$(DEVICE_PACKAGE_WIN))
+CORE_SHA256_MAC    = $(call sha256_of_one,$(CORE_PACKAGE_MAC))
+DEVICE_SHA256_MAC  = $(call sha256_of_one,$(DEVICE_PACKAGE_MAC))
+HASHES_WIN = -X main.bundledNRFUtilSHA256=$(NRFUTIL_SHA256_WIN) -X main.bundledCorePackageSHA256=$(CORE_SHA256_WIN) -X main.bundledDevicePackageSHA256=$(DEVICE_SHA256_WIN)
+HASHES_MAC = -X main.bundledNRFUtilSHA256=$(NRFUTIL_SHA256_MAC) -X main.bundledCorePackageSHA256=$(CORE_SHA256_MAC) -X main.bundledDevicePackageSHA256=$(DEVICE_SHA256_MAC)
+GOBUILD_WIN     = CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS) $(HASHES_WIN)"
+GOBUILD_WIN_GUI = CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS) $(HASHES_WIN) -H windowsgui"
+GOBUILD_MAC     = CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS) $(HASHES_MAC)"
 
 BIN_WIN         := nrf-factory-windows-amd64.exe
 BIN_WIN_CONSOLE := nrf-factory-windows-amd64-console.exe
@@ -43,20 +58,31 @@ build:
 	$(GOBUILD) -o $(DIST)/nrf-factory $(PKG)
 
 # Cross-compile every release target into dist/. Each binary embeds the SHA-256
-# of the 3rd/ nrfutil shipped beside it; an empty hash would silently produce a
-# release that accepts any bundled copy, so the build stops instead.
+# of the 3rd/ nrfutil and of the two package files shipped beside it; an empty
+# launcher hash would silently produce a release that accepts any bundled copy,
+# and a launcher hash without package hashes makes the program refuse to install
+# nRF Util, so the build stops instead.
 # The linker silently ignores -X for a symbol that does not exist, so after
-# building, each binary must be shown to contain its hash.
+# building, each binary must be shown to contain its hashes.
 dist:
 	@test -n "$(NRFUTIL_SHA256_WIN)" || { echo "cannot hash 3rd/nrfutil.exe" >&2; exit 1; }
 	@test -n "$(NRFUTIL_SHA256_MAC)" || { echo "cannot hash 3rd/nrfutil" >&2; exit 1; }
+	@test -n "$(CORE_SHA256_WIN)" || { echo "need exactly one 3rd/nrfutil-x86_64-pc-windows-msvc-*.tar.gz, found: $(or $(CORE_PACKAGE_WIN),none)" >&2; exit 1; }
+	@test -n "$(DEVICE_SHA256_WIN)" || { echo "need exactly one 3rd/nrfutil-device-x86_64-pc-windows-msvc-*.tar.gz, found: $(or $(DEVICE_PACKAGE_WIN),none)" >&2; exit 1; }
+	@test -n "$(CORE_SHA256_MAC)" || { echo "need exactly one 3rd/nrfutil-aarch64-apple-darwin-*.tar.gz, found: $(or $(CORE_PACKAGE_MAC),none)" >&2; exit 1; }
+	@test -n "$(DEVICE_SHA256_MAC)" || { echo "need exactly one 3rd/nrfutil-device-aarch64-apple-darwin-*.tar.gz, found: $(or $(DEVICE_PACKAGE_MAC),none)" >&2; exit 1; }
 	mkdir -p $(DIST)
 	GOOS=windows GOARCH=amd64 $(GOBUILD_WIN_GUI) -o $(DIST)/$(BIN_WIN) $(PKG)
 	GOOS=windows GOARCH=amd64 $(GOBUILD_WIN) -o $(DIST)/$(BIN_WIN_CONSOLE) $(PKG)
 	GOOS=darwin  GOARCH=arm64 $(GOBUILD_MAC) -o $(DIST)/$(BIN_MAC_ARM) $(PKG)
-	@LC_ALL=C grep -aq "$(NRFUTIL_SHA256_WIN)" $(DIST)/$(BIN_WIN) || { echo "$(DIST)/$(BIN_WIN) does not contain the 3rd/nrfutil.exe hash" >&2; exit 1; }
-	@LC_ALL=C grep -aq "$(NRFUTIL_SHA256_WIN)" $(DIST)/$(BIN_WIN_CONSOLE) || { echo "$(DIST)/$(BIN_WIN_CONSOLE) does not contain the 3rd/nrfutil.exe hash" >&2; exit 1; }
-	@LC_ALL=C grep -aq "$(NRFUTIL_SHA256_MAC)" $(DIST)/$(BIN_MAC_ARM) || { echo "$(DIST)/$(BIN_MAC_ARM) does not contain the 3rd/nrfutil hash" >&2; exit 1; }
+	@for bin in $(DIST)/$(BIN_WIN) $(DIST)/$(BIN_WIN_CONSOLE); do \
+		for sum in $(NRFUTIL_SHA256_WIN) $(CORE_SHA256_WIN) $(DEVICE_SHA256_WIN); do \
+			LC_ALL=C grep -aq "$$sum" $$bin || { echo "$$bin does not contain the 3rd/ hash $$sum" >&2; exit 1; }; \
+		done; \
+	done
+	@for sum in $(NRFUTIL_SHA256_MAC) $(CORE_SHA256_MAC) $(DEVICE_SHA256_MAC); do \
+		LC_ALL=C grep -aq "$$sum" $(DIST)/$(BIN_MAC_ARM) || { echo "$(DIST)/$(BIN_MAC_ARM) does not contain the 3rd/ hash $$sum" >&2; exit 1; }; \
+	done
 
 # Checks what is already in dist/, without rebuilding: run it after make dist or
 # make package, so CI and the release check the binaries they actually ship.
