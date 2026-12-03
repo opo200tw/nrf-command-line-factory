@@ -34,8 +34,8 @@
 
 | 項目 | 版本 | 用途 |
 |------|------|------|
-| [nRF Util](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) + `nrfutil install device` | core **8.2.0** · device **2.19.1**（macOS 開發機實測；Windows 11 測試機為 device 2.19.4，core 用 release zip 內附的 8.2.0） | 列舉與燒錄 |
-| [SEGGER J-Link Software](https://www.segger.com/downloads/jlink/) | **依 nrfutil 報的 tested 版**（device 2.19.1 對應 **V9.24a**；取法見下節，勿以某台機器現裝版為準） | probe 驅動；`JLinkExe` / `JLink` 在 `PATH` |
+| [nRF Util](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) + `nrfutil install device=2.19.4` | core **8.2.0** · device **2.19.1**（macOS 開發機實測；Windows 11 測試機為 device 2.19.4，core 用 release zip 內附的 8.2.0）；畫面的「安裝 device 命令」固定安裝 2.19.4，macOS 上已確認裝得到 2.19.4 並以它燒錄 L、R 各一次通過（2026-12-03） | 列舉與燒錄 |
+| [SEGGER J-Link Software](https://www.segger.com/downloads/jlink/) | **依 nrfutil 報的 tested 版**（device 2.19.1 與 2.19.4 都對應 **V9.24a**；取法見下節，勿以某台機器現裝版為準） | probe 驅動；`JLinkExe` / `JLink` 在 `PATH` |
 | USB **剛好一顆** J-Link | — | 0 顆或多顆都會在燒錄時報錯 |
 
 正式模式只採用工程師以 `-set-nrfutil` 設定的 nrfutil 或內附的 `3rd`，不採用 PATH 上的 nrfutil；細節見下節。
@@ -86,7 +86,7 @@ nrfutil device --version
 # 只取「對應的 J-Link 版本」（機器無關、可腳本化）
 nrfutil device --version --json \
   | jq -r '.. | objects | select(.name=="JlinkARM") | .expectedVersion.version'
-# → JLink_V9.24a   （對應 device 2.19.1）
+# → JLink_V9.24a   （對應 device 2.19.1 與 2.19.4）
 ```
 
 nrfutil 會註明 tested 版**非強制**：裝較新的 J-Link 通常照跑；只有遇到 J-Link 相關異常，才建議切回 tested 版（現為 V9.24a）。
@@ -97,7 +97,7 @@ nrfutil 會註明 tested 版**非強制**：裝較新的 J-Link 通常照跑；�
 |------|------|
 | `nrfutil list` | 列出已安裝子命令與版本 |
 | `nrfutil search` | 列出可安裝子命令 |
-| `nrfutil install device` | 安裝 device；可指定版本 `nrfutil install device=2.19.1`（`name[=version]`） |
+| `nrfutil install device=2.19.4` | 安裝實測過的 device 2.19.4（`name[=version]`，與畫面「安裝 device 命令」相同）；不帶版本會裝到當下最新、未實測的版本 |
 | `nrfutil upgrade` / `nrfutil upgrade device` | 升級全部／指定子命令到最新 |
 | `nrfutil self-upgrade` | 升級 core；`--to-version 8.2.0` 可指定或降回特定 core 版 |
 
@@ -283,7 +283,7 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 | 狀態紅：「nrfutil 設定檔無法讀取，請工程師重新設定」 | 設定檔被手動改壞或內容不完整 | 工程人員執行 `-unset-nrfutil` 後重新 `-set-nrfutil`；只要改用內附的 `3rd` 時，執行 `-unset-nrfutil` 即可 |
 | 燒錄軌跡出現「設定的 nrfutil 不存在，已改用內附的 nrfutil」 | 設定的 nrfutil 被移走或解除安裝 | 可以照常燒錄；工程人員之後重新執行 `-set-nrfutil` 或 `-unset-nrfutil` |
 | 主控台或燒錄軌跡出現「已忽略 NRFUTIL_PATH（需 -dev）」 | 沒有 `-dev` 時不採用 `NRFUTIL_PATH` | 改用 `-set-nrfutil` 或內附的 `3rd` 並移除這個變數；除錯時才加 `-dev` |
-| 狀態紅：缺少 device command | 只裝了 core | `nrfutil install device` |
+| 狀態紅：缺少 device command | 只裝了 core | `nrfutil install device=2.19.4` |
 | 以腳本直接呼叫上傳 API 時回 403「上傳 nrfutil 只在開發者模式（-dev）開放」 | 沒有 `-dev` 時不接受上傳（畫面上不顯示選取項目） | 以 `-dev` 重新啟動，或改用 `-set-nrfutil` 或內附的 `3rd` |
 | 指定 nrfutil 時出現「不是 nrfutil 執行檔」 | 上傳的不是本平台的執行檔，例如腳本、捷徑或另一個平台的 nrfutil | 改選本平台的 nrfutil（Windows 為 nrfutil.exe）；上傳的檔案存放在程式專用的暫存目錄，程式結束時刪除；強制結束時可能留下，可以手動刪除暫存目錄下 nrf-factory-tool 開頭的目錄 |
 | 狀態紅：找不到 J-Link | 未裝 J-Link Software | 安裝 SEGGER 套件並確認 PATH |

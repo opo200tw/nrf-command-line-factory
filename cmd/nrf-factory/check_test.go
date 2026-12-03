@@ -223,7 +223,7 @@ func TestRunCheckNRFUtilMissing(t *testing.T) {
 
 func TestRunCheckDeviceMissing(t *testing.T) {
 	status := toolStatus{
-		message:     "缺少 nrfutil device command；請執行 nrfutil install device",
+		message:     "缺少 nrfutil device command；請執行 nrfutil install device=" + testedDeviceVersion,
 		path:        "/opt/nrfutil",
 		coreVersion: "nrfutil 8.0.0",
 	}
@@ -234,7 +234,7 @@ func TestRunCheckDeviceMissing(t *testing.T) {
 	}
 	assertCheckLines(t, lines, []string{
 		"[PASS] nrfutil：/opt/nrfutil · nrfutil 8.0.0",
-		"[FAIL] nrfutil device：缺少 nrfutil device command；請執行 nrfutil install device",
+		"[FAIL] nrfutil device：缺少 nrfutil device command；請執行 nrfutil install device=" + testedDeviceVersion,
 		"[FAIL] J-Link 軟體：無法檢查（nrfutil 未就緒）",
 		"[FAIL] J-Link：無法檢查（nrfutil 未就緒）",
 		"檢查未通過",

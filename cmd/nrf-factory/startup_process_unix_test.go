@@ -246,7 +246,7 @@ func TestCheckModeDoesNotServeOrOpenBrowser(t *testing.T) {
 				"[INFO] 開發者模式：非生產設定",
 				"[INFO] nrfutil 來源：NRFUTIL_PATH",
 				"[PASS] nrfutil：{script} · nrfutil 8.0.0",
-				"[FAIL] nrfutil device：缺少 nrfutil device command；請執行 nrfutil install device",
+				"[FAIL] nrfutil device：缺少 nrfutil device command；請執行 nrfutil install device=" + testedDeviceVersion,
 				"[FAIL] J-Link 軟體：無法檢查（nrfutil 未就緒）",
 				"[FAIL] J-Link：無法檢查（nrfutil 未就緒）",
 				"檢查未通過",
