@@ -1,9 +1,9 @@
 # 設計：nRF Util 固定版本與程式專屬的安裝目錄（issue 92，run-08）
 
 - 對應 ticket：`tickets/run-08-pin-core-version.md`（GitHub issue #92）
-- 狀態：實作中。已合併 PR 1（#108）與 PR 3（#107），PR 4（確認與安裝流程）審查中，其餘見第 8 節。第 2 節是產品負責人已定案的事；文中標「C」加編號的是這份設計的決定，經架構審查後彙整在第 10 節；仍未決的事只列在第 11 節
+- 狀態：實作中。已合併 PR 1（#108）、PR 3（#107）與 PR 4（#109，確認與安裝流程），PR 2（內附套件檔）審查中，其餘見第 8 節。第 2 節是產品負責人已定案的事；文中標「C」加編號的是這份設計的決定，經架構審查後彙整在第 10 節；仍未決的事只列在第 11 節
 
-這份設計的安裝流程只有啟動器與 tarball 的指令層級實測（第 3 節），還沒有經過程式、也沒有以 tarball 安裝的 device 命令實際燒錄過。會擋住 PR 的實機確認見第 11 節。
+這份設計的安裝流程除了啟動器與 tarball 的指令層級實測（第 3 節），已由 PR 109 的真啟動器測試（7.2）以程式跑過：它以 3rd 裡真的啟動器與本平台的套件檔走確認與安裝流程，2026-12-03 在加入套件檔的分支上於 macOS arm64 本機通過。以 tarball 安裝的 device 命令還沒有實際燒錄過。會擋住 PR 的實機確認見第 11 節。
 
 ## 1. 背景與範圍
 
@@ -230,7 +230,7 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
 
 ### 6.4 套件檔的真實性
 
-- 3rd/MANIFEST.json 新增四筆（每個平台各 core 與 device），欄位比照啟動器：檔名、平台、元件、上游網址（帶版本的檔案）、版本、版本來源（雜湊與套件索引記載的相同）、大小、SHA-256、授權、授權說明、簽章驗證方式。tarball 本身沒有簽章時照實寫明，真實性只靠雜湊。manifest 格式版本維持 1。
+- 3rd/MANIFEST.json 新增四筆（每個平台各 core 與 device），欄位比照啟動器：檔名、平台、套件名（新增的 package 欄，值為 nrfutil 或 nrfutil-device，只有套件檔帶；以平台加套件名辨識是哪一個平台的 core 或 device）、元件、上游網址（帶版本的檔案）、版本、版本來源（雜湊與套件索引記載的相同）、大小、SHA-256、授權、授權說明、簽章驗證方式。tarball 本身沒有簽章時照實寫明，真實性只靠雜湊。manifest 格式版本維持 1。
 - 分工與啟動器相同：
   - MANIFEST.json 負責來源可稽核，並讓 CI 比對 repo 裡的檔案。
   - 編進程式的雜湊負責工站上的執行期驗證。zip 裡的 MANIFEST.json 與套件檔一樣可以被改，所以執行期不讀 manifest。
@@ -244,7 +244,7 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
 - Makefile：
   - `make dist` 計算四個雜湊，任何一個算不出來就停止；建置後確認每個執行檔含有自己平台的兩個雜湊，比照現有對啟動器雜湊的檢查（linker 對不存在的變數會默默忽略）。
   - `make package` 把各平台的兩個套件檔放進該平台的 zip。
-- `make check-3rd` 的程式不用改：它已經比對 manifest 列出的每個檔，並拒絕 3rd 裡未列出的檔。另加一個 go 測試讀 MANIFEST.json，確認 core 與 device 套件檔記載的版本等於程式內建的常數，避免換版時只改了一邊。
+- `make check-3rd` 原本就比對 manifest 列出的每個檔，並拒絕 3rd 裡未列出的檔。PR 2 在 tools/thirdparty 的檢查加了兩類測試：套件檔的項目由套件名、平台對應的平台名與版本組成的檔名必須等於清單記的檔名，看起來像套件檔的項目必須帶套件名，兩個發行平台都必須各有一個 core 與一個 device；以及檔名防呆，每個套件檔的檔名在 Makefile 與 release workflow 中各恰好出現一次、在該平台的那一行，且各平台那一行不含其他平台的套件檔。PR 5 另加一個 go 測試讀 MANIFEST.json，確認 core 與 device 套件檔記載的版本等於程式內建的常數，避免換版時只改了一邊。
 - release workflow 的「verify package contents」清單要加上各平台的兩個套件檔。
 
 ### 6.5 版本判定與解析
@@ -341,8 +341,8 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
 | docs/INSTALL-AND-RUN.md：B.3、B.4 | 紅燈說明「依訊息安裝後重開程式」；B.4 的「nrfutil 無法執行」「缺少 device command」「開始燒錄按鈕是灰的」與含安裝 device 命令的各列 | 改為 6.3 表中的各訊息與「正在安裝 nRF Util…」 |
 | docs/TESTING.md：「Windows 上的工具偵測」「正式版內附 nrfutil 的雜湊比對」兩列、第三層「設定的 nrfutil」一段、換 device 版本的步驟 | `nrfutil install device=2.19.4`、按鈕、改 `testedDeviceVersion` | 改為第 7 節的項目與 6.9 的換版步驟 |
 | PLAN.md：「最小技術方案」的現況一點、「平台產物與環境需求」的工站自行安裝 device 命令一點 | 由啟動器安裝 core；工站自行安裝 device 命令 | 照新做法改寫 |
-| .docs/decisions/2026-12-01-nrfutil-redistribution.md：「用詞」、「內附的到底是什麼」、檔案表、「決定」、「無法確認的事項」最後一點 | 只談啟動器；最後一點說沒有找到不連網的正式作法 | 延伸到套件檔（決定 1）；最後一點改為以 `NRFUTIL_BOOTSTRAP_TARBALL_PATH` 與 `install --tarball` 安裝已實測。「git-lfs 評估」依 C16 的決定改寫（6.12） |
-| 3rd/NOTICE | 只談 nrfutil 與 nrfutil.exe | 加上四個套件檔；授權文字以套件檔內附的授權檔為準，與現有文字不同時照實附上 |
+| .docs/decisions/2026-12-01-nrfutil-redistribution.md：「用詞」、「內附的到底是什麼」、檔案表、「決定」、「無法確認的事項」最後一點 | 只談啟動器；最後一點說沒有找到不連網的正式作法 | 延伸到套件檔（決定 1）；最後一點改為以 `NRFUTIL_BOOTSTRAP_TARBALL_PATH` 與 `install --tarball` 安裝已實測。「git-lfs 評估」已依 C16 的決定改寫（不用 git-lfs，6.12） |
+| 3rd/NOTICE | 只談 nrfutil 與 nrfutil.exe | 加上四個套件檔：來源、版本、授權識別字，以及完整條文與第三方元件清單在套件檔內的位置；條文以套件檔內附的授權檔為準，不轉載進 NOTICE（產品負責人 2026-12-03） |
 | AGENTS.md：`make dist` 與 `make check-3rd` 的說明 | 只寫入啟動器的雜湊 | 加上套件檔的雜湊 |
 | .github/workflows/release.yml：verify package contents | 沒有套件檔 | 加上各平台的套件檔 |
 | CHANGELOG.md | — | 行為改變：第一次啟動在背景自動安裝固定版本、安裝期間畫面顯示「正在安裝 nRF Util…」、不再使用共用安裝目錄、移除「安裝 device 命令」與安裝中的忙碌顯示、記錄檔的安裝行改名、`-set-nrfutil` 與 `-check` 可能安裝並接管 Ctrl+C、「nrfutil 無法執行」不再提網路 |
@@ -353,7 +353,7 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
 
 1. 以候選組合在 Windows 與 macOS 各做一輪實機：用專屬安裝目錄、從 tarball 安裝、拔掉網路，執行 `-check` 並燒 L、R 各一次。
 2. 從 Nordic 檔案伺服器取各平台 core 與 device 的 tarball，確認雜湊與套件索引的記載相同。
-3. 換掉 3rd 裡的舊套件檔，更新 MANIFEST.json 對應的四筆（版本、大小、雜湊、網址、版本來源）。授權文字有變時同步 3rd/NOTICE 與決定紀錄。
+3. 換掉 3rd 裡的舊套件檔，更新 MANIFEST.json 對應的四筆（版本、大小、雜湊、網址、版本來源）。重新檢視套件檔內的授權檔；授權識別字、另列的元件或授權檔在套件檔內的位置有變時，同步 3rd/NOTICE 與決定紀錄。
 4. 改程式裡的固定版本常數。比對 manifest 與常數的測試確保兩邊一致；版本目錄名、訊息與 `-check` 輸出都由常數組成，不必另改。
 5. `make check-3rd`、`make package`；CI 的 windows-test 以真的啟動器確認從新的套件檔裝到新版本。
 6. 第三層：既有工站升級，確認第一次啟動在新的版本目錄安裝、舊的版本目錄原封不動，之後燒錄正常。
@@ -378,7 +378,7 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
 - 同樣內附對應的 tarball，流程與 Windows 相同（C15）。理由：
   - macOS 是開發與測試平台，release 也有 darwin-arm64 zip。
   - 兩個平台走同一條路徑，Mac 上的第一層與本機實機測試才能涵蓋安裝流程。
-  - core 8.2.0 加 device 2.19.4 在 macOS 已有實機燒錄通過（run-06）。
+  - macOS 上實機燒錄通過的組合是 core 8.2.0 加 device 2.19.1，以及 core 9.0.0 加 device 2.19.4（第 2 節與 3.1）；core 8.2.0 加 device 2.19.4 在 macOS 還沒有燒錄過。
 - 只需要 arm64 的套件檔：release 只有 darwin-arm64。啟動器是 universal，但 core 與 device 是分架構的套件。
 - macOS 的檔名、大小與雜湊已記錄（3.1 的表），並已與套件索引比對相符（四個套件檔的 SHA-256 都等於 Nordic 套件索引裡對應版本的 cksum，查詢日期 2026-12-03）。
 - 要確認的事：
@@ -390,18 +390,18 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
   - 3rd 現有的兩個啟動器約 11.2 MiB 與 5.7 MiB（決定紀錄的檔案表）。
   - Windows 的套件檔：core 3109081 位元組（約 3.0 MiB）、device 9441928 位元組（約 9.0 MiB），合計約 12.0 MiB（3.1 的表）。
   - macOS 的套件檔：core 2815231 位元組（約 2.7 MiB）、device 8660259 位元組（約 8.3 MiB），合計約 10.9 MiB（3.1 的表）。
-- 決定紀錄的「git-lfs 評估」是以 3rd 只有兩個啟動器、只在升版時變動為前提，結論是現階段不改用、升版變頻繁時再改用。加入套件檔之後每個平台多一份 core 與一份 device 套件檔，而且 device 依 run-06 的原則每次實機驗過新版就換，超出那次評估的前提。
-- C16 待產品負責人決定，必須在加入套件檔的 PR（第 8 節的 PR 2）之前定案：檔案一旦寫進 git 歷史就無法撤回，之後才改用 git-lfs 也不會讓已經進入歷史的檔消失。兩個選項：
-  - 不用 git-lfs：
+- 決定紀錄的「git-lfs 評估」是以 3rd 只有兩個啟動器、只在升版時變動為前提，結論是現階段不改用、升版變頻繁時再改用。加入套件檔之後每個平台多一份 core 與一份 device 套件檔，換固定版本時也要換。固定版本目前預期不常換；device 換版變頻繁時，依本節重新評估。
+- C16 已定案：不用 git-lfs，套件檔直接進 git，與兩個啟動器的做法相同（產品負責人 2026-12-03）。要在加入套件檔的 PR（第 8 節的 PR 2）之前定案，是因為檔案一旦寫進 git 歷史就無法撤回，之後才改用 git-lfs 也不會讓已經進入歷史的檔消失。當時比較的兩個選項與代價：
+  - 不用 git-lfs（採用）：
     - 每次換版，git 歷史累積新的套件檔（兩個平台合計）：只換 device 時約 17.3 MiB（Windows 9.0、macOS 8.3），core 與 device 都換時約 22.9 MiB（Windows 12.0、macOS 10.9）。
     - 沿用現有做法：MANIFEST.json 記雜湊、`make check-3rd` 與 CI 直接比對 repo 裡的檔，不必改任何流程。
-  - 改用 git-lfs：
+  - 改用 git-lfs（未採用）：
     - 每個 clone 與 CI runner 都要裝 git-lfs；CI 的 build-test、windows-test 與 release workflow 的 actions/checkout 都要開啟 LFS。
     - release 流程與 `make check-3rd` 要確認拿到的是實體檔，而不是 LFS 的指標檔。沒拉到 LFS 物件時，3rd 裡會是指標檔，打包與比對不能把它當成套件檔。
     - 公開 repo 的 LFS 頻寬與儲存額度要另外查證。
   - 兩者共同點：真實性都由雜湊負責，git-lfs 不增加保證。
-- 授權：四個套件檔的授權清單已檢視；剩下把 3rd/NOTICE 與決定紀錄延伸到套件檔，隨加入套件檔的 PR（PR 2）完成。既有紀錄只涵蓋啟動器。
-- 這兩項只擋 PR 2，不擋這份設計文件本身的 PR。
+  - device 換版變頻繁時依本節重新評估。
+- 授權：四個套件檔的授權清單已檢視，Nordic 兩種條款的逐條對照寫在決定紀錄，3rd/NOTICE 與決定紀錄已隨 PR 2 延伸到套件檔；NOTICE 採指向套件檔內授權檔的寫法，不轉載條文（產品負責人 2026-12-03）。
 - 不進版控、由 CI 與打包步驟依 manifest 下載並比對雜湊的做法也可行，但會讓打包依賴 Nordic 伺服器，也和啟動器的現行做法不同，不採用。
 
 ### 6.13 安全
@@ -504,10 +504,10 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
 | PR | 內容 | 驗收條件 | 依賴 |
 |---|---|---|---|
 | 1（已合併，#108） | 版本解析改為找符合格式的行（`firstOutputLine` 的呼叫端與 `pinNRFUtil` 的判定） | 7.1 的版本解析測試；現行行為只差在多印的行不再造成誤判 | 無 |
-| 2 | 3rd 加入四個套件檔、MANIFEST.json、3rd/NOTICE、決定紀錄的延伸、`make package` 打包、release workflow 的內容清單。不含 Go 程式 | `make check-3rd` 與 `make package` 通過；zip 多了套件檔，程式行為不變 | 要先取得 macOS 的套件檔、C16 定案、套件檔的授權檔檢視完成（6.12） |
+| 2（審查中） | 3rd 加入四個套件檔、MANIFEST.json、3rd/NOTICE、決定紀錄的延伸、`make package` 打包、release workflow 的內容清單。不含產品程式（只動 tools/thirdparty 的測試） | `make check-3rd` 與 `make package` 通過；zip 多了套件檔，程式行為不變 | 已滿足：macOS 的套件檔已取得並與套件索引比對、C16 已定案、套件檔的授權清單已檢視（6.12） |
 | 3（已合併，#107） | 把編譯式假 nrfutil 移到不限平台的測試檔，在 Windows 也能編譯；只搬移，不改行為 | 既有測試在 Mac、Linux 與 windows-test 照常通過 | 無 |
-| 4（審查中） | 確認與安裝流程本身，全部放在新檔：固定版本的 core 常數、版本目錄與完成標記、鎖、分類、刪除重試、子行程環境的輔助函式、擴充後的假啟動器與 7.1 的流程測試；windows-test 的真啟動器測試（7.2） | 流程與鎖的測試通過；7.2 的測試在 PR 2 合併前跳過，PR 2 合併後必須在 windows-test 通過；沒有任何呼叫端，主線行為不變 | 3（假啟動器要能在 Windows 編譯）；不必等 2：manifest 沒有列出本平台的套件檔時真啟動器測試跳過，2 合併後它才開始執行，列出而缺檔時失敗 |
-| 5 | 接進入口：正常啟動的背景安裝與安裝狀態、`-check` 與 `-set-nrfutil` 的同步安裝與停止處理、`runStop` 在安裝中的立即中止、所有 nrfutil 呼叫改走輔助函式（含兩個 J-Link 查詢）、`stateDir` 轉絕對路徑、`main` 寫 `NRFUTIL_HOME`；移除按鈕、路由與安裝忙碌顯示；6.8 的訊息；Makefile 的雜湊寫入與檢查；`shutdownWaitLimit`；manifest 與常數一致的測試；7.1 的既有測試改寫與隔離；6.8 列出的使用者文件與 CHANGELOG | 7.1 全部、7.2 通過；Playwright 確認安裝結束轉為就緒後燒錄與偵測按鈕解鎖（6.6）；7.3 第 1 項的結果記在 PR | 1、4 |
+| 4（已合併，#109） | 確認與安裝流程本身，全部放在新檔：固定版本的 core 常數、版本目錄與完成標記、鎖、分類、刪除重試、子行程環境的輔助函式、擴充後的假啟動器與 7.1 的流程測試；windows-test 的真啟動器測試（7.2） | 流程與鎖的測試通過；7.2 的測試在 PR 2 合併前跳過，PR 2 合併後必須在 windows-test 通過；沒有任何呼叫端，主線行為不變 | 3（假啟動器要能在 Windows 編譯）；不必等 2：manifest 沒有列出本平台的套件檔時真啟動器測試跳過，2 合併後它才開始執行，列出而缺檔時失敗 |
+| 5 | 接進入口：正常啟動的背景安裝與安裝狀態、`-check` 與 `-set-nrfutil` 的同步安裝與停止處理、`runStop` 在安裝中的立即中止、所有 nrfutil 呼叫改走輔助函式（含兩個 J-Link 查詢）、`stateDir` 轉絕對路徑、`main` 寫 `NRFUTIL_HOME`；移除按鈕、路由與安裝忙碌顯示；6.8 的訊息；Makefile 的雜湊寫入與檢查；`shutdownWaitLimit`；manifest 與常數一致的測試；7.1 的既有測試改寫與隔離；6.8 列出的使用者文件與 CHANGELOG | 7.1 全部、7.2 通過；Playwright 確認安裝結束轉為就緒後燒錄與偵測按鈕解鎖（6.6）；7.3 第 1 項的結果記在 PR | 1、2、4（Makefile 把套件檔的雜湊編進正式版，需要套件檔已在 3rd） |
 | 6 | 第三層其餘項目的紀錄、docs/TESTING.md 的實測結果、ticket 結案 | 7.3 的紀錄 | 5 |
 
 - 每個 PR 合併後 main 都能正常使用：
@@ -516,7 +516,7 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
   - 3 只搬移測試輔助。
   - 4 只新增沒有呼叫端的檔案；真啟動器測試在 windows-test 執行。
   - 5 一次切換：自動安裝、移除按鈕與文件同時上線。
-- 1、2、3 可以平行。改的檔案不重疊：1 只改 main.go 的版本解析與 config.go 的 `pinNRFUtil`；2 不動 Go 程式，Makefile 只改 `package` 目標；3 只動測試檔。Makefile 的 `dist` 目標留給 5。
+- 1、2、3 改的檔案不重疊，當初可以平行（1、3、4 已合併）：1 只改 main.go 的版本解析與 config.go 的 `pinNRFUtil`；2 不動產品程式（只動 tools/thirdparty 的測試），Makefile 只改 `package` 目標；3 只動測試檔。Makefile 的 `dist` 目標留給 5。
 - 5 不再拆：移除按鈕之前必須已經有自動安裝，否則新工站無法安裝 device 命令；而自動安裝上線之後，按鈕的索引式安裝在沒有網路時必定失敗。使用者文件放在同一個 PR，是因為驗收條件第三條要求文件與行為一致。文件可由另一位作者在同一個分支上平行起草，合併前併入。
 - 6.13 的未驗證項目由 #104 追蹤，不在這組 PR 內。
 
@@ -524,7 +524,7 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
 
 | 驗收條件 | 對應 |
 |---|---|
-| 作法已查證並決定 | 第 2 節的決定、第 3 節的實測與第 10 節的設計決定。仍待：C16、3rd/NOTICE 與決定紀錄延伸到套件檔（第 11 節） |
+| 作法已查證並決定 | 第 2 節的決定、第 3 節的實測與第 10 節的設計決定。C16 已定案（不用 git-lfs，2026-12-03）；3rd/NOTICE 與決定紀錄已隨 PR 2 延伸到套件檔 |
 | 新工站從空的安裝目錄取得的 core 版本符合決定的作法 | 7.2 在 CI 以真啟動器確認裝到 8.2.0；7.3 第 1 項在拔掉網路的全新工站確認 |
 | docs/INSTALL-AND-RUN.md 的安裝章節與實際行為一致 | PR 5 依 6.8 改寫 A 節與 B.1 到 B.4；PR 6 補實測結果 |
 
@@ -547,7 +547,7 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
 - C13：版本不符時刪掉版本目錄重裝，不用 `self-upgrade --from-tarball`。理由：只有一條路徑，從任何狀態都收斂到同一個結果。
 - C14：移除「安裝 device 命令」按鈕、`/api/install-device` 與安裝忙碌顯示，並改寫依賴它們的既有測試。理由：重新啟動就能做到同樣的事，按鈕的索引式安裝在沒有網路時必定失敗。
 - C15：macOS 也內附套件檔並走同一流程。理由：Mac 上的測試才能涵蓋安裝流程。
-- C16：尚未定案，移到第 11 節（兩個選項的代價見 6.12）。
+- C16：套件檔不用 git-lfs，直接進 git（產品負責人 2026-12-03）。理由：與兩個啟動器的做法相同，clone 與 CI 都不必改；固定版本目前預期不常換，歷史累積可以接受；device 換版變頻繁時依 6.12 重新評估。當時兩個選項的代價見 6.12。
 - C17：刪除，理由見 3.1。
 - C18：版本完全相同才算相符，不接受較新版。理由：決定 4。
 - C19：完成標記的內容是裝進去的版本加上套件檔的雜湊，放在版本目錄旁、`NRFUTIL_HOME` 之外；套件檔找不到時只比對版本。理由：nrfutil 看不到它，也不會被當成安裝內容的一部分。
@@ -565,14 +565,10 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
 
 阻擋 PR：
 
-- C16：套件檔用不用 git-lfs，由產品負責人決定（6.12，擋 PR 2）。
-- 套件檔的授權：四個套件檔的授權清單已檢視（結果在 issue 92）；剩下 Nordic-5-Clause 條文的逐條對照，以及把 3rd/NOTICE 與決定紀錄延伸到套件檔（6.12，擋 PR 2）。
-- 上面兩項只擋 PR 2，不擋 PR 4 與這份設計文件本身的 PR。
 - 以 tarball 安裝的 device 命令在拔掉網路的 Windows 工站實際燒錄（7.3 第 1 項，擋 PR 5）。
 
 需要產品負責人回答：
 
-- C16：套件檔用不用 git-lfs（6.12），必須在 PR 2 之前定案。
 - 只用新版架設的工站回退到舊版時，需要網路與按鈕（6.10），可否接受。
 
 需要實機或查證：

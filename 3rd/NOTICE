@@ -10,6 +10,37 @@ License information: https://docs.nordicsemi.com/r/bundle/nrfutil/page/readme.ht
 Licenses of the components used by an nRF Util command are printed by running
 that command with the --license option.
 
+The nRF Util core and device command package files (tarballs) published by
+Nordic Semiconductor ASA are also included unmodified, one core and one
+device package file for the platform of each release zip:
+
+  nrfutil-x86_64-pc-windows-msvc-8.2.0.tar.gz          core 8.2.0, Windows x86_64
+  nrfutil-device-x86_64-pc-windows-msvc-2.19.4.tar.gz  device 2.19.4, Windows x86_64
+  nrfutil-aarch64-apple-darwin-8.2.0.tar.gz            core 8.2.0, macOS arm64
+  nrfutil-device-aarch64-apple-darwin-2.19.4.tar.gz    device 2.19.4, macOS arm64
+
+They were downloaded from
+https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/packages/
+(core under nrfutil/, device under nrfutil-device/); their source, version and
+SHA-256 are listed in 3rd/MANIFEST.json. They are not covered by the license
+of nRF Factory. Each package file is licensed under
+LicenseRef-Nordic-1-Clause; that text is identical to the one below.
+
+Each package file carries its license information inside the tarball, at
+data/share/nrfutil-core/licenses.json for core and
+data/share/nrfutil-device/licenses.json for device. These paths are relative
+to the top-level directory inside the tarball, which is named after the
+package, platform and version (for example
+nrfutil-device-x86_64-pc-windows-msvc-2.19.4). That file lists the package
+license, the Nordic components listed separately (nrftools under
+LicenseRef-Nordic-5-Clause, nrfutil-completion scripts under BSD-3-Clause),
+and every third-party component with its version, each with its license
+text or license notice. Not every third-party entry carries a full text: in
+the device package, serialport is under MPL-2.0 and the package carries only
+its license notice; the license text is at https://mozilla.org/MPL/2.0/. A
+CycloneDX software bill of materials is at sbom.gzip in the same directory.
+The third-party list is not reproduced here.
+
 The license text below was printed on 2026-12-01 by running the bundled
 macOS nrfutil with --license, which reported the nRF Util core 8.2.0
 installed on that machine.

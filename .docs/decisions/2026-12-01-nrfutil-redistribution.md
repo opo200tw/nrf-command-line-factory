@@ -2,16 +2,17 @@
 
 - 日期：2026-12-01（下文所有網頁與條款的查閱日期皆為此日）
 - 對應：tickets/release-03-nrfutil-redistribution-license.md（GitHub issue 2）
-- 狀態：已決定，專案負責人決定所有版本維持內附並承擔授權風險（見「決定」一節）
+- 狀態：已決定，產品負責人決定所有版本維持內附並承擔授權風險（見「決定」一節）；2026-12-03 延伸到 core 與 device 套件檔（見「2026-12-03：內附 core 與 device 套件檔」一節）
 
 ## 背景
 
-release zip 內附 3rd 資料夾中的 nrfutil（macOS）與 nrfutil.exe（Windows），兩個檔案也直接進了版控，而這個 repo 是公開的。PLAN.md 原本以授權為由寫明不重散布 Nordic 工具；v0.1.2 起改為內附，但當時沒有重新評估授權。本紀錄整理查到的條款與檔案事實，以及專案負責人看過這些事實後的決定。
+release zip 內附 3rd 資料夾中的 nrfutil（macOS）與 nrfutil.exe（Windows），兩個檔案也直接進了版控，而這個 repo 是公開的。PLAN.md 原本以授權為由寫明不重散布 Nordic 工具；v0.1.2 起改為內附，但當時沒有重新評估授權。本紀錄整理查到的條款與檔案事實，以及產品負責人看過這些事實後的決定。
 
 ## 用詞
 
 - nrfutil 執行檔（launcher）：3rd 內的 nrfutil 與 nrfutil.exe，版本 1.4.0。
 - nRF Util core：工站上由 launcher 安裝與呼叫的 core 模組，裝在使用者目錄（本機為 8.2.0）。
+- 套件檔：Nordic 發行的 nRF Util core 或 device 命令的 tarball；release zip 的 3rd 資料夾裡隨程式提供的稱為內附的套件檔。
 
 ## 內附的到底是什麼
 
@@ -51,9 +52,9 @@ release zip 內附 3rd 資料夾中的 nrfutil（macOS）與 nrfutil.exe（Windo
 
 ## 決定
 
-- 決定：專案負責人於 2026-12-01 看過上一節的條文與出處後，決定所有版本維持內附 nrfutil 執行檔（launcher）。2026-12-03 合併 PR 47 之前再次確認：繼續內附（issue #93）。
+- 決定：產品負責人於 2026-12-01 看過上一節的條文與出處後，決定所有版本維持內附 nrfutil 執行檔（launcher）。2026-12-03 合併 PR 47 之前再次確認：繼續內附（issue #93）。
 - 理由：未說明。
-- 風險：授權風險由專案負責人承擔。這個決定不代表授權條款允許內附。
+- 風險：授權風險由產品負責人承擔。這個決定不代表授權條款允許內附。
 - 已完成、讓散布內容可稽核的措施：3rd/MANIFEST.json 記錄來源、版本、雜湊、授權與簽章驗證方式；3rd/NOTICE 據實附上版權聲明、授權條文與出處；兩個 release zip 都打包這兩個檔案；CI 與 release 流程會在打包前比對雜湊。
 
 ### 未排程的後續選項
@@ -64,12 +65,83 @@ release zip 內附 3rd 資料夾中的 nrfutil（macOS）與 nrfutil.exe（Windo
   - 從版控移除 3rd 內的兩個執行檔；已公開的歷史是否要用 git-filter-repo 清除，另行決定（清除歷史會改寫所有 commit 雜湊）。
   - 文件（README、docs/INSTALL-AND-RUN.md、PLAN.md）改回「工站自行安裝 nRF Util」，並保留 NRFUTIL_PATH 與畫面選取的做法。
 
+## 2026-12-03：內附 core 與 device 套件檔
+
+### 決定
+
+- 決定：產品負責人於 2026-12-03 決定 release zip 另外內附 Nordic 的 nRF Util core 8.2.0 與 device 命令 2.19.4 的套件檔，每個平台的 zip 只帶該平台的兩個檔。設計見 .docs/plans/run-08-core-pin-design.md（第 2 節與 6.4）。
+- 風險：授權風險與內附啟動器相同，由產品負責人承擔。這個決定不代表授權條款允許內附。
+- 這一版的程式不讀這些套件檔；它們只是多放進 zip 與 3rd。
+- 讓散布內容可稽核的措施比照啟動器：3rd/MANIFEST.json 為每個套件檔記錄來源、版本、版本來源、大小、SHA-256 與授權，並以平台與套件名稱標出是哪一個平台的 core 或 device；3rd/NOTICE 寫明來源、版本、授權識別字與授權全文在套件檔內的位置；make check-3rd 比對雜湊與大小。
+- 產品負責人 2026-12-03 另外決定兩件事：套件檔不用 git-lfs，直接進 git（理由見「git-lfs 評估」）；3rd/NOTICE 指向套件檔內的授權檔（licenses.json），不轉載條文；套件檔原封不動內附，授權條文或聲明就在裡面（device 套件的 serialport 是 MPL-2.0，套件檔內只附聲明，條文在 mozilla.org，見下方「無法確認的事項」）。
+
+### 檔案
+
+來源都是 Nordic 檔案伺服器 https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/packages 之下，core 在 nrfutil 子路徑、device 在 nrfutil-device 子路徑。2026-12-03 下載後在本機量測大小與計算 SHA-256；四個檔的 SHA-256 都與 Nordic 套件索引對該版本記載的 cksum 相同，索引也標示該版本未撤回（yanked 為 false）。索引網址是同一伺服器的 swtools/external/nrfutil/index 之下，以平台名（x86_64-pc-windows-msvc、aarch64-apple-darwin）為子目錄、以套件名（nrfutil、nrfutil-device）為檔名；完整網址記在 MANIFEST.json 各項的版本來源。
+
+| 檔案 | 平台 | 元件與版本 | 大小（位元組） | SHA-256 |
+|------|------|------|------|------|
+| nrfutil-x86_64-pc-windows-msvc-8.2.0.tar.gz | Windows x86_64 | core 8.2.0 | 3109081 | a0284c4f9f7cd58185c9b6cb184f9456c6de701c27cc63c89a8260b4c649bcce |
+| nrfutil-device-x86_64-pc-windows-msvc-2.19.4.tar.gz | Windows x86_64 | device 2.19.4 | 9441928 | c652971efe0235eca4214191afad10454cfc3ce4e91953f1b71a10d71607b8dd |
+| nrfutil-aarch64-apple-darwin-8.2.0.tar.gz | macOS arm64 | core 8.2.0 | 2815231 | 994d34c4814bd9da7fd05e02320a92e127137ff485e12c95b3816b11352180b6 |
+| nrfutil-device-aarch64-apple-darwin-2.19.4.tar.gz | macOS arm64 | device 2.19.4 | 8660259 | 82053d55ac98999de98722bbd089cc5b172ab91e30f430a5974a3ddd5ee4d287 |
+
+套件檔的檔案清單裡沒有簽章檔，2026-12-03 伺服器上同一目錄的檔案列表中也沒有放在旁邊的簽章檔；裡面執行檔的簽章這次沒有檢查。真實性只靠 SHA-256。
+
+### 授權查證
+
+查證方式：從每個套件檔只解出 licenses.json（core 在 data/share/nrfutil-core 之下，device 在 data/share/nrfutil-device 之下），當資料讀取，沒有執行套件裡的任何東西。同一元件的 Windows 與 macOS 兩份 licenses.json 內容相同。
+
+- 套件本身：core 與 device 都標 LicenseRef-Nordic-1-Clause。條文與 3rd/NOTICE 已附的那份（2026-12-01 取自本機 core 8.2.0 的 license 輸出）逐字相同。
+- 另列的 Nordic 元件（core 與 device 都一樣）：nrftools 標 LicenseRef-Nordic-5-Clause（Nordic 2010 至 2022 年的版權聲明）；nrfutil-completion scripts 標 BSD-3-Clause（Nordic 2022 年的版權聲明）。
+- 第三方元件：
+  - core：223 項；MIT 186、Unicode-3.0 18、Unlicense 8、ISC 5、Apache-2.0 2、MIT-0 1、BSL-1.0 1、BSD-3-Clause 1、LicenseRef-Nordic-1-Clause 1。
+  - device：331 項；MIT 283、Unicode-3.0 18、Apache-2.0 9、ISC 7、Unlicense 6、MIT-0 2、Zlib 1、MPL-2.0 1（serialport 4.9.0）、bzip2-1.0.6 1、BSL-1.0 1、BSD-3-Clause 1、LicenseRef-Nordic-1-Clause 1。
+  - 列在第三方之下的 LicenseRef-Nordic-1-Clause 是 Nordic 自己的 secrets 元件（core 是 0.1.2，device 是 0.1.2 與 0.1.3），條文與套件本身的相同，只有版權年份是 2023。
+- GPL 類與 SEGGER：licenses.json 裡沒有任何 GPL、LGPL 或 AGPL 的授權識別字。全文中唯一提到 GNU General Public License 的是 device 套件裡 aws-lc-sys（ISC）的授權文字（core 套件沒有），內容是說明其中的 jitterentropy 由 Amazon 選擇以 BSD-3-Clause 散布、不採 GPL 第 2 版。licenses.json 沒有 SEGGER 的元件，四個套件檔的檔案清單裡也沒有檔名含 SEGGER 或 J-Link 的檔。這只是 licenses.json 與檔名清單的結果；SBOM（同目錄的 sbom.gzip，四個套件檔都是 CycloneDX 1.3）沒有逐項核對，執行檔內容也沒有檢查。
+
+### 條文逐條對「隨本程式的 release zip 散布」的意思
+
+LicenseRef-Nordic-1-Clause（套件本身與 secrets 元件）：
+
+- 「may only be used in binary form」：限制使用形式只能是二進位。套件檔以 Nordic 發行的形式原封不動內附，不涉及原始碼。
+- 「must not be redistributed」：release zip 內附套件檔，以及放在公開 repo 的版控中，都落在這句的字面範圍內；條文沒有對未修改檔案、非商業用途或隨其他程式附帶的例外。字面上不允許。
+- 「reverse engineered, decompiled, modified and/or disassembled」：本專案原封不動內附，不修改也不反組譯；查證時只把 licenses.json 當資料解出來讀。
+- 「Changing configuration files for the software is permitted」：允許改設定檔，與散布無關。
+- 免責聲明：Nordic 不提供保證也不負賠償責任；不授予也不限制散布。
+- 條文本身沒有要求保留聲明；3rd/NOTICE 照舊附上全文。
+
+LicenseRef-Nordic-5-Clause（nrftools 元件）：
+
+- 前言：允許以原始碼或二進位形式、修改或未修改地再散布與使用，但須符合以下條件。這是允許散布的條款，附帶條件。
+- 第 1 條：散布原始碼時要保留版權聲明、條件與免責聲明。本專案不散布原始碼，不適用。
+- 第 2 條：以二進位形式再散布時（燒進 Nordic 晶片的產品或該產品的軟體更新除外），要在文件或其他隨附資料中重現版權聲明、條件與免責聲明。release zip 屬於這種情形。條文全文在原封不動內附的套件檔內的 licenses.json 裡；3rd/NOTICE 指出這個位置，沒有逐字轉載 5-Clause 全文。
+- 第 3 條：未經書面許可不得用 Nordic 或其貢獻者的名稱為衍生產品背書或推廣。是對使用名稱的限制，不是對散布的限制。
+- 第 4 條：這個軟體只能與 Nordic 的晶片一起使用。是對用途的限制；本程式用來燒錄 nRF 目標。
+- 第 5 條：以二進位形式提供的軟體不得反向工程、反編譯、修改或反組譯。本專案原封不動內附。
+- 免責聲明：同 1-Clause。
+
+BSD-3-Clause（nrfutil-completion scripts）的三條與 5-Clause 的第 1 到 3 條相近：第 2 條同樣要求二進位散布時重現聲明，但沒有燒進 Nordic 晶片的例外；沒有第 4、5 條的限制。
+
+同一個套件檔內，套件整體標的是不允許再散布的 1-Clause，其中列出的 nrftools 元件標的是附條件允許散布的 5-Clause。licenses.json 只列元件與條文，沒有說明哪些檔案或程式碼屬於哪一份。
+
+### 無法確認的事項
+
+- 套件檔內的執行檔屬於 nrftools（5-Clause）與屬於套件本身（1-Clause）的部分各是哪些。
+- 3rd/NOTICE 以指出 licenses.json 位置的方式，是否符合 5-Clause 與 BSD-3-Clause 第 2 條及各第三方授權的聲明保留要求。產品負責人 2026-12-03 決定採用指向套件檔內授權檔的寫法，不把條文轉載進 3rd/NOTICE。
+- device 套件內 serialport 標 MPL-2.0，licenses.json 只附 MPL 的標頭聲明（指向 mozilla.org 的條文），沒有全文；MPL-2.0 對隨本程式散布的條件沒有分析。
+- SBOM 與 licenses.json 是否一致，沒有核對。
+- 套件檔內執行檔的簽章，沒有檢查。
+- 仍未取得 Nordic 的書面許可。
+
 ## git-lfs 評估
 
 3rd 內目前兩個檔案大小見上表（約 11.2 MiB 與 5.7 MiB）。git-lfs 只解決儲存庫體積，不提供真實性保證，真實性已由 manifest 的 SHA-256 加上 CI 比對負責。這兩個檔案只在升版時才會變動，改用 git-lfs 的收益是避免每次升版累積十多 MiB 的歷史，代價是每個 clone 與 CI runner 都要裝 git-lfs、checkout 時要拉 LFS 物件。建議：現階段不改用 git-lfs；若升版變得頻繁再改用；若日後改為不內附而移除執行檔，這個問題自然消失。
+
+2026-12-03：上面的評估以 3rd 只有兩個啟動器、只在升版時變動為前提。加入套件檔之後，四個套件檔合計 24026499 位元組（約 22.91 MiB），3rd 裡的二進位連同兩個啟動器（合計 17657696 位元組，約 16.84 MiB）合計 41684195 位元組（約 39.75 MiB）。每次換固定版本，git 歷史累積的大小（兩個平台合計）：只換 device 約 17.26 MiB（Windows 9441928 加 macOS 8660259 位元組）；只換 core 約 5.65 MiB（Windows 3109081 加 macOS 2815231 位元組）；兩者都換約 22.91 MiB。以上是檔案大小，git 儲存後的實際增量沒有量測。產品負責人 2026-12-03 決定不用 git-lfs，套件檔直接進 git，與兩個啟動器的做法相同。理由：clone 與 CI 都不必改；代價是 repo 歷史每次換版多十幾到二十幾 MiB，而固定版本目前預期不常換。device 換版變頻繁時，依設計文件 .docs/plans/run-08-core-pin-design.md 的 6.12 重新評估，但已經進入 git 歷史的檔不會因為改用 git-lfs 而消失。
 
 ## 無法確認的事項
 
 - LicenseRef-Nordic-1-Clause 的正式官方網頁出處；目前條文只來自工具輸出與論壇引用。
 - launcher 1.4.0 檔案本身是否帶有不同的授權條款（檔案內沒有可讀的授權文字）。
-- 沒有安裝 nRF Util core 的工站首次執行內附 launcher 時，有沒有不連網的正式作法。2026-12-03 的實測：安裝目錄全空又沒有網路時，內附的 launcher 無法執行；有網路時它自行取得當下最新的 core（當天是 9.0.0）。core 版本沒有固定這件事另在 issue #92 追蹤。
+- 沒有安裝 nRF Util core 的工站首次執行內附 launcher 時，有沒有不連網的正式作法。2026-12-03 的實測：安裝目錄全空又沒有網路時，內附的 launcher 無法執行；有網路時它自行取得當下最新的 core（當天是 9.0.0）。core 版本沒有固定這件事另在 issue #92 追蹤。同日已實測以套件檔安裝可行：以 bootstrap 環境變數指向 core 套件檔裝好 core，再以 install 加 device 套件檔裝好 device 命令，都在切斷啟動器網路的條件下完成（以指向不存在之代理伺服器的環境變數量測，尚未在拔掉網路的機器上做）。實測細節見設計文件 .docs/plans/run-08-core-pin-design.md 的 3.1，內附套件檔的決定見「2026-12-03：內附 core 與 device 套件檔」一節。
