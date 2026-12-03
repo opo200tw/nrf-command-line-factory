@@ -62,7 +62,7 @@ func runCheck(command string, probe func(string) toolStatus, testedJLink func(st
 	if deviceOK {
 		report(status.jLinkReady, "J-Link 軟體", status.jLinkDetail)
 		if status.jLinkExe != "" {
-			_, _ = fmt.Fprintf(out, "[INFO] %s\n", status.jLinkExe)
+			_, _ = fmt.Fprintf(out, "[INFO] %s\n", logSafe(status.jLinkExe))
 		}
 		if v := testedJLink(command); v != "" {
 			_, _ = fmt.Fprintf(out, "[INFO] J-Link 建議版本：%s\n", v)

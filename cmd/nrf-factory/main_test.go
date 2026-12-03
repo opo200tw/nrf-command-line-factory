@@ -721,6 +721,69 @@ func TestToolUploadSetsCommand(t *testing.T) {
 	}
 }
 
+const unreadableJLinkExe = "J-Link 執行檔：/opt/SEGGER/JLink/JLinkExe（來源：安裝目錄）"
+
+func unreadableJLinkStatus(path string) toolStatus {
+	detail := "偵測到 SEGGER J-Link 但讀不到安裝版本"
+	return toolStatus{deviceReady: true, message: detail, path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkDetail: detail, jLinkExe: unreadableJLinkExe}
+}
+
+func assertJLinkExeFollowsToolCheck(t *testing.T, runLog string) {
+	t.Helper()
+	lines := strings.Split(runLog, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "工具檢查（更新）：") {
+			if i+1 >= len(lines) || lines[i+1] != unreadableJLinkExe {
+				t.Fatalf("run log = %q, want %q right after the tool check line", runLog, unreadableJLinkExe)
+			}
+			return
+		}
+	}
+	t.Fatalf("run log = %q, want a 工具檢查（更新）： line", runLog)
+}
+
+func TestInstallDeviceLogsTheJLinkExecutable(t *testing.T) {
+	application := newApp("nrfutil", func(context.Context, string, []string, io.Writer) error { return nil }, false, "缺 device command")
+	application.probe = func(string) toolStatus { return unreadableJLinkStatus("nrfutil") }
+	var runLog bytes.Buffer
+	application.runLog = &runLog
+
+	application.handleInstallDevice(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/install-device", nil))
+
+	assertJLinkExeFollowsToolCheck(t, runLog.String())
+}
+
+func TestToolUploadLogsTheJLinkExecutable(t *testing.T) {
+	isolateTemp(t)
+	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
+	application.devMode = true
+	application.probe = unreadableJLinkStatus
+	var runLog bytes.Buffer
+	application.runLog = &runLog
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("tool", "nrfutil.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(part, fakeToolBinary()); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/tool", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	recorder := httptest.NewRecorder()
+	application.handleTool(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	assertJLinkExeFollowsToolCheck(t, runLog.String())
+}
+
 // isolateTemp points os.TempDir at a per-test directory so temp-file leaks are
 // attributable to the test that made them. TMPDIR covers Unix, TMP Windows.
 func isolateTemp(t *testing.T) string {

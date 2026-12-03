@@ -1739,10 +1739,6 @@ const (
 	jLinkSourceInstall = "安裝目錄"
 )
 
-func jLinkExeText(path, source string) string {
-	return "J-Link 執行檔：" + path + "（來源：" + source + "）"
-}
-
 // normalizeJLinkVersion turns tags like JLink_V9.60 / V9.60 / 9.60 into "V9.60".
 // Compact folder forms (JLink_V960 / JLink_V924a) are handled by versionFromJLinkDir,
 // not here — stripping only the "JLink_" prefix would leave the misleading "V960".
@@ -1929,7 +1925,7 @@ func probeJLink(command string) (ok bool, detail, exe string) {
 	}
 	ver := installedJLinkVersion(command, path)
 	if ver == "" {
-		return false, jLinkUnknownVersionMessage(command), jLinkExeText(path, source)
+		return false, jLinkUnknownVersionMessage(command), "J-Link 執行檔：" + path + "（來源：" + source + "）"
 	}
 	return true, ver, ""
 }
@@ -2331,7 +2327,7 @@ func main() {
 	application.attachRunLog(logs)
 	fmt.Fprintln(application.runLog, application.toolCheckLog("工具檢查："))
 	projects, projectWarnings := loadProjects(resolveProjectsDir(*projectsFlag))
-	if warning := projectsFlagWarning(*projectsFlag); warning != "" {
+	if warning := projectsFlagWarning(*projectsFlag, len(projects)); warning != "" {
 		projectWarnings = append([]string{warning}, projectWarnings...)
 	}
 	application.setProjects(projects, projectWarnings)
