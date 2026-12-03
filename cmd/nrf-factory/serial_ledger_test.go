@@ -866,6 +866,149 @@ func TestSerialReworkOfCancelledNew(t *testing.T) {
 	}
 }
 
+func serialCancelRework(t *testing.T, l serialLedger, old, wantNew uint64, side string) serialLedger {
+	t.Helper()
+	l, serial, err := l.startRework(old, serialTestLimit)
+	if err != nil || serial != wantNew {
+		t.Fatalf("startRework(%d) = %d, %v; want %d", old, serial, err, wantNew)
+	}
+	l, _ = serialBegin(t, l, side)
+	if l, err = l.unconfirmed(side, wantNew, "flash failed"); err != nil {
+		t.Fatal(err)
+	}
+	if l, err = l.cancelRework(serialTestNow); err != nil {
+		t.Fatal(err)
+	}
+	if v := l.Void[wantNew]; v.From == nil || *v.From != old {
+		t.Fatalf("void[%d] = %+v, want from %d", wantNew, v, old)
+	}
+	return serialRoundTrip(t, l)
+}
+
+func serialFlashSeq(t *testing.T, l serialLedger, side string, want ...uint64) serialLedger {
+	t.Helper()
+	for _, w := range want {
+		var got uint64
+		if l, got = serialFlash(t, l, side); got != w {
+			t.Fatalf("%s flash got %d, want %d: %s", side, got, w, serialMustJSON(t, l))
+		}
+	}
+	return l
+}
+
+// Another station's 7 is reworked here and the rework cancelled after L may
+// have taken the new serial, so 7 is on a board this ledger knows nothing else
+// about.
+func TestSerialNextSkipsCancelledReworkSource(t *testing.T) {
+	foreign := func(t *testing.T) serialLedger {
+		t.Helper()
+		return serialCancelRework(t, serialPairs(t, serialWithStart(t, 1), 3), 7, 4, "L")
+	}
+	t.Run("both sides skip it", func(t *testing.T) {
+		l := foreign(t)
+		if serialNext(t, l, "L") != 5 || serialNext(t, l, "R") != 5 {
+			t.Fatalf("next = %d, %d; want 5", serialNext(t, l, "L"), serialNext(t, l, "R"))
+		}
+		l = serialFlashSeq(t, l, "L", 5, 6, 8)
+		l = serialFlashSeq(t, l, "R", 5, 6, 8)
+		if l.recorded(7) {
+			t.Fatalf("7 handed out: %s", serialMustJSON(t, l))
+		}
+	})
+	t.Run("a rework does not take it as the new serial", func(t *testing.T) {
+		l := serialPairs(t, foreign(t), 2)
+		if _, serial, err := l.startRework(1, serialTestLimit); err != nil || serial != 8 {
+			t.Fatalf("startRework(1) = %d, %v; want 8", serial, err)
+		}
+		if _, serial, err := l.startRework(5, serialTestLimit); err != nil || serial != 8 {
+			t.Fatalf("startRework(5) = %d, %v; want 8", serial, err)
+		}
+	})
+	t.Run("a rework searching from below it skips it", func(t *testing.T) {
+		l, err := foreign(t).setStart(6, serialTestLimit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l = serialFlashSeq(t, l, "R", 6)
+		if l, err = l.setStart(1, serialTestLimit); err != nil {
+			t.Fatal(err)
+		}
+		l = serialFlashSeq(t, l, "L", 5)
+		if serialNext(t, l, "L") != 6 || serialNext(t, l, "R") != 5 {
+			t.Fatalf("next = %d, %d; want 6, 5", serialNext(t, l, "L"), serialNext(t, l, "R"))
+		}
+		if _, serial, err := l.startRework(1, serialTestLimit); err != nil || serial != 8 {
+			t.Fatalf("startRework(1) = %d, %v; want 8", serial, err)
+		}
+	})
+	t.Run("a smaller start still skips it", func(t *testing.T) {
+		l := serialPairs(t, foreign(t), 2)
+		for _, start := range []uint64{7, 1} {
+			var err error
+			if l, err = l.setStart(start, serialTestLimit); err != nil {
+				t.Fatal(err)
+			}
+			if serialNext(t, l, "L") != 8 || serialNext(t, l, "R") != 8 {
+				t.Fatalf("start %d: next = %d, %d; want 8", start, serialNext(t, l, "L"), serialNext(t, l, "R"))
+			}
+		}
+	})
+	t.Run("it can still be reworked", func(t *testing.T) {
+		l := foreign(t)
+		l, serial, err := l.startRework(7, serialTestLimit)
+		if err != nil || serial != 5 {
+			t.Fatalf("startRework(7) = %d, %v; want 5", serial, err)
+		}
+		if !l.reworkLinked(4) {
+			t.Error("the cancelled new serial 4 is not linked to the rework of 7")
+		}
+		l, _ = serialFlash(t, l, "L")
+		l, _ = serialFlash(t, l, "R")
+		if !l.voided(7) || l.Rework != nil {
+			t.Fatalf("after the rework of 7: %s", serialMustJSON(t, l))
+		}
+		serialFlashSeq(t, l, "L", 6, 8)
+	})
+	t.Run("it can still be adopted from the chip", func(t *testing.T) {
+		l := foreign(t)
+		for _, side := range []string{"L", "R"} {
+			var err error
+			if l, err = l.reserve(side, 7, serialTestLimit, serialTestNow); err != nil {
+				t.Fatalf("reserve %s 7: %v", side, err)
+			}
+			if l, err = l.adoptSucceed(side, 7, serialTestNow); err != nil {
+				t.Fatalf("adoptSucceed %s 7: %v", side, err)
+			}
+			l = serialRoundTrip(t, l)
+		}
+		if l.Done[7].Chip != "LR" {
+			t.Fatalf("done[7] = %+v", l.Done[7])
+		}
+		serialFlashSeq(t, l, "R", 5, 6, 8)
+	})
+	t.Run("the other side gets it once one side is done", func(t *testing.T) {
+		l := serialWithStart(t, 1)
+		l = serialFlashSeq(t, l, "L", 1, 2, 3, 4, 5, 6, 7)
+		l = serialFlashSeq(t, l, "R", 1, 2, 3, 4, 5, 6)
+		l = serialCancelRework(t, l, 7, 8, "L")
+		if got := serialNext(t, l, "R"); got != 7 {
+			t.Fatalf("next R = %d, want 7, the pair of the L board done with 7", got)
+		}
+		if got := serialNext(t, l, "L"); got != 9 {
+			t.Fatalf("next L = %d, want 9", got)
+		}
+	})
+	t.Run("a source that is this station's pair changes nothing", func(t *testing.T) {
+		l := serialCancelRework(t, serialPairs(t, serialWithStart(t, 1), 3), 2, 4, "L")
+		if serialNext(t, l, "L") != 5 || serialNext(t, l, "R") != 5 {
+			t.Fatalf("next = %d, %d; want 5", serialNext(t, l, "L"), serialNext(t, l, "R"))
+		}
+		if _, serial, err := l.startRework(1, serialTestLimit); err != nil || serial != 5 {
+			t.Fatalf("startRework(1) = %d, %v; want 5", serial, err)
+		}
+	})
+}
+
 func TestSerialSaveFailureKeepsPending(t *testing.T) {
 	dir := t.TempDir()
 	store := openTestSerialStore(t, dir)
@@ -1965,6 +2108,15 @@ func (c *serialRandomChecker) check(step int, kind, side string, before, out ser
 	if kind == "begin" && (before.voided(serial) || before.doneOn(serial, side)) {
 		t.Fatalf("step %d: begin %s handed out %d, already void or done", step, side, serial)
 	}
+	if kind == "begin" || kind == "rework" {
+		froms := serialUnrecordedFroms(before)
+		if slices.Contains(froms, serial) {
+			t.Fatalf("step %d: %s %s handed out %d, the unrecorded old serial of a cancelled rework", step, kind, side, serial)
+		}
+		if slices.ContainsFunc(froms, func(n uint64) bool { return n >= *before.Start && n < serial }) {
+			c.depth["handed out past an unrecorded old of a cancelled rework"]++
+		}
+	}
 	if kind == "reserve" {
 		if serial > maxSerialValue || before.voided(serial) || before.pendingSerial(serial) || before.doneOn(serial, side) ||
 			before.Rework != nil && (before.Rework.Old == serial || before.Rework.New == serial) {
@@ -2227,7 +2379,8 @@ func TestSerialRandomEvents(t *testing.T) {
 		t.Errorf("random run too shallow: %d done, %d void", len(l.Done), len(l.Void))
 	}
 	t.Logf("depth: %v", c.depth)
-	for _, name := range []string{"reserve", "adoptSucceed", "adopted on both sides", "reserved then void", "cancelled new with from", "rework refused for a live from"} {
+	for _, name := range []string{"reserve", "adoptSucceed", "adopted on both sides", "reserved then void", "cancelled new with from", "rework refused for a live from",
+		"handed out past an unrecorded old of a cancelled rework"} {
 		if c.depth[name] == 0 {
 			t.Errorf("random run never reached %q: %v", name, c.depth)
 		}
