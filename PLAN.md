@@ -10,8 +10,8 @@
 - 瀏覽器以系統原生方式開啟。服務使用 loopback 自動分配的 port，不接受外部網路連線。
 - UI 以上傳方式送入外部 `.hex` 韌體；後端寫入權限受限的暫存檔，燒錄結束後刪除。
 - 燒錄後端使用 Nordic 現行的 `nrfutil device`，由 `os/exec.CommandContext` 直接傳入參數，不經 shell。合併 stdout/stderr 後串流到畫面。不得改用已淘汰的 `nrfjprog`。
-- `nrfutil`、`device` command 與 `SEGGER J-Link` 皆不嵌入（各帶 Nordic／SEGGER 授權，不由本程式重散布）；改為啟動時 preflight 偵測是否安裝，缺哪一項就在畫面明確顯示缺什麼與安裝指引。firmware 同樣不嵌入，runtime 由使用者外部選取。
-  - 注：v0.1.2 起 release zip 內附 `nrfutil`（`3rd/`）供開箱即用，與本節「不重散布」原則相左；授權重評與本文件對齊追蹤於 tickets/release-03。`nrfutil` 仍未編入執行檔，J-Link 與 firmware 維持外部。
+- `nrfutil`、`device` command 與 `SEGGER J-Link` 皆不編入執行檔；啟動時 preflight 偵測是否安裝，缺哪一項就在畫面明確顯示缺什麼與安裝指引。firmware 同樣不嵌入，runtime 由使用者外部選取。
+  - 現況：v0.1.2 起 release zip 內附 Nordic 的 nrfutil 執行檔（launcher，`3rd/`），由它安裝與呼叫工站上的 nRF Util core；清單、雜湊與授權見 `3rd/MANIFEST.json` 與 `3rd/NOTICE`，打包前由 `make check-3rd` 比對雜湊（`make package` 會先跑它，CI 與 Release workflow 也各跑一次）。`device` command 與 J-Link 仍由工站自行安裝。授權條款的查證結果、內附的決定與未排程的替代方案見 `.docs/decisions/2026-12-01-nrfutil-redistribution.md`。
 - 第一版只支援 J-Link 連接與 `.hex`。若偵測不到相容裝置或同時存在多個裝置，直接顯示錯誤，不先做裝置設定頁。
 - L/R 暫定為產品側別與計數分類，不映射不同 probe。若實際治具是雙 probe，再加入 serial number 對應。
 - TinyGo 不採用：它的 `flash` 流程面向「編譯指定 board target 的 Go 原始碼」，不是工廠端任意外部韌體燒錄器。
@@ -22,8 +22,8 @@
 ## 平台產物與環境需求
 
 - macOS 與 Windows 共用同一份 Go/SPA 原始碼，但執行檔必須分平台編譯，不能互相執行。
-- 產物是單一 Go 執行檔，只內嵌 UI；不夾帶任何 `nrfutil`、`device` command 或 J-Link 資產，因此不需平台專屬的嵌入 build-tag 檔。
-- 工站須自行安裝 nRF Util（並執行 `nrfutil install device=2.19.4`）與 SEGGER J-Link；這些工具各帶 Nordic／SEGGER 授權，不由本程式重散布。nRF Command Line Tools 已封存，改用 nRF Util。
+- 產物是單一 Go 執行檔，只內嵌 UI；執行檔不夾帶任何 `nrfutil`、`device` command 或 J-Link 資產，因此不需平台專屬的嵌入 build-tag 檔。release zip 另外內附 nrfutil 執行檔（launcher），見上節現況。
+- 工站須自行安裝 `device` command（`nrfutil install device=2.19.4` 或畫面上的安裝按鈕）與 SEGGER J-Link；J-Link 帶 SEGGER 授權，不由本程式重散布。nRF Command Line Tools 已封存，改用 nRF Util。
 - `nrfutil` 由 `PATH` 或 `NRFUTIL_PATH` 探測。啟動 preflight 逐項檢查並回報：找不到 `nrfutil`、缺 `device` command、或 J-Link 不可用時，分別在畫面顯示「缺哪一項」與對應安裝指引；缺工具不阻擋 UI 載入，燒錄仍可觸發，但會在 `nrfutil device list` 裝置列舉階段以明確錯誤中止，不誤動作或誤增計數。
 - 版本不由程式固定；preflight 讀出實際安裝的 `nrfutil` 與 `device` 版本顯示在狀態列，方便現場核對與更新後重測。
 

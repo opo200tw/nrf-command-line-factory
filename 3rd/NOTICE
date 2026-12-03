@@ -1,0 +1,37 @@
+Third-party binaries in 3rd/
+
+nrfutil and nrfutil.exe are the nrfutil executables (launcher) published by
+Nordic Semiconductor ASA. They are included unmodified; their source, version
+and SHA-256 are listed in 3rd/MANIFEST.json. They are not covered by the
+license of nRF Factory.
+
+Product page: https://www.nordicsemi.com/Products/Development-tools/nRF-Util
+License information: https://docs.nordicsemi.com/r/bundle/nrfutil/page/readme.html/licenses
+Licenses of the components used by an nRF Util command are printed by running
+that command with the --license option.
+
+The license text below was printed on 2026-12-01 by running the bundled
+macOS nrfutil with --license, which reported the nRF Util core 8.2.0
+installed on that machine.
+
+------------------------------------------------------------------------
+
+Copyright (c) 2022 Nordic Semiconductor ASA
+All rights reserved.
+
+SPDX-License-Identifier: LicenseRef-Nordic-1-Clause
+
+This software may only be used in binary form, and it must not be redistributed,
+reverse engineered, decompiled, modified and/or disassembled.
+Changing configuration files for the software is permitted.
+
+THIS SOFTWARE IS PROVIDED BY NORDIC SEMICONDUCTOR ASA "AS IS" AND ANY EXPRESS
+OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY, NON-INFRINGEMENT, AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL NORDIC SEMICONDUCTOR ASA OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
+OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

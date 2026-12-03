@@ -21,7 +21,7 @@
 4. 工具環境：
    - 啟動時偵測 nRF Util（`nrfutil device`）與 SEGGER J-Link
    - 缺少時在畫面列出缺哪一項與安裝方式
-   - 工具不嵌入程式，由工站自行安裝
+   - 工具不嵌入程式；release zip 內附 Nordic 的 nrfutil 執行檔（launcher，`3rd/`），`device` 子命令與 J-Link 由工站自行安裝
 
 ---
 
@@ -29,7 +29,7 @@
 
 ### 工站前置條件
 
-程式本身**不附帶** Nordic / SEGGER 工具，工站需先裝好。  
+程式執行檔本身**不嵌入** Nordic / SEGGER 工具。release zip 內附 Nordic 的 nrfutil 執行檔（launcher，`3rd/nrfutil`、`3rd/nrfutil.exe`；它在首次執行時另行安裝下表的 nRF Util core），來源、版本與 SHA-256 記在 `3rd/MANIFEST.json`，授權聲明在 `3rd/NOTICE`；`device` 子命令與 J-Link 工站需先裝好。  
 **固定版本與官方下載步驟**見 **[docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md)**（對齊本開發機已驗證組合）。
 
 | 項目 | 版本 | 用途 |
@@ -69,11 +69,11 @@ PATH 上的 nrfutil 在正式模式不採用。沒有設定、也沒有內附時
 
 ### nRF Util 元件與版本
 
-nrfutil 是分層的：core 只是 launcher，實際燒錄由 `device` 子命令做，J-Link 又是另一包 SEGGER 軟體。三者版本各自獨立。
+nrfutil 是分層的：`3rd/` 下的 nrfutil 執行檔（launcher）負責安裝與呼叫 nRF Util core，core 負責裝／升子命令，實際燒錄由 `device` 子命令做，J-Link 又是另一包 SEGGER 軟體。下表三者版本各自獨立；launcher 本身的版本記在 `3rd/MANIFEST.json`，與 core 版本不同。
 
 | 元件 | 現行版本 | 查版指令 | 角色 |
 |------|----------|----------|------|
-| nrfutil core | 8.2.0 | `nrfutil --version` | launcher；只負責裝／升子命令，不碰 probe |
+| nRF Util core | 8.2.0 | `nrfutil --version` | 由 nrfutil 執行檔（launcher）安裝與呼叫；只負責裝／升子命令，不碰 probe |
 | nrfutil device | 2.19.1（macOS 開發機；Windows 11 測試機為 2.19.4） | `nrfutil device --version` | 載入 J-Link DLL、真正燒錄 |
 | J-Link（tested） | V9.24a | 見下方官方取值 | device 命令**被測試對應**的 SEGGER 版 |
 
@@ -106,8 +106,9 @@ nrfutil 會註明 tested 版**非強制**：裝較新的 J-Link 通常照跑；�
 `dist/` 不進版控（已 gitignore）。權威建置方式是 `Makefile`（在已安裝 Go 的機器上）：
 
 ```bash
+make check-3rd  # 比對 3rd/MANIFEST.json 列出的每個檔案的 SHA-256 與大小，並確認 3rd/ 沒有清單以外的檔案
 make dist       # 交叉編譯 windows/amd64（GUI 版與主控台版）、darwin/arm64 到 dist/
-make package    # 承上，另外把各平台打包成 zip 並寫出 dist/SHA256SUMS
+make package    # 先跑 make check-3rd 與 make dist，另外把各平台打包成 zip 並寫出 dist/SHA256SUMS
 ```
 
 | 檔名 | 平台 |
@@ -116,7 +117,7 @@ make package    # 承上，另外把各平台打包成 zip 並寫出 dist/SHA256
 | `nrf-factory-windows-amd64-console.exe` | Windows 10/11 x64 主控台版：除錯與 `-check`、`-version` 等命令列用途 |
 | `nrf-factory-darwin-arm64` | macOS Apple Silicon |
 
-`make package` 會為每個平台產出 `dist/nrf-factory-<version>-<os>-<arch>.zip`（內含 `dist/` 執行檔、`3rd/` 的內附 nrfutil、`CHANGELOG.md`、`docs/INSTALL-AND-RUN.md`、`docs/PROJECT-PROFILES.md`、`examples/project.example.json`；Windows zip 內有 GUI 版與主控台版兩個執行檔），以及對應的 `dist/SHA256SUMS`。`make check-subsystem` 檢查 `dist/` 裡現有兩個 Windows 執行檔的 PE subsystem（GUI 版為 Windows GUI、主控台版為 Windows CUI），本身不建置，要在 `make dist` 或 `make package` 之後執行；CI 的 build-test 與 Release workflow 都會跑這一步。
+`make package` 會為每個平台產出 `dist/nrf-factory-<version>-<os>-<arch>.zip`（內含 `dist/` 執行檔、`3rd/` 的 nrfutil 執行檔（launcher）與 `3rd/MANIFEST.json`、`3rd/NOTICE`、`CHANGELOG.md`、`docs/INSTALL-AND-RUN.md`、`docs/PROJECT-PROFILES.md`、`examples/project.example.json`；Windows zip 內有 GUI 版與主控台版兩個執行檔），以及對應的 `dist/SHA256SUMS`。`make check-subsystem` 檢查 `dist/` 裡現有兩個 Windows 執行檔的 PE subsystem（GUI 版為 Windows GUI、主控台版為 Windows CUI），本身不建置，要在 `make dist` 或 `make package` 之後執行；CI 的 build-test 與 Release workflow 都會跑這一步。
 
 建置會用 `-ldflags -X` 把版本注入執行檔（`main.version` / `main.commit` / `main.date`），版本字串取自 `git describe --tags --always --dirty`；執行 `<binary> -version` 會印出目前版本。Windows GUI 版另外以 `-H windowsgui` 連結，主控台版與 macOS 版不帶這一項。程式在 Windows 上啟動時讀自己執行檔 PE 檔頭的 subsystem 判斷是不是 GUI 版，與 `make check-subsystem` 檢查的是同一個欄位，不另外以連結參數標記。
 
@@ -305,7 +306,7 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 - 每個請求的 Host 都必須與程式印出的網址相符；會改變狀態的請求（POST）還必須帶相符的來源（Origin），讀取狀態的 GET 不要求。其他網頁送來的跨站請求一律拒絕。
 - 自行以腳本或 curl 送 POST 時，要帶與印出網址相同的 Origin 標頭，否則會得到 403。
 - 燒錄預設只清韌體涵蓋的範圍；專案設定檔把 `erase` 設為 `all` 時才整片抹除，用的是 recover 等級的抹除，會解除讀取保護並清除晶片上所有內容。沒有獨立的 recover 動作，也沒有獨立於燒錄之外的抹除操作。
-- 不嵌入韌體、J-Link；nrfutil 不編入執行檔，但 release zip 內附 `3rd/` 版供開箱即用（授權評估見 tickets/release-03）。
+- 不嵌入韌體、J-Link；nrfutil 不編入執行檔，但 release zip 內附 `3rd/` 的 nrfutil 執行檔（launcher）供開箱即用，清單與雜湊見 `3rd/MANIFEST.json`、授權聲明見 `3rd/NOTICE`；授權條款的查證與內附的決定見 `.docs/decisions/2026-12-01-nrfutil-redistribution.md`。
 - 同時只允許一個燒錄工作。
 - L/R 是產品側別與計數，不是雙 probe 對應；若治具改雙 probe，需另做 serial 對應。
 
