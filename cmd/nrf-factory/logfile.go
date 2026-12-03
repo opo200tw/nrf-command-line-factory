@@ -198,6 +198,14 @@ func (a *app) toolCheckLine(prefix string) string {
 	return prefix + logSafe(strings.Join(parts, "；"))
 }
 
+func (a *app) toolCheckLog(prefix string) string {
+	line := a.toolCheckLine(prefix)
+	if a.toolProbe.jLinkExe != "" {
+		line += "\n" + logSafe(a.toolProbe.jLinkExe)
+	}
+	return line
+}
+
 // logSafe keeps an uploaded file name containing a newline from forging a
 // separate line in the run log.
 func logSafe(s string) string {

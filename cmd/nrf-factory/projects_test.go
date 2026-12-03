@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp/syntax"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -570,5 +571,62 @@ func TestResolveProjectsDir(t *testing.T) {
 	}
 	if got := projectsDirFrom("explicit", exeDir); got != "explicit" {
 		t.Fatalf("flag wins: got %q", got)
+	}
+}
+
+func TestProjectsFlagWarning(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "demo", `{"schema":1,"name":"Demo"}`)
+	projectDir := filepath.Join(root, "demo")
+	file := filepath.Join(projectDir, projectFileName)
+	empty := t.TempDir()
+	withTemplate := t.TempDir()
+	writeProject(t, withTemplate, "demo", `{"schema":1,"name":"Demo"}`)
+	if err := os.WriteFile(filepath.Join(withTemplate, projectFileName), []byte(`{"schema":1,"name":"Template"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		missingWarning    = "-projects 指定的路徑不存在：要給專案根目錄（放各專案資料夾的上層目錄）"
+		notDirWarning     = "-projects 指定的路徑不是目錄：要給專案根目錄（放各專案資料夾的上層目錄）"
+		unreadableWarning = "-projects 指定的路徑無法讀取：要給專案根目錄（放各專案資料夾的上層目錄）"
+		projectDirWarning = "-projects 指定的是單一專案的資料夾：要給它的上層目錄（專案根目錄）"
+	)
+	cases := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{"not given", "", ""},
+		{"blank", "  ", ""},
+		{"project root", root, ""},
+		{"empty directory", empty, ""},
+		{"root with a template project.json", withTemplate, ""},
+		{"missing", filepath.Join(root, "missing"), missingWarning},
+		{"file", file, notDirWarning},
+		{"project folder", projectDir, projectDirWarning},
+	}
+	if runtime.GOOS != "windows" {
+		cases = append(cases, struct {
+			name  string
+			value string
+			want  string
+		}{"path below a file", filepath.Join(file, "sub"), unreadableWarning})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			projects, _ := loadProjects(strings.TrimSpace(tc.value))
+			if got := projectsFlagWarning(tc.value, len(projects)); got != tc.want {
+				t.Errorf("projectsFlagWarning(%q, %d) = %q, want %q", tc.value, len(projects), got, tc.want)
+			}
+		})
+	}
+
+	for value, want := range map[string]string{
+		filepath.Join(root, "missing"): missingWarning,
+		file:                           notDirWarning,
+	} {
+		if got := projectsFlagWarning(value, 1); got != want {
+			t.Errorf("projectsFlagWarning(%q, 1) = %q, want %q regardless of loaded projects", value, got, want)
+		}
 	}
 }

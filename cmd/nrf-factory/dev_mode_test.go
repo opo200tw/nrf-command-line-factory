@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -135,6 +136,50 @@ fi
 	}
 	if strings.Contains(state.ToolMessage, "找不到 nrfutil") {
 		t.Errorf("toolMessage = %q, want the J-Link status kept", state.ToolMessage)
+	}
+}
+
+func TestRunLogNamesTheJLinkExecutableOnlyWhenTheVersionIsUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake nrfutil is a /bin/sh script, which Windows cannot execute")
+	}
+	deviceWithoutJLinkVersion := `if [ "$1" = "device" ] && [ "$2" = "--version" ] && [ "$3" != "--json" ]; then
+  echo "nrfutil-device 0.0.0-fake"
+  exit 0
+fi
+`
+	cases := []struct {
+		folder string
+		want   bool
+	}{
+		{folder: "JLink_custom", want: true},
+		{folder: "JLink_V794", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.folder, func(t *testing.T) {
+			dir := filepath.Join(isolatePreflight(t), tc.folder)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			exe := filepath.Join(dir, "JLinkExe")
+			if err := os.WriteFile(exe, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			command := writeFakeNRFUtil(t, fakeCoreAnswer+deviceWithoutJLinkVersion)
+			application := startupApp(nrfutilChoice{command: command, source: toolSourceEnv}, preflight, io.Discard)
+			var runLog strings.Builder
+			fmt.Fprintln(&runLog, application.toolCheckLog("工具檢查："))
+
+			lines := strings.Split(strings.TrimRight(runLog.String(), "\n"), "\n")
+			want := "J-Link 執行檔：" + exe + "（來源：安裝目錄）"
+			if tc.want {
+				if len(lines) != 2 || lines[1] != want {
+					t.Fatalf("run log = %q, want the tool check line followed by %q", lines, want)
+				}
+			} else if len(lines) != 1 || strings.Contains(runLog.String(), "J-Link 執行檔") {
+				t.Fatalf("run log = %q, want only the tool check line", lines)
+			}
+		})
 	}
 }
 
