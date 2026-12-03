@@ -2274,6 +2274,11 @@ func main() {
 		fatal(stderr, 2, err.Error())
 		return
 	}
+	token, err := newSessionToken()
+	if err != nil {
+		fatal(stderr, 1, fmt.Sprint("無法產生連線金鑰：", err))
+		return
+	}
 
 	if n := removeStaleFirmware(os.TempDir(), staleFirmwareAge, time.Now()); n > 0 {
 		fmt.Fprintf(stdout, "已清除 %d 個先前殘留的暫存韌體檔\n", n)
@@ -2327,12 +2332,12 @@ func main() {
 		fmt.Fprintf(stderr, "無法取得狀態目錄，本次執行不寫未確認燒錄標記：%v\n", err)
 	}
 
-	url := "http://" + authority
+	url := "http://" + authority + "/#token=" + token
 	fmt.Fprintf(stdout, "nRF Factory %s\n", version)
 	fmt.Fprintln(stdout, "nRF Factory:", url)
 
 	server := &http.Server{
-		Handler:           serverHandler(application, authority),
+		Handler:           serverHandler(application, authority, token),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	serveErr := make(chan error, 1)
@@ -2367,10 +2372,10 @@ func launchWindow(url string, noBrowser, gui bool, out io.Writer) (*browserSessi
 	if noBrowser {
 		if gui {
 			fmt.Fprintln(out, guiNoBrowserWarning)
-			fmt.Fprintln(out, "未開啟瀏覽器；用上面的網址自行開啟")
+			fmt.Fprintln(out, "未開啟瀏覽器；用上面完整的網址（含 # 之後）自行開啟")
 			return nil, ""
 		}
-		fmt.Fprintln(out, "未開啟瀏覽器；用上面的網址自行開啟，按 Ctrl+C 停止")
+		fmt.Fprintln(out, "未開啟瀏覽器；用上面完整的網址（含 # 之後）自行開啟，按 Ctrl+C 停止")
 		return nil, ""
 	}
 	s, err := startAppWindow(url)

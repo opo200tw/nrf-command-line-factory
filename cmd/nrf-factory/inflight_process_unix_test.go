@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,7 +14,7 @@ import (
 
 func (a *runningApp) notices() []string {
 	a.t.Helper()
-	response, err := http.Get(a.url + "/api/state")
+	response, err := getWithToken(a.base, a.token, "/api/state")
 	if err != nil {
 		a.t.Fatal(err)
 	}

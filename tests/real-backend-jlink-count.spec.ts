@@ -39,7 +39,15 @@ esac
 const ALLOWED_CALL = /^(--version|device --version|device --version --json|device list --traits jlink --json)$/;
 const LIST_CALL = "device list --traits jlink --json";
 
-type Instance = { process: ChildProcess; url: string; root: string; fakeDir: string; console: string[] };
+type Instance = {
+  process: ChildProcess;
+  url: string;
+  base: string;
+  token: string;
+  root: string;
+  fakeDir: string;
+  console: string[];
+};
 
 function startInstance(): { instance: Instance; ready: Promise<void> } {
   const root = mkdtempSync(path.join(tmpdir(), "nrf-factory-jlink-count-"));
@@ -64,7 +72,7 @@ function startInstance(): { instance: Instance; ready: Promise<void> } {
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const instance: Instance = { process: child, url: "", root, fakeDir, console: [] };
+  const instance: Instance = { process: child, url: "", base: "", token: "", root, fakeDir, console: [] };
 
   const ready = new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`no URL within 20s:\n${instance.console.join("")}`)), 20_000);
@@ -77,6 +85,9 @@ function startInstance(): { instance: Instance; ready: Promise<void> } {
       for (const line of lines) {
         if (line.startsWith("nRF Factory: ")) {
           instance.url = line.slice("nRF Factory: ".length).trim();
+          const parsed = new URL(instance.url);
+          instance.base = parsed.origin;
+          instance.token = new URLSearchParams(parsed.hash.slice(1)).get("token") ?? "";
           clearTimeout(timer);
           resolve();
         }
@@ -114,7 +125,7 @@ function readFake(instance: Instance, name: string): string | null {
 }
 
 async function flashL(page: Page, instance: Instance) {
-  await page.goto(instance.url + "/");
+  await page.goto(instance.url);
   await expect(page.locator("#resetButton")).toBeEnabled();
   await page.locator('.station[data-side="L"]').click();
   await page.setInputFiles("#firmware", firmwareFile("LEFT.hex"));
@@ -134,7 +145,9 @@ async function expectSettledAfterError(page: Page, instance: Instance) {
   await expect(page.locator("#resetButton")).toBeEnabled();
   await expect(page.locator('.station[data-side="R"]')).toBeEnabled();
 
-  const state = (await (await page.request.get(instance.url + "/api/state")).json()) as AppState;
+  const state = (await (
+    await page.request.get(instance.base + "/api/state", { headers: { "X-NRF-Factory-Token": instance.token } })
+  ).json()) as AppState;
   expect(state.busy).toBe(false);
   expect(state.leftCount).toBe(0);
   expect(state.rightCount).toBe(0);
@@ -156,12 +169,13 @@ test.describe("real backend with a fake nrfutil: J-Link count errors", () => {
 
   test.beforeAll(async () => {
     if (!existsSync(BINARY)) {
-      throw new Error(`${BINARY} is missing; it is built by the webServer command in playwright.config.ts`);
+      throw new Error(`${BINARY} is missing; it is built by tests/global-setup.ts`);
     }
     const started = startInstance();
     instance = started.instance;
     await started.ready;
-    const response = await fetch(instance.url + "/api/state");
+    if (!instance.token) throw new Error(`printed URL carries no #token=: ${instance.url}`);
+    const response = await fetch(instance.base + "/api/state", { headers: { "X-NRF-Factory-Token": instance.token } });
     const state = (await response.json()) as AppState;
     if (state.command !== path.join(instance.fakeDir, "nrfutil")) {
       throw new Error(`backend is not using the fake nrfutil (command ${state.command}); refusing to flash`);

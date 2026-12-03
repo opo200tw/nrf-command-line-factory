@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { AppState, firmwareFile, toolFile } from "./helpers";
+import { AppState, TOKEN_MISMATCH, firmwareFile, realBackend, toolFile } from "./helpers";
 
 // No page.route here: every /api call reaches the Go handlers. Only paths that
 // work without nrfutil or a J-Link are exercised, so toolReady may be either value.
@@ -11,7 +11,7 @@ test.describe("real backend", () => {
     const stateResponse = page.waitForResponse(
       (response) => response.url().endsWith("/api/state") && response.request().method() === "GET",
     );
-    await page.goto("/");
+    await page.goto(realBackend().url);
     const response = await stateResponse;
     expect(response.status()).toBe(200);
     const state = (await response.json()) as AppState;
@@ -30,7 +30,7 @@ test.describe("real backend", () => {
     const stateResponse = page.waitForResponse(
       (response) => response.url().endsWith("/api/state") && response.request().method() === "GET",
     );
-    await page.goto("/");
+    await page.goto(realBackend().url);
     const state = (await (await stateResponse).json()) as AppState;
     expect(state.devMode).toBe(true);
 
@@ -40,7 +40,8 @@ test.describe("real backend", () => {
   });
 
   test("clear counters is handled by the backend", async ({ page }) => {
-    await page.goto("/");
+    const backend = realBackend();
+    await page.goto(backend.url);
     await expect(page.locator("#resetButton")).toBeEnabled();
 
     const resetResponse = page.waitForResponse(
@@ -57,7 +58,9 @@ test.describe("real backend", () => {
     await expect(page.locator("#leftCount")).toHaveText("0");
     await expect(page.locator("#rightCount")).toHaveText("0");
 
-    const after = await page.request.get("/api/state");
+    const after = await page.request.get(`${backend.base}/api/state`, {
+      headers: { "X-NRF-Factory-Token": backend.token },
+    });
     expect(((await after.json()) as AppState).leftCount).toBe(0);
   });
 
@@ -68,7 +71,7 @@ test.describe("real backend", () => {
         cspErrors.push(message.text());
       }
     });
-    await page.goto("/");
+    await page.goto(realBackend().url);
     await expect(page.locator("#resetButton")).toBeEnabled();
 
     const resetResponse = page.waitForResponse(
@@ -81,39 +84,52 @@ test.describe("real backend", () => {
     expect(cspErrors).toEqual([]);
   });
 
-  test("a POST without the page's Origin is refused before it reaches the handler", async ({ page, baseURL }) => {
-    const refused = await page.request.post("/api/reset");
+  test("a POST without the page's Origin or token is refused before it reaches the handler", async ({ page }) => {
+    const backend = realBackend();
+    const refused = await page.request.post(`${backend.base}/api/reset`, {
+      headers: { "X-NRF-Factory-Token": backend.token },
+    });
     expect(refused.status()).toBe(403);
     expect(await refused.json()).toEqual({ error: "拒絕的請求：來源不符" });
 
-    const accepted = await page.request.post("/api/reset", { headers: { Origin: baseURL! } });
+    const noToken = await page.request.post(`${backend.base}/api/reset`, { headers: { Origin: backend.base } });
+    expect(noToken.status()).toBe(403);
+    expect(await noToken.json()).toEqual({ error: TOKEN_MISMATCH });
+
+    const accepted = await page.request.post(`${backend.base}/api/reset`, {
+      headers: { Origin: backend.base, "X-NRF-Factory-Token": backend.token },
+    });
     expect(accepted.status()).toBe(200);
     expect(((await accepted.json()) as AppState).leftCount).toBe(0);
   });
 
   test("a non-.hex firmware is blocked in the page and rejected with 400 by the backend", async ({ page }) => {
-    await page.goto("/");
+    const backend = realBackend();
+    await page.goto(backend.url);
     await expect(page.locator("#resetButton")).toBeEnabled();
     await page.setInputFiles("#firmware", firmwareFile("firmware.bin"));
     await expect(page.locator("#flashButton")).toBeDisabled();
     await expect(page.locator("#fileHint")).toHaveText("只支援 .hex 韌體，請重新選擇");
 
-    const result = await page.evaluate(async () => {
-      const state = await (await fetch("/api/state", { cache: "no-store" })).json();
+    const result = await page.evaluate(async (token) => {
+      const headers = { "X-NRF-Factory-Token": token };
+      const state = await (await fetch("/api/state", { cache: "no-store", headers })).json();
       const form = new FormData();
       form.append("side", "L");
       form.append("firmware", new Blob([":00000001FF\n"]), "firmware.bin");
       if (Array.isArray(state.projects) && state.projects.length > 0) form.append("project", state.projects[0].id);
-      const response = await fetch("/api/flash", { method: "POST", body: form });
+      const response = await fetch("/api/flash", { method: "POST", body: form, headers });
       return { status: response.status, body: await response.json() };
-    });
+    }, backend.token);
     expect(result).toEqual({ status: 400, body: { error: "第一版只支援 .hex 韌體" } });
   });
 
   test("uploading a script as the tool is rejected with 400 and leaves the command unchanged", async ({ page }) => {
-    await page.goto("/");
+    const backend = realBackend();
+    const tokenHeader = { headers: { "X-NRF-Factory-Token": backend.token } };
+    await page.goto(backend.url);
     await expect(page.locator("#resetButton")).toBeEnabled();
-    const before = (await (await page.request.get("/api/state")).json()) as AppState;
+    const before = (await (await page.request.get(`${backend.base}/api/state`, tokenHeader)).json()) as AppState;
 
     const toolResponse = page.waitForResponse(
       (response) => response.url().endsWith("/api/tool") && response.request().method() === "POST",
@@ -126,7 +142,7 @@ test.describe("real backend", () => {
 
     await expect(page.locator("#terminal .log-line.error").last()).toHaveText("不是 nrfutil 執行檔");
     await expect(page.locator("body")).not.toHaveClass(/busy/);
-    const after = (await (await page.request.get("/api/state")).json()) as AppState;
+    const after = (await (await page.request.get(`${backend.base}/api/state`, tokenHeader)).json()) as AppState;
     expect(after.command).toBe(before.command);
     expect(after.toolReady).toBe(before.toolReady);
   });

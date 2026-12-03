@@ -105,7 +105,8 @@ func TestGUIBuildServesWithoutAConsole(t *testing.T) {
 		t.Errorf("run log lacks the -no-browser warning %q:\n%s", guiNoBrowserWarning, content)
 	}
 
-	response, err := http.Get(url + "/api/state")
+	base, token := splitPrintedURL(t, url)
+	response, err := getWithToken(base, token, "/api/state")
 	if err != nil {
 		t.Fatal(err)
 	}

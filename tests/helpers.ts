@@ -11,6 +11,21 @@ export const TOOL_ROUTE = "**/api/tool";
 export const INSTALL_ROUTE = "**/api/install-device";
 export const DETECT_ROUTE = "**/api/detect";
 
+// Intercepted specs never reach Go, so any token works; it only proves the page
+// forwards whatever it found in its #token= fragment.
+export const TEST_TOKEN = "playwright";
+export const TOKEN_MISMATCH =
+  "連線金鑰不符：請用程式開啟的視窗，或主控台印出的完整網址（含 # 之後）；程式重啟後要用新網址";
+
+// The URL the real backend printed, with its per-launch #token=, set by
+// tests/global-setup.ts.
+export function realBackend(): { url: string; base: string; token: string } {
+  const url = process.env.NRF_FACTORY_URL;
+  if (!url) throw new Error("NRF_FACTORY_URL 未設定：tests/global-setup.ts 沒有執行");
+  const parsed = new URL(url);
+  return { url, base: parsed.origin, token: new URLSearchParams(parsed.hash.slice(1)).get("token") ?? "" };
+}
+
 // Mirror of the Go `snapshot` struct rendered by renderState() in index.html.
 export type AppState = {
   leftCount: number;
@@ -149,7 +164,7 @@ export async function gotoApp(
       body: JSON.stringify(state),
     });
   });
-  await page.goto("/");
+  await page.goto(`/#token=${TEST_TOKEN}`);
   await page.getByText(state.toolMessage, { exact: false }).first().waitFor();
   return state;
 }
