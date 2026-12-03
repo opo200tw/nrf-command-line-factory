@@ -2,7 +2,7 @@
 
 - 階段: Run
 - 優先: P2
-- 狀態: todo
+- 狀態: done
 
 ## 背景
 畫面上的「安裝 device 命令」原本執行不帶版本的 `nrfutil install device`，新工站會裝到當下最新的 nrfutil-device（2026-12-02 實測拿到 2.23.3），而實機驗證過的只有 2.19.1（macOS）與 2.19.4（Windows 11 虛擬機）。產品負責人 2026-12-03 決定：安裝時指定實測過的版本，先取 2.19.4（產線目標是 Windows），之後每次實機驗過新版再更新。nrfutil install 的參數格式是 `name[=version]`。

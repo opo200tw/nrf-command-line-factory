@@ -55,4 +55,4 @@
 ## 待辦與建議
 
 - console subsystem 目前仍是 console exe，雙擊會有 console 視窗；若工廠在意，第二步再改 `-ldflags -H windowsgui`。
-- 要讓狀態轉綠並做無裝置 dry-run：在 VM 安裝 nRF Util 並執行 `nrfutil install device`（缺 J-Link 時燒錄會在 `device list` 階段以錯誤中止，屬預期）。
+- 要讓狀態轉綠並做無裝置 dry-run：在 VM 安裝 nRF Util 並執行 `nrfutil install device=2.19.4`（缺 J-Link 時燒錄會在 `device list` 階段以錯誤中止，屬預期）。

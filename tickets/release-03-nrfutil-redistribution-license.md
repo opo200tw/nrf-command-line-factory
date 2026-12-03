@@ -2,7 +2,7 @@
 
 - 階段: Release
 - 優先: P1
-- 狀態: todo
+- 狀態: done
 
 ## 背景
 源自三方審查（見 .docs/reviews/2026-07-23-improvement-review.md）。PLAN.md 最初明文「nrfutil、device command 與 SEGGER J-Link 皆不嵌入(各帶 Nordic／SEGGER 授權,不由本程式重散布)」。v0.1.2 的變更「Bundle nrfutil in 3rd/ and auto-use it」把 nrfutil 內附進 release zip 並自動採用,實質推翻了這條以授權為由的設計原則,但沒有任何 ticket 記錄授權重新評估,PLAN.md 相關段落也未更新。此外 3rd/ 的二進位以一般 blob 提交,缺來源/版本/雜湊/授權的可稽核 manifest。
@@ -21,11 +21,12 @@
 - [x] 為 3rd/ 二進位加入 machine-readable manifest(upstream 來源、版本、SHA-256、簽章驗證方式、license),CI 比對實際檔案 digest
 - [x] 評估 3rd/ 二進位改用 git-lfs 管理(僅解儲存,不提供 authenticity)
 
-## 進度(2026-12-01)
+## 進度
 - 授權查證結果與決定寫在 .docs/decisions/2026-12-01-nrfutil-redistribution.md。
 - 更正上方背景:3rd/ 內的兩個檔案是 nrfutil 執行檔(launcher)1.4.0(建置代號 5515776),以 SHA-256 對到 Nordic 檔案伺服器上帶版本號的官方檔案。8.2.0 是本機家目錄下由 launcher 安裝的 nRF Util core 版本,不是內附檔的版本。
 - 文件已依決定更新:三份文件都說明 release zip 內附 nrfutil 執行檔(launcher)、指向 3rd/MANIFEST.json 與 3rd/NOTICE,授權評估與決定指向決策紀錄。
 - git-lfs 結論:3rd/ 兩個檔案約 11.2 MiB 與 5.7 MiB(位元組數見 3rd/MANIFEST.json),只在升版時變動。git-lfs 只省儲存庫體積,真實性由 manifest 的 SHA-256 與 CI 比對負責,卻會讓每個 clone 與 CI runner 都需要 git-lfs。建議現階段不改用;升版變頻繁再改用。
+- 2026-12-03：PR 47 已合併；專案負責人 2026-12-03 再次確認繼續內附（issue #93 已關閉）。
 
 ## 相關
 - 檔案: PLAN.md, README.md, docs/INSTALL-AND-RUN.md, Makefile, 3rd/
