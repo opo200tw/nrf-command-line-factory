@@ -29,7 +29,7 @@
 
 ### 工站前置條件
 
-程式執行檔本身**不嵌入** Nordic / SEGGER 工具。release zip 內附 Nordic 的 nrfutil 執行檔（launcher，`3rd/nrfutil`、`3rd/nrfutil.exe`；它在首次執行時另行安裝下表的 nRF Util core），來源、版本與 SHA-256 記在 `3rd/MANIFEST.json`，授權聲明在 `3rd/NOTICE`；`device` 子命令與 J-Link 工站需先裝好。  
+程式執行檔本身**不嵌入** Nordic / SEGGER 工具。release zip 內附 Nordic 的 nrfutil 執行檔（launcher，`3rd/nrfutil`、`3rd/nrfutil.exe`；它在首次執行時另行安裝下表的 nRF Util core，需要網路），來源、版本與 SHA-256 記在 `3rd/MANIFEST.json`，授權聲明在 `3rd/NOTICE`；`device` 子命令與 J-Link 工站需先裝好。  
 **固定版本與官方下載步驟**見 **[docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md)**（對齊本開發機已驗證組合）。
 
 | 項目 | 版本 | 用途 |
@@ -284,6 +284,7 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 | 狀態紅：「nrfutil 設定檔無法讀取，請工程師重新設定」 | 設定檔被手動改壞或內容不完整 | 工程人員執行 `-unset-nrfutil` 後重新 `-set-nrfutil`；只要改用內附的 `3rd` 時，執行 `-unset-nrfutil` 即可 |
 | 燒錄軌跡出現「設定的 nrfutil 不存在，已改用內附的 nrfutil」 | 設定的 nrfutil 被移走或解除安裝 | 可以照常燒錄；工程人員之後重新執行 `-set-nrfutil` 或 `-unset-nrfutil` |
 | 主控台或燒錄軌跡出現「已忽略 NRFUTIL_PATH（需 -dev）」 | 沒有 `-dev` 時不採用 `NRFUTIL_PATH` | 改用 `-set-nrfutil` 或內附的 `3rd` 並移除這個變數；除錯時才加 `-dev` |
+| 狀態紅：nrfutil 無法執行 | 依序可能是：新工站第一次執行時沒有網路（內附的 nrfutil 要連網取得 nRF Util core）；nrfutil 執行檔被 Windows 或防毒軟體擋下；檔案損毀 | 確認網路後重新啟動程式；仍然如此就聯絡工程人員 |
 | 狀態紅：缺少 device command | 只裝了 core | `nrfutil install device=2.19.4` |
 | 以腳本直接呼叫上傳 API 時回 403「上傳 nrfutil 只在開發者模式（-dev）開放」 | 沒有 `-dev` 時不接受上傳（畫面上不顯示選取項目） | 以 `-dev` 重新啟動，或改用 `-set-nrfutil` 或內附的 `3rd` |
 | 指定 nrfutil 時出現「不是 nrfutil 執行檔」 | 上傳的不是本平台的執行檔，例如腳本、捷徑或另一個平台的 nrfutil | 改選本平台的 nrfutil（Windows 為 nrfutil.exe）；上傳的檔案存放在程式專用的暫存目錄，程式結束時刪除；強制結束時可能留下，可以手動刪除暫存目錄下 nrf-factory-tool 開頭的目錄 |

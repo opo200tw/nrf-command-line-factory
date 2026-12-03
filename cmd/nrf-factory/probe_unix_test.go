@@ -99,7 +99,7 @@ sleep 30
 	status := probeNRFUtilCore(script)
 	elapsed := time.Since(start)
 
-	if status.coreVersion != "" || status.message != "nrfutil 無法執行" {
+	if status.coreVersion != "" || status.message != nrfutilCannotRunText {
 		t.Errorf("status = %+v, want the candidate reported as not runnable", status)
 	}
 	if elapsed < probeTimeout || elapsed > probeTimeout+probeWaitDelay+time.Second {

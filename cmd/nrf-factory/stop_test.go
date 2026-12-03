@@ -154,6 +154,8 @@ func TestAbortOperationsFailsRunningInstall(t *testing.T) {
 		probeCalls.Add(1)
 		return toolStatus{message: "仍缺 device command"}
 	}
+	var runLog bytes.Buffer
+	application.runLog = &runLog
 
 	recorder := httptest.NewRecorder()
 	done := make(chan struct{})
@@ -176,6 +178,7 @@ func TestAbortOperationsFailsRunningInstall(t *testing.T) {
 	if last.Level != "error" || !last.Done || last.Success || last.Message != installAbortedMessage {
 		t.Fatalf("last event = %+v, want error %q", last, installAbortedMessage)
 	}
+	assertInstallLogged(t, runLog.String(), installAbortedMessage)
 	if last.State == nil || last.State.Busy || application.isBusy() {
 		t.Errorf("state = %+v, isBusy = %v", last.State, application.isBusy())
 	}
@@ -192,6 +195,8 @@ func TestInstallTimeoutHasItsOwnMessage(t *testing.T) {
 	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	application.opCtx = expired
+	var runLog bytes.Buffer
+	application.runLog = &runLog
 
 	recorder := httptest.NewRecorder()
 	done := make(chan struct{})
@@ -206,6 +211,7 @@ func TestInstallTimeoutHasItsOwnMessage(t *testing.T) {
 	if last.Level != "error" || !last.Done || last.Success || last.Message != installTimeoutMessage {
 		t.Fatalf("last event = %+v, want error %q", last, installTimeoutMessage)
 	}
+	assertInstallLogged(t, runLog.String(), installTimeoutMessage)
 	if got := probeCalls.Load(); got != 1 {
 		t.Errorf("preflight probe ran %d time(s) after a timeout, want 1", got)
 	}
@@ -583,6 +589,11 @@ func windowsTermDeadline(s os.Signal) bool { return s == syscall.SIGTERM }
 
 func startRunStopLimits(t *testing.T, application *app, browserClosed <-chan struct{}, serveErr <-chan error, limits stopLimits) *stopRun {
 	t.Helper()
+	return startRunStopVariant(t, application, false, browserClosed, serveErr, limits)
+}
+
+func startRunStopVariant(t *testing.T, application *app, gui bool, browserClosed <-chan struct{}, serveErr <-chan error, limits stopLimits) *stopRun {
+	t.Helper()
 	isolateTemp(t)
 	toolDir, err := application.ensureToolDir()
 	if err != nil {
@@ -595,7 +606,7 @@ func startRunStopLimits(t *testing.T, application *app, browserClosed <-chan str
 		code:  make(chan int, 1),
 	}
 	go func() {
-		r.code <- runStop(application, fakeStopSession{r.fakes}, fakeStopServer{r.fakes}, r.sig, browserClosed, serveErr, limits, r.out)
+		r.code <- runStop(application, gui, fakeStopSession{r.fakes}, fakeStopServer{r.fakes}, r.sig, browserClosed, serveErr, limits, r.out)
 	}()
 	return r
 }
@@ -714,6 +725,28 @@ func TestRunStopWaitsForRunningOperation(t *testing.T) {
 	r.finish(t, 0, "收到 "+os.Interrupt.String()+"，停止服務\n"+stopWaitingLine)
 	if aborted(application) {
 		t.Error("abortOperations called although the operation finished on its own")
+	}
+}
+
+func TestRunStopWaitingLineByVariant(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		gui  bool
+		want string
+	}{
+		{"gui", true, "作業仍在進行，等待完成後才停止\n"},
+		{"console", false, "作業仍在進行，等待完成後才停止（再按一次 Ctrl+C 可強制停止）\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			application := newApp("nrfutil", nil, true, "ready")
+			gen, _ := application.beginFlash()
+			closed := make(chan struct{})
+			r := startRunStopVariant(t, application, tc.gui, closed, nil, stopLimits{wait: time.Minute, grace: time.Minute, termDeadline: noTermDeadline})
+			close(closed)
+			r.waitForOutput(t, tc.want)
+			application.clearBusy(gen)
+			r.finish(t, 0, "app 視窗已關閉，停止服務\n"+tc.want)
+		})
 	}
 }
 

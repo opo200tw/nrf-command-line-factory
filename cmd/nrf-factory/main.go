@@ -71,6 +71,7 @@ const (
 	toolUploadDevOnlyText = "上傳 nrfutil 只在開發者模式（-dev）開放"
 
 	nrfutilNotFoundText      = "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command"
+	nrfutilCannotRunText     = "nrfutil 無法執行（新工站若是第一次執行，需要連上網路讓內附的 nrfutil 取得 nRF Util core，請確認網路後重新啟動程式；仍然如此請聯絡工程人員）"
 	nrfutilReplacedText      = "nrfutil 已被更換（雜湊不符），請工程師重新設定"
 	nrfutilConfigInvalidText = "nrfutil 設定檔無法讀取，請工程師重新設定"
 	nrfutilUnavailableText   = "找不到 nrfutil，請聯絡工程人員"
@@ -746,6 +747,7 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 
 	command := a.currentCommand()
 	stream := newEventWriter(w)
+	fmt.Fprintln(a.runLog, "安裝 device 命令開始：nrfutil-device "+testedDeviceVersion)
 	_ = stream.event("info", "安裝 nrfutil device 命令（"+testedDeviceVersion+"）…", false, false, nil)
 
 	ctx, cancel := a.opContext(installTimeout)
@@ -772,18 +774,18 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(a.runLog, toolLine)
 	}
 
-	if runErr == nil {
-		_ = stream.event("success", "device 命令安裝完成", true, true, &state)
-		return
+	level, success, message := "success", true, "device 命令安裝完成"
+	if runErr != nil {
+		level, success, message = "error", false, "安裝失敗："+runErr.Error()
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			message = "安裝逾時"
+		case errors.Is(ctx.Err(), context.Canceled):
+			message = "安裝已被強制中止"
+		}
 	}
-	message := "安裝失敗：" + runErr.Error()
-	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		message = "安裝逾時"
-	case errors.Is(ctx.Err(), context.Canceled):
-		message = "安裝已被強制中止"
-	}
-	_ = stream.event("error", message, true, false, &state)
+	fmt.Fprintln(a.runLog, "安裝 device 命令結果："+logSafe(message))
+	_ = stream.event(level, message, true, success, &state)
 }
 
 // detectCheck is one row of the detect panel: whether that thing is present
@@ -1605,7 +1607,7 @@ func probeNRFUtilCore(command string) toolStatus {
 	defer cancel()
 	coreVersion, err := firstOutputLine(ctx, path, "--version")
 	if err != nil {
-		return toolStatus{message: "nrfutil 無法執行", path: path}
+		return toolStatus{message: nrfutilCannotRunText, path: path}
 	}
 	return toolStatus{path: path, coreVersion: coreVersion}
 }
@@ -2356,7 +2358,7 @@ func main() {
 			browserClosed = session.done
 		}
 		limits := stopLimits{wait: shutdownWaitLimit, grace: closeGrace, termDeadline: termDeadline}
-		return runStop(application, session, server, sigCh, browserClosed, serveErr, limits, stdout)
+		return runStop(application, guiBuild(), session, server, sigCh, browserClosed, serveErr, limits, stdout)
 	}
 	fail := func(code int, message string, notices ...string) { fatal(stderr, code, message, notices...) }
 	if code := serveWindow(application, guiBuild(), launch, stop, fail); code != 0 {
@@ -2422,7 +2424,7 @@ type stopLimits struct {
 	termDeadline func(os.Signal) bool
 }
 
-func runStop(a *app, session stopSession, server stopServer, sig <-chan os.Signal, browserClosed <-chan struct{}, serveErr <-chan error, limits stopLimits, out io.Writer) int {
+func runStop(a *app, gui bool, session stopSession, server stopServer, sig <-chan os.Signal, browserClosed <-chan struct{}, serveErr <-chan error, limits stopLimits, out io.Writer) int {
 	deadline := false
 	select {
 	case <-browserClosed:
@@ -2444,7 +2446,11 @@ func runStop(a *app, session stopSession, server stopServer, sig <-chan os.Signa
 	a.stopAccepting()
 	forced := false
 	if a.isBusy() && !deadline {
-		fmt.Fprintln(out, "作業仍在進行，等待完成後才停止（再按一次 Ctrl+C 可強制停止）")
+		if gui {
+			fmt.Fprintln(out, "作業仍在進行，等待完成後才停止")
+		} else {
+			fmt.Fprintln(out, "作業仍在進行，等待完成後才停止（再按一次 Ctrl+C 可強制停止）")
+		}
 		reason, deadlineSignal := waitUntilIdle(a, sig, limits.wait, out, limits.termDeadline)
 		deadline = deadlineSignal
 		if reason != "" {
