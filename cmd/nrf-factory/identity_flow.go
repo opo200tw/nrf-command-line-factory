@@ -879,6 +879,9 @@ func (l serialLedger) usedFrom(start uint64) *serialSkip {
 	if l.Rework != nil {
 		used[l.Rework.New] = true
 	}
+	for n := range l.cancelledSources() {
+		used[n] = true
+	}
 	var skip serialSkip
 	for n := range used {
 		if n < start {
