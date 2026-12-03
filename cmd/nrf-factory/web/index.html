@@ -487,14 +487,13 @@
       border: 1px solid var(--line);
       background: #f1f5f7;
       font-size: 13px;
+      overflow-wrap: anywhere;
     }
-
-    .serial-panel [hidden] { display: none !important; }
 
     .serial-facts {
       margin: 0;
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 10px 14px;
     }
 
@@ -673,7 +672,7 @@
             </dl>
             <p id="serialRework" hidden></p>
             <div id="serialPendingBlock" hidden>
-              <p>尚未確認的那一筆（號碼保留）</p>
+              <p>尚未確認的那一筆（這一號不會配給別的板子）</p>
               <ul id="serialPending"></ul>
             </div>
             <form id="serialStartForm" class="serial-start" novalidate>
@@ -935,7 +934,8 @@
       const seq = ++inspectSeq;
       if (sideDetection || project.serials) {
         inspectPending = true;
-        fileHint.textContent = "判定側別中…";
+        if (sideDetection) fileHint.textContent = "判定側別中…";
+        else if (project.versionDetection !== true) fileHint.textContent = "檢查韌體檔中…";
         refreshFlashButton();
       }
 
@@ -985,7 +985,7 @@
       } else if (versionStatus === "timeout") {
         fileHint.textContent += " · 版本判定逾時";
         appendLog(`${file.name}：韌體版本判定逾時（樣式過慢），不影響燒錄`);
-      } else if (failed && !sideDetection) {
+      } else if (failed && !sideDetection && project.versionDetection === true) {
         fileHint.textContent += " · 讀不到版本";
       }
       if (result && result.identityStatus === "hasRecord") {
@@ -1073,10 +1073,7 @@
       if (!serials) return;
 
       const problem = typeof serials.problem === "string" ? serials.problem : "";
-      let blocked = problem;
-      if (!blocked && serials.ready !== true) {
-        blocked = serials.start == null ? "尚未設定起始流水號，此專案不能燒錄；請在下方設定起始流水號" : "此專案目前不能燒錄";
-      }
+      const blocked = problem || (serials.ready !== true ? "尚未設定起始流水號，此專案不能燒錄；請在下方設定起始流水號" : "");
       serialBlocked.textContent = blocked;
       serialBlocked.hidden = !blocked;
       serialFileWarning.textContent = serials.fileWarning || "";
@@ -1084,7 +1081,7 @@
       serialBody.hidden = !!problem;
 
       document.querySelector("#serialStart").textContent = serialValue(serials.start, "尚未設定");
-      document.querySelector("#serialLimit").textContent = serialValue(serials.limit, "—");
+      document.querySelector("#serialLimit").textContent = String(serials.limit);
       document.querySelector("#serialNextL").textContent = serialValue(serials.nextL, "沒有可配的號");
       document.querySelector("#serialNextR").textContent = serialValue(serials.nextR, "沒有可配的號");
 
@@ -1104,13 +1101,17 @@
       }));
     }
 
+    // A state poll already in flight when the request starts can clear `busy`
+    // early, so the request itself is tracked through busyKind.
     function applySerialButtons() {
-      serialStartButton.disabled = busy || !serverOnline;
-      serialConfirmButton.disabled = busy || !serverOnline;
+      const sending = busyKind === "serial";
+      serialStartButton.disabled = busy || sending || !serverOnline;
+      serialConfirmButton.disabled = busy || sending || !serverOnline;
+      serialCancelButton.disabled = sending;
     }
 
-    function showSerialMessage(text, isError) {
-      serialMessageProject = selectedProject;
+    function showSerialMessage(text, isError, project = selectedProject) {
+      serialMessageProject = project;
       serialStartMessage.className = isError ? "serial-error" : "";
       serialStartMessage.textContent = text;
       serialStartMessage.hidden = false;
@@ -1123,6 +1124,7 @@
     }
 
     function openSerialConfirm(project, start, facts, changed) {
+      if (project !== selectedProject) return;
       serialConfirmRequest = { project, start, token: String(facts.token ?? "") };
       const items = [`新的起始流水號：${facts.start}`];
       (Array.isArray(facts.pending) ? facts.pending : []).forEach((item) => {
@@ -1134,7 +1136,7 @@
       if (skip) {
         items.push(skip.count === 1
           ? `會跳過的號：${skip.first}（共 1 個）`
-          : `會跳過的號：共 ${skip.count} 個，從 ${skip.first} 到 ${skip.last}`);
+          : `會跳過 ${skip.count} 個號，最小 ${skip.first}、最大 ${skip.last}`);
       }
       serialConfirmFacts.replaceChildren(...items.map((text) => {
         const line = document.createElement("li");
@@ -1166,7 +1168,7 @@
           closeSerialConfirm();
           serialStartInput.value = "";
           renderState(result.state);
-          showSerialMessage(`起始流水號已設定為 ${start}`, false);
+          showSerialMessage(`起始流水號已設定為 ${start}`, false, project);
           appendLog(`起始流水號已設定為 ${start}`, "success");
         } else if (result && result.status === "confirm" && result.confirm) {
           openSerialConfirm(project, start, result.confirm, token !== "");
@@ -1176,7 +1178,7 @@
       } catch (error) {
         closeSerialConfirm();
         const message = reachedServer ? error.message : networkHint(error);
-        showSerialMessage(message, true);
+        showSerialMessage(message, true, project);
         appendLog(message, "error");
         if (!reachedServer) {
           try {
@@ -1199,8 +1201,10 @@
         return;
       }
       closeSerialConfirm();
-      sendSerialStart(selectedProject, value, "");
+      sendSerialStart(selectedProject, value.replace(/^0+(?=[0-9])/, ""), "");
     });
+
+    serialStartInput.addEventListener("input", closeSerialConfirm);
 
     serialConfirmButton.addEventListener("click", () => {
       const request = serialConfirmRequest;

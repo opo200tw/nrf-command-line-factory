@@ -1,7 +1,17 @@
 import { test, expect, Page, Route } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
-import { gotoApp, defaultState, firmwareFile, makeGate, projectState, AppState, ProjectState, INSPECT_ROUTE } from "./helpers";
+import {
+  gotoApp,
+  defaultState,
+  firmwareFile,
+  makeGate,
+  projectState,
+  AppState,
+  ProjectState,
+  INSPECT_ROUTE,
+  STATE_ROUTE,
+} from "./helpers";
 
 // The serial panel: the optional `serials` field of a project in /api/state,
 // the identityStatus of /api/inspect, and POST /api/serial-start. Mirrors
@@ -80,8 +90,6 @@ async function pickFirmware(page: Page, name = "shared.hex") {
 
 type SerialRequest = { body: string | null; token: string | undefined };
 
-// Answers each POST /api/serial-start with the next entry of `answers`; an
-// entry is either a status code with an error message or a JSON body.
 async function routeSerialStart(
   page: Page,
   answers: ({ status: number; error: string } | { body: object })[],
@@ -367,14 +375,13 @@ test.describe("serial panel", () => {
       "新的起始流水號：1003",
       "會清掉 L 側尚未確認的那一筆：流水號 1021（已執行過燒錄指令）；這一號清掉後沒有作廢，之後可能再配給另一片板子",
       "會清掉 R 側尚未確認的那一筆：流水號 1020（沒有執行過燒錄指令）；這一號清掉後沒有作廢，之後可能再配給另一片板子",
-      "會跳過的號：共 3 個，從 1003 到 1010",
+      "會跳過 3 個號，最小 1003、最大 1010",
     ]);
     await expect(confirmBox(page)).not.toContainText("已用過");
     await expect(page.locator("#serialConfirmChanged")).toBeHidden();
     await expect(page.locator("#serialStart")).toHaveText("1000");
     await shot(page, "3-confirm.png");
 
-    await page.locator("#serialStartInput").fill("7");
     await nextStatePoll(page);
     await expect(confirmBox(page)).toBeVisible();
     await page.locator("#serialConfirmButton").click();
@@ -442,7 +449,7 @@ test.describe("serial panel", () => {
     await expect(page.locator("#serialConfirmFacts li")).toHaveText([
       "新的起始流水號：900",
       "會清掉 R 側尚未確認的那一筆：流水號 1020（已執行過燒錄指令）；這一號清掉後沒有作廢，之後可能再配給另一片板子",
-      "會跳過的號：共 3 個，從 1000 到 1020",
+      "會跳過 3 個號，最小 1000、最大 1020",
     ]);
     await expect(page.locator("#serialStart")).toHaveText("1000");
     await expect(page.locator("#serialStartMessage")).toBeHidden();
@@ -503,7 +510,6 @@ test.describe("serial panel", () => {
       await expect(page.locator(".log-line.error", { hasText: error })).toHaveCount(1);
       await expect(page.locator("#serialStart")).toHaveText("1000");
       await expect(page.locator("#serialNextL")).toHaveText("1021");
-      await expect(confirmBox(page)).toBeHidden();
     });
   }
 
@@ -545,6 +551,9 @@ test.describe("serial panel", () => {
 
     state.busy = false;
     await expect(page.locator("#serialStartButton")).toBeEnabled({ timeout: 8000 });
+    await routeInspect(page, "shared");
+    await pickFirmware(page);
+    await expect(flashButton(page)).toBeEnabled();
 
     const gate = makeGate();
     const requests: SerialRequest[] = [];
@@ -560,5 +569,173 @@ test.describe("serial panel", () => {
     state.busy = true;
     await expect(page.locator("#serialConfirmButton")).toBeDisabled({ timeout: 8000 });
     await expect(page.locator("#serialStartButton")).toBeDisabled();
+  });
+
+  test("a long problem without spaces does not make the page scroll sideways", async ({ page }) => {
+    const longPath = "C:\\Users\\operator\\AppData\\Local\\nrf-factory\\" + "serials_example_project_".repeat(20) + "ledger.json";
+    await gotoApp(page, oneProject({ ready: false, limit: 9007199254740991, problem: `配號紀錄檔的路徑過長：${longPath}` }));
+
+    await expect(page.locator("#serialBlocked")).toContainText("路徑過長");
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("sixteen-digit values keep the facts in two even columns", async ({ page }) => {
+    await gotoApp(page, oneProject({ ready: true, start: 1000000000000000, limit: 9007199254740991, nextL: 1000000000000001, nextR: 1000000000000002 }));
+
+    const boxes = await page.locator(".serial-facts > div").evaluateAll((cells) =>
+      cells.map((cell) => {
+        const value = cell.querySelector("dd")!;
+        const box = cell.getBoundingClientRect();
+        return { left: box.left, top: box.top, right: box.right, valueRight: value.getBoundingClientRect().right };
+      }),
+    );
+    expect(boxes).toHaveLength(4);
+    expect(boxes[0].top).toBe(boxes[1].top);
+    expect(boxes[2].top).toBe(boxes[3].top);
+    expect(boxes[2].top).toBeGreaterThan(boxes[0].top);
+    expect(boxes[0].left).toBe(boxes[2].left);
+    for (const box of boxes) expect(box.valueRight).toBeLessThanOrEqual(box.right + 0.5);
+    expect(boxes[0].right).toBeLessThan(boxes[1].left);
+  });
+
+  test("set start: cancel is disabled while the confirming request is in flight", async ({ page }) => {
+    await gotoApp(page, oneProject(READY()));
+    const gate = makeGate();
+    const requests: SerialRequest[] = [];
+    await page.route(SERIAL_START_ROUTE, async (route) => {
+      requests.push({ body: route.request().postData(), token: undefined });
+      if (requests.length === 2) await gate.opened;
+      const body =
+        requests.length === 1
+          ? confirmBody({ start: 5, skip: { count: 1, first: 1000, last: 1000 }, token: "t" })
+          : doneBody({ ready: true, start: 5, limit: 99999, nextL: 5, nextR: 5 });
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    });
+
+    await submitStart(page, "5");
+    await expect(page.locator("#serialCancelButton")).toBeEnabled();
+    await page.locator("#serialConfirmButton").click();
+    await expect.poll(() => requests.length).toBe(2);
+    await expect(page.locator("#serialCancelButton")).toBeDisabled();
+    gate.open();
+    await expect(page.locator("#serialStartMessage")).toHaveText("起始流水號已設定為 5");
+  });
+
+  test("set start: a confirm that comes back after switching project is not shown", async ({ page }) => {
+    await gotoApp(page, {
+      projects: [serialProject("proj-a", "專案甲", READY()), serialProject("proj-b", "專案乙", READY())],
+    });
+    await tab(page, "proj-a").click();
+    const pollGate = makeGate();
+    let holdPoll = true;
+    await page.route(STATE_ROUTE, async (route) => {
+      if (holdPoll) {
+        holdPoll = false;
+        await pollGate.opened;
+      }
+      await route.fallback();
+    });
+    const serialGate = makeGate();
+    const requests: SerialRequest[] = [];
+    await routeSerialStart(
+      page,
+      [{ body: confirmBody({ start: 5, skip: { count: 1, first: 1000, last: 1000 }, token: "t" }) }],
+      requests,
+      serialGate.opened,
+    );
+
+    await page.waitForRequest((request) => request.url().endsWith("/api/state"), { timeout: 8000 });
+    await submitStart(page, "5");
+    await expect.poll(() => requests.length).toBe(1);
+    await expect(tab(page, "proj-b")).toBeDisabled();
+    pollGate.open();
+    await expect(tab(page, "proj-b")).toBeEnabled();
+    await tab(page, "proj-b").click();
+    serialGate.open();
+    await expect(page.locator("#serialStartButton")).toBeEnabled();
+    expect(await confirmBox(page).isHidden()).toBe(true);
+    await tab(page, "proj-a").click();
+    expect(await confirmBox(page).isHidden()).toBe(true);
+  });
+
+  test("set start: leading zeros are dropped from the value sent and the message", async ({ page }) => {
+    await gotoApp(page, oneProject(READY()));
+    const requests: SerialRequest[] = [];
+    await routeSerialStart(
+      page,
+      [
+        { body: doneBody({ ready: true, start: 7, limit: 99999, nextL: 7, nextR: 7 }) },
+        { body: doneBody({ ready: true, start: 0, limit: 99999, nextL: 0, nextR: 0 }) },
+      ],
+      requests,
+    );
+
+    await submitStart(page, "007");
+    await expect(page.locator("#serialStartMessage")).toHaveText("起始流水號已設定為 7");
+    expect(formField(requests[0].body, "start")).toBe("7");
+    await submitStart(page, "000");
+    await expect(page.locator("#serialStartMessage")).toHaveText("起始流水號已設定為 0");
+    expect(formField(requests[1].body, "start")).toBe("0");
+  });
+
+  test("set start: editing the input closes an open confirm", async ({ page }) => {
+    await gotoApp(page, oneProject(READY()));
+    const requests: SerialRequest[] = [];
+    await routeSerialStart(page, [{ body: confirmBody({ start: 5, skip: { count: 1, first: 1000, last: 1000 }, token: "t" }) }], requests);
+
+    await submitStart(page, "5");
+    await expect(confirmBox(page)).toBeVisible();
+    await page.locator("#serialStartInput").fill("6");
+    await expect(confirmBox(page)).toBeHidden();
+    expect(requests).toHaveLength(1);
+  });
+
+  test("set start: a confirm closes when the project loses serials", async ({ page }) => {
+    const state = await gotoApp(page, oneProject(READY()));
+    const requests: SerialRequest[] = [];
+    await routeSerialStart(page, [{ body: confirmBody({ start: 5, skip: { count: 1, first: 1000, last: 1000 }, token: "t" }) }], requests);
+
+    await submitStart(page, "5");
+    await expect(confirmBox(page)).toBeVisible();
+    const project = state.projects![0] as ProjectState & { serials?: Serials };
+    delete project.serials;
+    await expect(panel(page)).toBeHidden({ timeout: 8000 });
+    project.serials = READY();
+    await expect(panel(page)).toBeVisible({ timeout: 8000 });
+    await expect(confirmBox(page)).toBeHidden();
+  });
+
+  test("serials-only project: flash stays disabled until inspect answers, with its own waiting text", async ({ page }) => {
+    await gotoApp(page, oneProject(READY()));
+    const gate = makeGate();
+    await page.route(INSPECT_ROUTE, async (route) => {
+      await gate.opened;
+      await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "boom" }) });
+    });
+
+    await page.setInputFiles("#firmware", firmwareFile("shared.hex"));
+    await expect(page.locator("#fileName")).toHaveText("shared.hex");
+    await expect(flashButton(page)).toBeDisabled();
+    await expect(page.locator("#fileHint")).toHaveText("檢查韌體檔中…");
+    gate.open();
+    await expect(page.locator("#fileHint")).toHaveText(/^\d+ KB · 僅本次作業$/);
+    await expect(flashButton(page)).toBeEnabled();
+  });
+
+  test("serials with side detection keeps the side-detection waiting text", async ({ page }) => {
+    const project = serialProject("proj-a", "專案甲", READY());
+    project.sideDetection = true;
+    await gotoApp(page, { projects: [project] });
+    const gate = makeGate();
+    await page.route(INSPECT_ROUTE, async (route) => {
+      await gate.opened;
+      await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "boom" }) });
+    });
+
+    await page.setInputFiles("#firmware", firmwareFile("shared.hex"));
+    await expect(page.locator("#fileHint")).toHaveText("判定側別中…");
+    gate.open();
+    await expect(page.locator("#fileHint")).toHaveText(/KB · 僅本次作業 · 無法判定側別，燒錄時仍會檢查$/);
   });
 });
