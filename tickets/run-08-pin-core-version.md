@@ -21,7 +21,7 @@
 - [ ] docs/INSTALL-AND-RUN.md 的安裝章節與實際行為一致
 
 ## 進度
-- 尚未開始。
+- 2026-12-03：設計草稿在 .docs/plans/run-08-core-pin-design.md，含產品負責人當天的決定（內附 core 8.2.0 與 device 2.19.4 的 tarball，裝在程式專屬的安裝目錄）、實測事實、PR 拆分，以及架構審查後定案的設計決定（背景安裝、以版本命名的安裝目錄）；仍未決的事列在設計文件的未解決問題；尚未實作。
 
 ## 相關
 - 檔案: docs/INSTALL-AND-RUN.md
