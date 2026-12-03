@@ -1368,7 +1368,7 @@
             const doneSides = ["L", "R"].filter((side) => facts[`done${side}`]);
             if (doneSides.length > 0) reasons.push(`${doneSides.join("、")} 側已用新號燒好`);
             pending.forEach((item) => {
-              reasons.push(`${item.side} 側有尚未確認的那一筆${item.flashed ? "" : "（尚未確認，板子上可能已是新號）"}`);
+              reasons.push(`${item.side} 側有尚未確認的那一筆${item.flashed ? "" : "，雖然沒有執行過燒錄指令，板子上仍可能已是新號"}`);
             });
             items.push(`取消後新號 ${facts.new} 作廢，兩側都不能再用這一號${reasons.length > 0 ? `（${reasons.join("；")}）` : ""}`);
             items.push(cancelledReworkOldText(facts.old, facts.new, facts.oldVoid));
