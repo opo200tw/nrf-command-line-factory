@@ -34,7 +34,7 @@
 
 | 項目 | 版本 | 用途 |
 |------|------|------|
-| [nRF Util](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) + `nrfutil install device=2.19.4` | core **8.2.0** · device **2.19.1**（macOS 開發機實測；Windows 11 測試機為 device 2.19.4，core 用 release zip 內附的 8.2.0）；畫面的「安裝 device 命令」固定安裝 2.19.4，macOS 上已確認裝得到 2.19.4（2026-12-03），以它做的實機燒錄尚未做 | 列舉與燒錄 |
+| [nRF Util](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) + `nrfutil install device=2.19.4` | core **8.2.0** · device **2.19.1**（macOS 開發機實測；Windows 11 測試機為 device 2.19.4，core 用 release zip 內附的 8.2.0）；畫面的「安裝 device 命令」固定安裝 2.19.4，macOS 上已確認裝得到 2.19.4 並以它燒錄 L、R 各一次通過（2026-12-03） | 列舉與燒錄 |
 | [SEGGER J-Link Software](https://www.segger.com/downloads/jlink/) | **依 nrfutil 報的 tested 版**（device 2.19.1 與 2.19.4 都對應 **V9.24a**；取法見下節，勿以某台機器現裝版為準） | probe 驅動；`JLinkExe` / `JLink` 在 `PATH` |
 | USB **剛好一顆** J-Link | — | 0 顆或多顆都會在燒錄時報錯 |
 

@@ -25,7 +25,7 @@ nRF Factory 執行檔本身**不內嵌** Nordic / SEGGER 工具（授權限制�
 
 Windows 11 測試機（ARM64 虛擬機，x64 執行檔以模擬執行）上實測使用的是 device 命令 2.19.4，core 用 release zip 內附的 nrfutil 8.2.0；device 版本與上表不同。
 
-程式畫面的「安裝 device 命令」安裝的是固定的 device 2.19.4（上述 Windows 11 實測版本），命令列安裝也請帶版本：`nrfutil install device=2.19.4`。不帶版本會裝到當下最新、沒有實測過的版本。已經裝了其他版本 device 命令的工站不會被改動，程式也不會提示。macOS 上已確認裝得到 2.19.4（2026-12-03，以內附的 nrfutil 裝進一個新的空安裝目錄，約 12 秒），以它做的實機燒錄尚未做。
+程式畫面的「安裝 device 命令」安裝的是固定的 device 2.19.4（上述 Windows 11 實測版本），命令列安裝也請帶版本：`nrfutil install device=2.19.4`。不帶版本會裝到當下最新、沒有實測過的版本。已經裝了其他版本 device 命令的工站不會被改動，程式也不會提示。macOS 上已確認裝得到 2.19.4（2026-12-03，以內附的 nrfutil 裝進一個新的空安裝目錄，約 12 秒），並以它燒錄 R、L 各一次通過（13.7 與 13.6 秒）。Windows 上同一天以程式的安裝功能從空的安裝目錄安裝，裝到的是 2.19.4（GitHub 代管的 x64 Windows runner，經程式的 API，不是按畫面按鈕）。
 
 **J-Link 該裝哪一版，一律以 nrfutil 官方輸出報的 tested 版為準，不是以某台機器現裝版為準。** 這個對應關係綁在 device 命令版本上，device 升版後可能改變。用下列機器無關、可腳本化的方式取得：
 
