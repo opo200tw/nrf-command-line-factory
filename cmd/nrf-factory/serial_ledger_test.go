@@ -1630,8 +1630,7 @@ func TestSerialUnconfirmedGrowth(t *testing.T) {
 
 // The 16 MiB ledgers make this the slowest test under -race (264 seconds run
 // one subtest at a time on an Apple silicon Mac), so it runs in parallel with
-// the other slow single-goroutine serial tests. Parallel tests here must not
-// change package state such as renameSerialLedger.
+// the other slow single-goroutine serial tests.
 func TestSerialBeginLeavesRoomForOutcomes(t *testing.T) {
 	t.Parallel()
 	const serial = 1
@@ -2012,6 +2011,8 @@ func openTestSerialStore(t *testing.T, dir string) *serialStore {
 	return store
 }
 
+// A test that calls this must not run in parallel: it replaces a package
+// variable that the parallel serial tests read.
 func failRenames(t *testing.T) {
 	t.Helper()
 	renameSerialLedger = func(string, string) error { return errors.New("interrupted") }

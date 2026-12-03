@@ -185,13 +185,10 @@ func TestSerialExploreAllEvents(t *testing.T) {
 	// Apple silicon Mac; depth 7 would take several times longer. The explore
 	// runs on one goroutine, so -race finds nothing here and only slows it:
 	// depth 6 took 142 seconds and depth 5 took 29, so race builds stop at 5.
-	// The full depth still runs in every build without -race, windows-test
-	// included.
 	maxDepth := 6
 	if raceEnabled {
 		maxDepth = 5
 	}
-	t.Logf("exploring to depth %d", maxDepth)
 	seen := map[string]bool{serialExploreKey(t, first): true}
 	front := []node{{first, nil}}
 	failures := 0
