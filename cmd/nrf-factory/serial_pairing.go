@@ -75,6 +75,16 @@ type pairingReport struct {
 	To         uint64             `json:"to"`
 	Summary    pairingSummary     `json:"summary"`
 	Exceptions []pairingException `json:"exceptions"`
+	Notes      []string           `json:"notes"`
+}
+
+// Top is the largest serial this station handed out within the limit; when
+// the span to it is over maxPairingSpan, To stops short of it and Truncated is set.
+type pairingDefault struct {
+	From      uint64 `json:"from"`
+	To        uint64 `json:"to"`
+	Top       uint64 `json:"top"`
+	Truncated bool   `json:"truncated"`
 }
 
 type pairingEntry struct {
@@ -134,35 +144,45 @@ func (l serialLedger) pairing(from, to, limit uint64) (pairingReport, error) {
 	return l.pairingSpan(from, to), nil
 }
 
+func (l serialLedger) ledgerSerials() []uint64 {
+	var serials []uint64
+	for n := range l.Done {
+		serials = append(serials, n)
+	}
+	for n, v := range l.Void {
+		serials = append(serials, n)
+		serials = append(serials, v.Replacements...)
+	}
+	for n := range l.Hold {
+		serials = append(serials, n)
+	}
+	for _, p := range l.Pending {
+		serials = append(serials, p.Serial)
+	}
+	if l.Rework != nil {
+		serials = append(serials, l.Rework.New)
+	}
+	slices.Sort(serials)
+	return slices.Compact(serials)
+}
+
+// Only for ranges that passed checkPairingRange: on wider ones the counts wrap.
 // Missing serials between ledger entries are counted as whole gaps, so the
 // cost follows the number of entries, not the width of the range.
 func (l serialLedger) pairingSpan(from, to uint64) pairingReport {
-	r := pairingReport{From: from, To: to, Exceptions: []pairingException{}}
-	var serials []uint64
-	add := func(n uint64) {
-		if n >= from && n <= to {
-			serials = append(serials, n)
-		}
+	r := pairingReport{
+		From:       from,
+		To:         to,
+		Exceptions: []pairingException{},
+		Notes:      []string{pairingDuplicateNote, pairingReflashNote},
 	}
-	for n := range l.Done {
-		add(n)
-	}
-	for n := range l.Void {
-		add(n)
-	}
-	for n := range l.Hold {
-		add(n)
-	}
-	for _, p := range l.Pending {
-		add(p.Serial)
-	}
-	if l.Rework != nil {
-		add(l.Rework.New)
-	}
-	slices.Sort(serials)
-	serials = slices.Compact(serials)
+	serials := l.ledgerSerials()
+	first, _ := slices.BinarySearch(serials, from)
 	next := from
-	for _, n := range serials {
+	for _, n := range serials[first:] {
+		if n > to {
+			break
+		}
 		if n > next {
 			r.add(next, n-1, pairingEntry{status: pairingMissing})
 		}
@@ -213,36 +233,44 @@ func (r *pairingReport) add(from, to uint64, e pairingEntry) {
 	})
 }
 
-func (l serialLedger) pairingDefaultRange() (from, to uint64, ok bool, err error) {
+// Serials from other stations, which come in as adopted chip serials or as
+// the old serial of a rework, can lie far above this station's, so they do
+// not stretch the default range.
+func (l serialLedger) handedOut(serial uint64, replacements map[uint64]bool) bool {
+	d := l.Done[serial]
+	v, voided := l.Void[serial]
+	return d.L != nil && !strings.Contains(d.Chip, "L") || d.R != nil && !strings.Contains(d.Chip, "R") ||
+		l.pendingSerial(serial) || l.Rework != nil && l.Rework.New == serial ||
+		voided && len(v.Replacements) == 0 || replacements[serial]
+}
+
+func (l serialLedger) pairingDefaultRange(limit uint64) (pairingDefault, bool, error) {
 	if l.Start == nil {
-		return 0, 0, false, errSerialStartUnset
+		return pairingDefault{}, false, errSerialStartUnset
 	}
-	from = *l.Start
-	top, found := uint64(0), false
-	see := func(n uint64) {
-		if !found || n > top {
-			top, found = n, true
+	from, limit := *l.Start, serialLimit(limit)
+	replacements := map[uint64]bool{}
+	for _, v := range l.Void {
+		for _, n := range v.Replacements {
+			replacements[n] = true
 		}
 	}
-	for n := range l.Done {
-		see(n)
+	serials := l.ledgerSerials()
+	for i := len(serials) - 1; i >= 0; i-- {
+		top := serials[i]
+		if top < from {
+			break
+		}
+		if top > limit || !l.handedOut(top, replacements) {
+			continue
+		}
+		d := pairingDefault{From: from, To: top, Top: top}
+		if top-from >= maxPairingSpan {
+			d.To, d.Truncated = from+maxPairingSpan-1, true
+		}
+		return d, true, nil
 	}
-	for n := range l.Void {
-		see(n)
-	}
-	for n := range l.Hold {
-		see(n)
-	}
-	for _, p := range l.Pending {
-		see(p.Serial)
-	}
-	if l.Rework != nil {
-		see(l.Rework.New)
-	}
-	if !found || top < from {
-		return 0, 0, false, nil
-	}
-	return from, min(top, from+maxPairingSpan-1), true, nil
+	return pairingDefault{}, false, nil
 }
 
 func pairingCSVTime(t *time.Time) string {

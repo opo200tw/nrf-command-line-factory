@@ -333,13 +333,13 @@ func TestPairingMatchesPerSerial(t *testing.T) {
 				t.Errorf("no walk reached a serial that is %s", status)
 			}
 		}
-		if !seen["chip"] || !seen["otherSideUnfinished"] {
+		if !seen["chip"] || !seen["otherSideUnfinished"] || !seen["voidChip"] {
 			t.Errorf("walks reached only %v", seen)
 		}
 	}()
 	for walk := 0; walk < 300; walk++ {
 		l := first
-		for step := 0; step < 25; step++ {
+		for step := 0; step < 60; step++ {
 			events := serialExploreEvents(l, serialTestNow)
 			if out, _, err := events[rng.Intn(len(events))].apply(l); err == nil {
 				l = out
@@ -378,6 +378,7 @@ func TestPairingMatchesPerSerial(t *testing.T) {
 			seen[want] = true
 			seen["chip"] = seen["chip"] || isListed && e.Chip != ""
 			seen["otherSideUnfinished"] = seen["otherSideUnfinished"] || isListed && e.OtherSideUnfinished
+			seen["voidChip"] = seen["voidChip"] || want == pairingVoid && l.Done[n].Chip != ""
 			if got != want {
 				t.Errorf("walk %d: serial %d is %s, want %s\n%s", walk, n, got, want, serialMustJSON(t, l))
 			}
@@ -406,11 +407,11 @@ func TestPairingMatchesPerSerial(t *testing.T) {
 
 func TestPairingWideRangeIsCheap(t *testing.T) {
 	l := pairingTestLedger(t)
-	r := l.pairingSpan(0, maxSerialValue)
-	if pairingTotal(r.Summary) != maxSerialValue+1 || r.Summary.Missing != maxSerialValue+1-23+9 {
-		t.Errorf("whole serial space: %+v", r.Summary)
+	r := pairingMust(t, l, 0, maxPairingSpan-1)
+	if pairingTotal(r.Summary) != maxPairingSpan || r.Summary.Missing != maxPairingSpan-23+9 {
+		t.Errorf("widest range: %+v", r.Summary)
 	}
-	if last := r.Exceptions[len(r.Exceptions)-1]; last.From != 31 || last.To != maxSerialValue {
+	if last := r.Exceptions[len(r.Exceptions)-1]; last.From != 31 || last.To != maxPairingSpan-1 {
 		t.Errorf("last exception %+v", last)
 	}
 	narrow := testing.AllocsPerRun(20, func() { _, _ = l.pairing(9, 31, serialTestLimit) })
@@ -458,42 +459,132 @@ func TestPairingRangeErrors(t *testing.T) {
 	}
 }
 
+func pairingPairsLedger(t *testing.T, pairs uint64) serialLedger {
+	t.Helper()
+	at := serialTime(serialTestNow)
+	start := uint64(1)
+	l := serialLedger{Schema: serialLedgerSchema, Start: &start, Done: map[uint64]serialDone{}}
+	for n := uint64(1); n <= pairs; n++ {
+		l.Done[n] = serialDone{L: &at, R: &at}
+	}
+	return serialRoundTrip(t, l)
+}
+
+func pairingMustDefault(t *testing.T, l serialLedger, limit uint64) pairingDefault {
+	t.Helper()
+	d, ok, err := l.pairingDefaultRange(limit)
+	if !ok || err != nil {
+		t.Fatalf("default range: ok %v, %v", ok, err)
+	}
+	if _, err := l.pairing(d.From, d.To, limit); err != nil {
+		t.Errorf("default range %+v is refused: %v", d, err)
+	}
+	return d
+}
+
 func TestPairingDefaultRange(t *testing.T) {
-	if _, _, _, err := newSerialLedger().pairingDefaultRange(); !errors.Is(err, errSerialStartUnset) {
+	if _, _, err := newSerialLedger().pairingDefaultRange(serialTestLimit); !errors.Is(err, errSerialStartUnset) {
 		t.Errorf("no start serial: %v", err)
 	}
-	if _, _, ok, err := serialWithStart(t, 7).pairingDefaultRange(); ok || err != nil {
+	if _, ok, err := serialWithStart(t, 7).pairingDefaultRange(serialTestLimit); ok || err != nil {
 		t.Errorf("nothing handed out: ok %v, %v", ok, err)
 	}
-	l := serialPairs(t, serialWithStart(t, 1), 3)
-	l, err := l.setStart(100, serialTestLimit)
+	l, err := pairingPairsLedger(t, 3).setStart(100, serialTestLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok, err := l.pairingDefaultRange(); ok || err != nil {
+	if _, ok, err := l.pairingDefaultRange(serialTestLimit); ok || err != nil {
 		t.Errorf("everything below the start serial: ok %v, %v", ok, err)
 	}
 
 	l = pairingTestLedger(t)
-	if from, to, ok, err := l.pairingDefaultRange(); from != 10 || to != 30 || !ok || err != nil {
-		t.Errorf("default range %d-%d ok %v, %v; want 10-30", from, to, ok, err)
+	if d := pairingMustDefault(t, l, serialTestLimit); d != (pairingDefault{From: 10, To: 30, Top: 30}) {
+		t.Errorf("default range %+v, want 10-30", d)
 	}
 	l.Rework = nil
 	l.Pending = map[string]serialPending{"L": {Serial: 35, Started: serialTime(serialTestNow), Reason: "flashing"}}
 	l = serialRoundTrip(t, l)
-	if _, to, _, _ := l.pairingDefaultRange(); to != 35 {
-		t.Errorf("pending serial above every record: to %d, want 35", to)
+	if d := pairingMustDefault(t, l, serialTestLimit); d.To != 35 {
+		t.Errorf("pending serial above every record: %+v, want to 35", d)
 	}
-	l, err = l.reserve("R", 5_000_000, serialTestLimit, serialTestNow)
+}
+
+func TestPairingDefaultRangeIgnoresOtherStations(t *testing.T) {
+	l := pairingPairsLedger(t, 500)
+	l, _, err := l.startRework(9_000_000, serialTestLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	from, to, ok, err := l.pairingDefaultRange()
-	if from != 10 || to != 10+maxPairingSpan-1 || !ok || err != nil {
-		t.Errorf("held serial far above: %d-%d ok %v, %v", from, to, ok, err)
+	if d := pairingMustDefault(t, l, serialTestLimit); d != (pairingDefault{From: 1, To: 501, Top: 501}) {
+		t.Errorf("rework of a far serial from another station: %+v", d)
 	}
-	if _, err := l.pairing(from, to, serialTestLimit); err != nil {
-		t.Errorf("the cut default range is refused: %v", err)
+	l, _ = serialFlash(t, l, "L")
+	if d := pairingMustDefault(t, l, serialTestLimit); d != (pairingDefault{From: 1, To: 501, Top: 501}) {
+		t.Errorf("after the far old serial is void: %+v", d)
+	}
+
+	l = pairingPairsLedger(t, 500)
+	if l, err = l.reserve("L", 7_000_000, serialTestLimit, serialTestNow); err != nil {
+		t.Fatal(err)
+	}
+	if d := pairingMustDefault(t, l, serialTestLimit); d.To != 500 || d.Truncated {
+		t.Errorf("held far serial: %+v", d)
+	}
+	if l, err = l.adoptSucceed("L", 7_000_000, serialTestNow); err != nil {
+		t.Fatal(err)
+	}
+	if d := pairingMustDefault(t, l, serialTestLimit); d.To != 500 || d.Truncated {
+		t.Errorf("adopted far serial: %+v", d)
+	}
+
+	l = pairingPairsLedger(t, 500)
+	at := serialTime(serialTestNow)
+	l.Done[20_000] = serialDone{L: &at}
+	l = serialRoundTrip(t, l)
+	if d := pairingMustDefault(t, l, 9999); d != (pairingDefault{From: 1, To: 500, Top: 500}) {
+		t.Errorf("project limit 9999: %+v", d)
+	}
+	if d := pairingMustDefault(t, l, 400); d != (pairingDefault{From: 1, To: 400, Top: 400}) {
+		t.Errorf("project limit 400: %+v", d)
+	}
+}
+
+func TestPairingDefaultRangeTruncated(t *testing.T) {
+	l := pairingPairsLedger(t, 2)
+	at := serialTime(serialTestNow)
+	l.Done[2_000_000] = serialDone{R: &at}
+	l = serialRoundTrip(t, l)
+	want := pairingDefault{From: 1, To: maxPairingSpan, Top: 2_000_000, Truncated: true}
+	if d := pairingMustDefault(t, l, serialTestLimit); d != want {
+		t.Errorf("default range %+v, want %+v", d, want)
+	}
+}
+
+func TestPairingVoidKeepsChipMark(t *testing.T) {
+	l := serialWithStart(t, 1)
+	l, err := l.reserve("L", 40, serialTestLimit, serialTestNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, err = l.adoptSucceed("L", 40, serialTestNow); err != nil {
+		t.Fatal(err)
+	}
+	l, n, err := l.startRework(40, serialTestLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, _ = serialFlash(t, l, "L")
+	r := pairingMust(t, l, 40, 40)
+	want := []pairingException{{From: 40, To: 40, Status: pairingVoid, Replacements: []uint64{n}, Chip: "L"}}
+	if !reflect.DeepEqual(r.Exceptions, want) {
+		t.Errorf("adopted serial voided by a rework: %+v, want %+v", r.Exceptions, want)
+	}
+	var buf bytes.Buffer
+	if err := l.writePairingCSV(&buf, 40, 40, serialTestLimit); err != nil {
+		t.Fatal(err)
+	}
+	if row := pairingReadCSV(t, buf.Bytes())[1]; row[2] != pairingSourceChip || row[5] != "作廢" || row[6] != strconv.FormatUint(n, 10) {
+		t.Errorf("CSV row %v", row)
 	}
 }
 
@@ -578,7 +669,9 @@ func TestPairingJSON(t *testing.T) {
 		`{"from":15,"to":15,"status":"onlyL","chip":"L"},` +
 		`{"from":16,"to":16,"status":"paired","chip":"LR"},` +
 		`{"from":17,"to":17,"status":"onlyL","otherSideUnfinished":true},` +
-		`{"from":18,"to":18,"status":"onlyR","otherSideUnfinished":true}]}`
+		`{"from":18,"to":18,"status":"onlyR","otherSideUnfinished":true}],` +
+		`"notes":["同一個流水號的同一側不會配出第二次，所以配號紀錄內沒有重複：這是配號時擋下的，不是事後偵測的；實體上的重複程式看不到。",` +
+		`"重燒已完成的板子不改配號紀錄，所以成對核對與匯出看不到重燒，只有記錄檔有。"]}`
 	if string(data) != want {
 		t.Errorf("JSON:\n%s\nwant\n%s", data, want)
 	}
