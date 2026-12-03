@@ -368,8 +368,8 @@ func TestToolCheckLineFollowsTheStartupStatus(t *testing.T) {
 		{
 			name:   "nrfutil does not run",
 			choice: nrfutilChoice{command: path, source: toolSourceEnv},
-			status: toolStatus{message: "nrfutil 無法執行", path: path},
-			want:   "工具檢查：nrfutil 來源：NRFUTIL_PATH；nrfutil：/opt/fake/nrfutil；J-Link 軟體：未檢查（nrfutil 或 device 命令未就緒）；狀態：nrfutil 無法執行",
+			status: toolStatus{message: nrfutilCannotRunText, path: path},
+			want:   "工具檢查：nrfutil 來源：NRFUTIL_PATH；nrfutil：/opt/fake/nrfutil；J-Link 軟體：未檢查（nrfutil 或 device 命令未就緒）；狀態：" + nrfutilCannotRunText,
 		},
 		{
 			name:   "J-Link missing",

@@ -592,7 +592,9 @@ func TestInstallDeviceStreamsAndRefreshes(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
 	}
-	if want := "工具檢查（更新）：nrfutil：nrfutil · nrfutil 8.0.0；nrfutil device：nrfutil-device 2.8.0；J-Link 軟體：V9.24a；狀態：nrfutil ok · device ok\n"; runLog.String() != want {
+	if want := "安裝 device 命令開始：nrfutil-device 2.19.4\n" +
+		"工具檢查（更新）：nrfutil：nrfutil · nrfutil 8.0.0；nrfutil device：nrfutil-device 2.8.0；J-Link 軟體：V9.24a；狀態：nrfutil ok · device ok\n" +
+		"安裝 device 命令結果：device 命令安裝完成\n"; runLog.String() != want {
 		t.Errorf("run log = %q, want %q", runLog.String(), want)
 	}
 	if !reflect.DeepEqual(gotArgs, []string{"install", "device=2.19.4"}) {
@@ -615,6 +617,8 @@ func TestInstallDeviceFailureReportsError(t *testing.T) {
 	}
 	application := newApp("nrfutil", runner, false, "缺 device command")
 	application.probe = func(string) toolStatus { return toolStatus{message: "仍缺 device command"} }
+	var runLog bytes.Buffer
+	application.runLog = &runLog
 
 	recorder := httptest.NewRecorder()
 	application.handleInstallDevice(recorder, httptest.NewRequest(http.MethodPost, "/api/install-device", nil))
@@ -624,8 +628,20 @@ func TestInstallDeviceFailureReportsError(t *testing.T) {
 	if !last.Done || last.Success || last.Level != "error" {
 		t.Fatalf("last event = %+v", last)
 	}
+	assertInstallLogged(t, runLog.String(), "安裝失敗：exit status 1")
 	if last.State == nil || last.State.ToolReady || last.State.DeviceReady || last.State.Busy {
 		t.Fatalf("state = %+v", last.State)
+	}
+}
+
+func assertInstallLogged(t *testing.T, runLog, result string) {
+	t.Helper()
+	lines := strings.Split(strings.TrimSuffix(runLog, "\n"), "\n")
+	if lines[0] != "安裝 device 命令開始：nrfutil-device "+testedDeviceVersion {
+		t.Errorf("first run log line = %q", lines[0])
+	}
+	if want := "安裝 device 命令結果：" + result; lines[len(lines)-1] != want {
+		t.Errorf("last run log line = %q, want %q", lines[len(lines)-1], want)
 	}
 }
 

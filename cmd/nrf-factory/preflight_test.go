@@ -73,7 +73,7 @@ func TestPreflightWithFakeNRFUtil(t *testing.T) {
 		{
 			name:        "nrfutil fails to run",
 			body:        "",
-			wantMessage: "nrfutil 無法執行",
+			wantMessage: nrfutilCannotRunText,
 		},
 		{
 			name:        "device command not installed",
