@@ -71,7 +71,7 @@ const (
 	toolUploadDevOnlyText = "上傳 nrfutil 只在開發者模式（-dev）開放"
 
 	nrfutilNotFoundText      = "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command"
-	nrfutilCannotRunText     = "nrfutil 無法執行（新工站第一次執行需要連上網路取得 nRF Util core；請確認網路後重新啟動程式）"
+	nrfutilCannotRunText     = "nrfutil 無法執行（新工站若是第一次執行，需要連上網路讓內附的 nrfutil 取得 nRF Util core，請確認網路後重新啟動程式；仍然如此請聯絡工程人員）"
 	nrfutilReplacedText      = "nrfutil 已被更換（雜湊不符），請工程師重新設定"
 	nrfutilConfigInvalidText = "nrfutil 設定檔無法讀取，請工程師重新設定"
 	nrfutilUnavailableText   = "找不到 nrfutil，請聯絡工程人員"
@@ -774,21 +774,18 @@ func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(a.runLog, toolLine)
 	}
 
-	if runErr == nil {
-		message := "device 命令安裝完成"
-		fmt.Fprintln(a.runLog, "安裝 device 命令結果："+message)
-		_ = stream.event("success", message, true, true, &state)
-		return
-	}
-	message := "安裝失敗：" + runErr.Error()
-	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		message = "安裝逾時"
-	case errors.Is(ctx.Err(), context.Canceled):
-		message = "安裝已被強制中止"
+	level, success, message := "success", true, "device 命令安裝完成"
+	if runErr != nil {
+		level, success, message = "error", false, "安裝失敗："+runErr.Error()
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			message = "安裝逾時"
+		case errors.Is(ctx.Err(), context.Canceled):
+			message = "安裝已被強制中止"
+		}
 	}
 	fmt.Fprintln(a.runLog, "安裝 device 命令結果："+logSafe(message))
-	_ = stream.event("error", message, true, false, &state)
+	_ = stream.event(level, message, true, success, &state)
 }
 
 // detectCheck is one row of the detect panel: whether that thing is present

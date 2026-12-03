@@ -643,6 +643,17 @@ func assertInstallLogged(t *testing.T, runLog, result string) {
 	if want := "安裝 device 命令結果：" + result; lines[len(lines)-1] != want {
 		t.Errorf("last run log line = %q, want %q", lines[len(lines)-1], want)
 	}
+	for _, prefix := range []string{"安裝 device 命令開始：", "安裝 device 命令結果："} {
+		count := 0
+		for _, line := range lines {
+			if strings.HasPrefix(line, prefix) {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Errorf("run log has %d line(s) starting with %q, want 1:\n%s", count, prefix, runLog)
+		}
+	}
 }
 
 func TestToolUploadSetsCommand(t *testing.T) {
