@@ -2,13 +2,13 @@
 
 以下依 Build / Package / Release / Run / Project / Flash / Test / Security 階段列出目前規劃的工作項目，狀態欄位反映各 ticket 檔案內的 `狀態` 欄位，Issue 與 Milestone 欄位對應 GitHub 上的追蹤 issue。
 
-todo 項目都已鏡射為 GitHub issues；done 項目沒有對應的 issue。milestone 依主題分，優先度標籤只表示同一個 milestone 內的先後：
+todo 項目都已鏡射為 GitHub issues；done 項目的 issue 已關閉或沒有對應的 issue。milestone 依主題分，優先度標籤只表示同一個 milestone 內的先後：
 
 - v1.0.1：可靠性修補，停止與收尾（強制停止、殘留暫存韌體、J-Link 重新列舉時自動等待、Windows 自動測試）；其中多數項目沒有對應的 ticket，直接由 PR 追蹤。
 - v1.1.0：專案設定檔與燒錄正確性（依專案分頁與分開計數、從韌體內容分辨 L/R、抹除策略與殘留資料、燒錄後確認、燒錄進度回饋）。
 - v1.2.0：安全強化與站台檢查（loopback 與工具上傳的強化、preflight 檢查模式、固定埠單一實例、測試覆蓋缺口）。
 - v1.3.0：交付與封裝（Windows GUI 變體、關閉主控台視窗時的收尾、macOS Gatekeeper、nrfutil 路徑持久化）。
-- v1.4.0：v1.3.0 沒有完成而移過來的項目（nrfutil 內附散布的授權處理、簽章與 SmartScreen、loopback 與工具來源強化的剩餘項目、整片抹除的剩餘項目），加上之後新增的項目。
+- v1.4.0：v1.3.0 沒有完成而移過來的項目（簽章與 SmartScreen、loopback 與工具來源強化的剩餘項目、整片抹除的剩餘項目），加上之後新增的項目。
 
 驗收條件以本目錄的 ticket 檔為準，issue 僅作追蹤入口。
 
@@ -34,7 +34,7 @@ todo 項目都已鏡射為 GitHub issues；done 項目沒有對應的 issue。mi
 | --- | --- | --- | --- | --- | --- |
 | [release-01](release-01-versioning-policy.md) | 版號策略（SemVer + tag + CHANGELOG） | P1 | done | 無 | 無 |
 | [release-02](release-02-github-release.md) | GitHub Release 發布流程 | P1 | done | 無 | 無 |
-| [release-03](release-03-nrfutil-redistribution-license.md) | nrfutil 內附散布的授權確認與供應鏈 manifest | P1 | todo | #2 | v1.4.0 |
+| [release-03](release-03-nrfutil-redistribution-license.md) | nrfutil 內附散布的授權確認與供應鏈 manifest | P1 | done | #2 | v1.4.0 |
 
 ## Run
 
@@ -44,7 +44,8 @@ todo 項目都已鏡射為 GitHub issues；done 項目沒有對應的 issue。mi
 | [run-02](run-02-fixed-port-single-instance.md) | 固定埠 single-instance 友善處理 | P3 | done | #8 | v1.2.0 |
 | [run-03](run-03-persist-nrfutil-path.md) | nrfutil 路徑持久化 | P3 | done | #9 | v1.3.0 |
 | [run-04](run-04-windows-console-close.md) | Windows 關 console 的 graceful shutdown | P3 | done | #10 | v1.3.0 |
-| [run-06](run-06-pin-device-version.md) | 安裝 device 命令時固定實測過的版本 | P2 | todo | #85 | v1.4.0 |
+| [run-06](run-06-pin-device-version.md) | 安裝 device 命令時固定實測過的版本 | P2 | done | #85 | v1.4.0 |
+| [run-08](run-08-pin-core-version.md) | 新工站的 nRF Util core 固定版本 | P2 | todo | #92 | v1.4.0 |
 
 ## Project
 
