@@ -481,6 +481,79 @@
     .busy-mark { display: none; color: var(--amber); }
     body.busy .busy-mark { display: inline; }
 
+    .serial-panel {
+      margin-top: 26px;
+      padding: 16px 18px;
+      border: 1px solid var(--line);
+      background: #f1f5f7;
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+
+    .serial-facts {
+      margin: 0;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 14px;
+    }
+
+    .serial-facts dt { color: var(--muted); font-size: 11px; }
+    .serial-facts dd { margin: 3px 0 0; font: 700 15px/1.2 "SFMono-Regular", Consolas, monospace; }
+
+    .serial-panel p,
+    .serial-panel ul { margin: 12px 0 0; }
+    .serial-panel ul { padding-left: 18px; }
+    .serial-panel li + li { margin-top: 6px; }
+
+    .serial-error {
+      padding: 10px 12px;
+      color: #9c1c1c;
+      background: #fdecec;
+      border: 1px solid #e8a3a3;
+      font-weight: 700;
+    }
+
+    .serial-notice {
+      padding: 10px 12px;
+      color: #6b4300;
+      background: #fdf3e1;
+      border: 1px solid #e9c486;
+    }
+
+    .serial-start {
+      margin-top: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .serial-start input {
+      width: 12em;
+      min-height: 40px;
+      padding: 0 10px;
+      border: 1px solid var(--line);
+      background: white;
+    }
+
+    .serial-start button,
+    .serial-confirm button { min-height: 40px; }
+
+    .serial-confirm {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border: 1px solid var(--amber);
+      background: white;
+    }
+
+    .serial-confirm-actions {
+      margin-top: 12px;
+      display: flex;
+      gap: 8px;
+    }
+
+    .serial-confirm .primary { padding: 0 19px; }
+
     @media (max-width: 850px) {
       .shell { width: min(100% - 18px, 680px); margin: 9px auto; }
       .topbar { align-items: flex-start; }
@@ -585,6 +658,40 @@
             </button>
           </div>
         </div>
+
+        <section id="serialPanel" class="serial-panel" aria-labelledby="serialTitle" hidden>
+          <span id="serialTitle" class="label">流水號</span>
+          <p id="serialBlocked" class="serial-error" role="alert" hidden></p>
+          <p id="serialFileWarning" class="serial-notice" role="status" hidden></p>
+          <div id="serialBody">
+            <dl class="serial-facts">
+              <div><dt>起始流水號</dt><dd id="serialStart"></dd></div>
+              <div><dt>流水號上限</dt><dd id="serialLimit"></dd></div>
+              <div><dt>L 下一號</dt><dd id="serialNextL"></dd></div>
+              <div><dt>R 下一號</dt><dd id="serialNextR"></dd></div>
+            </dl>
+            <p id="serialRework" hidden></p>
+            <div id="serialPendingBlock" hidden>
+              <p>尚未確認的那一筆（這一號不會配給別的板子）</p>
+              <ul id="serialPending"></ul>
+            </div>
+            <form id="serialStartForm" class="serial-start" novalidate>
+              <label for="serialStartInput">設定起始流水號</label>
+              <input id="serialStartInput" type="text" inputmode="numeric" autocomplete="off">
+              <button id="serialStartButton" class="secondary" type="submit">設定</button>
+            </form>
+            <p id="serialStartMessage" role="status" hidden></p>
+            <div id="serialConfirm" class="serial-confirm" role="group" aria-labelledby="serialConfirmTitle" hidden>
+              <strong id="serialConfirmTitle">變更起始流水號前請確認</strong>
+              <p id="serialConfirmChanged" hidden>確認期間配號紀錄有變動，以下是最新的內容，請重新確認。</p>
+              <ul id="serialConfirmFacts"></ul>
+              <div class="serial-confirm-actions">
+                <button id="serialConfirmButton" class="primary" type="button">確認變更</button>
+                <button id="serialCancelButton" class="secondary" type="button">取消</button>
+              </div>
+            </div>
+          </div>
+        </section>
 
         <div class="actions">
           <button id="flashButton" class="primary" type="button" disabled>開始燒錄 L</button>
@@ -761,6 +868,7 @@
       if (forcedProject) {
         clearFirmware();
         renderCounts();
+        renderSerials();
         refreshFlashButton();
         const label = projectLabel(forcedProject);
         appendLog(label ? `專案清單已變更，切換到專案 ${label}` : "專案清單已變更");
@@ -822,11 +930,12 @@
       const project = currentProject();
       if (!project) return;
       const sideDetection = project.sideDetection === true;
-      if (!sideDetection && project.versionDetection !== true) return;
+      if (!sideDetection && project.versionDetection !== true && !project.serials) return;
       const seq = ++inspectSeq;
-      if (sideDetection) {
+      if (sideDetection || project.serials) {
         inspectPending = true;
-        fileHint.textContent = "判定側別中…";
+        if (sideDetection) fileHint.textContent = "判定側別中…";
+        else if (project.versionDetection !== true) fileHint.textContent = "檢查韌體檔中…";
         refreshFlashButton();
       }
 
@@ -876,8 +985,15 @@
       } else if (versionStatus === "timeout") {
         fileHint.textContent += " · 版本判定逾時";
         appendLog(`${file.name}：韌體版本判定逾時（樣式過慢），不影響燒錄`);
-      } else if (failed && !sideDetection) {
+      } else if (failed && !sideDetection && project.versionDetection === true) {
         fileHint.textContent += " · 讀不到版本";
+      }
+      if (result && result.identityStatus === "hasRecord") {
+        const notice = result.identityMessage || "此專案只接受不帶裝置識別紀錄的共用檔";
+        inspectBlocked = true;
+        applyStationState();
+        fileHint.textContent = notice;
+        appendLog(`${file.name}：${notice}`, "error");
       }
       refreshFlashButton();
     }
@@ -891,9 +1007,211 @@
       applyProjectTabState();
       clearFirmware();
       renderCounts();
+      renderSerials();
       refreshFlashButton();
       appendLog(`切換到專案 ${projectLabel(project)}`);
     }
+
+    const serialPanel = document.querySelector("#serialPanel");
+    const serialBlocked = document.querySelector("#serialBlocked");
+    const serialFileWarning = document.querySelector("#serialFileWarning");
+    const serialBody = document.querySelector("#serialBody");
+    const serialRework = document.querySelector("#serialRework");
+    const serialPendingBlock = document.querySelector("#serialPendingBlock");
+    const serialPending = document.querySelector("#serialPending");
+    const serialStartForm = document.querySelector("#serialStartForm");
+    const serialStartInput = document.querySelector("#serialStartInput");
+    const serialStartButton = document.querySelector("#serialStartButton");
+    const serialStartMessage = document.querySelector("#serialStartMessage");
+    const serialConfirm = document.querySelector("#serialConfirm");
+    const serialConfirmChanged = document.querySelector("#serialConfirmChanged");
+    const serialConfirmFacts = document.querySelector("#serialConfirmFacts");
+    const serialConfirmButton = document.querySelector("#serialConfirmButton");
+    const serialCancelButton = document.querySelector("#serialCancelButton");
+    let serialConfirmRequest = null;
+    let serialMessageProject = null;
+
+    function currentSerials() {
+      const project = currentProject();
+      return project && project.serials ? project.serials : null;
+    }
+
+    function serialNotReady() {
+      const serials = currentSerials();
+      return !!serials && serials.ready !== true;
+    }
+
+    // Only a plan: the pre-flash read may keep the serial already on the chip,
+    // so the flash log, not this label, names the serial actually used.
+    function plannedSerialSuffix() {
+      const serials = currentSerials();
+      const next = serials ? (selectedSide === "L" ? serials.nextL : serials.nextR) : null;
+      return next != null ? ` · 預定流水號 ${next}` : "";
+    }
+
+    function serialValue(value, missing) {
+      return value != null ? String(value) : missing;
+    }
+
+    function formatSerialTime(value) {
+      const date = new Date(value);
+      if (typeof value !== "string" || Number.isNaN(date.getTime())) return String(value ?? "");
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+    }
+
+    function flashedText(flashed) {
+      return flashed ? "已執行過燒錄指令" : "沒有執行過燒錄指令";
+    }
+
+    function renderSerials() {
+      const serials = currentSerials();
+      if (serialConfirmRequest && (!serials || serialConfirmRequest.project !== selectedProject)) closeSerialConfirm();
+      if (serialMessageProject !== selectedProject) serialStartMessage.hidden = true;
+      serialPanel.hidden = !serials;
+      applySerialButtons();
+      if (!serials) return;
+
+      const problem = typeof serials.problem === "string" ? serials.problem : "";
+      const blocked = problem || (serials.ready !== true ? "尚未設定起始流水號，此專案不能燒錄；請在下方設定起始流水號" : "");
+      serialBlocked.textContent = blocked;
+      serialBlocked.hidden = !blocked;
+      serialFileWarning.textContent = serials.fileWarning || "";
+      serialFileWarning.hidden = !serials.fileWarning;
+      serialBody.hidden = !!problem;
+
+      document.querySelector("#serialStart").textContent = serialValue(serials.start, "尚未設定");
+      document.querySelector("#serialLimit").textContent = String(serials.limit);
+      document.querySelector("#serialNextL").textContent = serialValue(serials.nextL, "沒有可配的號");
+      document.querySelector("#serialNextR").textContent = serialValue(serials.nextR, "沒有可配的號");
+
+      const rework = serials.rework;
+      serialRework.hidden = !rework;
+      serialRework.textContent = rework
+        ? `重工進行中：舊號 ${rework.old}，新號 ${rework.new}；新號 L ${rework.doneL ? "已完成" : "尚未完成"}、R ${rework.doneR ? "已完成" : "尚未完成"}`
+        : "";
+
+      const pending = Array.isArray(serials.pending) ? serials.pending : [];
+      serialPendingBlock.hidden = pending.length === 0;
+      serialPending.replaceChildren(...pending.map((item) => {
+        const line = document.createElement("li");
+        const reason = item.reason ? ` · 原因：${item.reason}` : "";
+        line.textContent = `${item.side} 側 · 流水號 ${item.serial} · 開始於 ${formatSerialTime(item.started)} · ${flashedText(item.flashed)}${reason}`;
+        return line;
+      }));
+    }
+
+    // A state poll already in flight when the request starts can clear `busy`
+    // early, so the request itself is tracked through busyKind.
+    function applySerialButtons() {
+      const sending = busyKind === "serial";
+      serialStartButton.disabled = busy || sending || !serverOnline;
+      serialConfirmButton.disabled = busy || sending || !serverOnline;
+      serialCancelButton.disabled = sending;
+    }
+
+    function showSerialMessage(text, isError, project = selectedProject) {
+      serialMessageProject = project;
+      serialStartMessage.className = isError ? "serial-error" : "";
+      serialStartMessage.textContent = text;
+      serialStartMessage.hidden = project !== selectedProject;
+    }
+
+    function closeSerialConfirm() {
+      serialConfirmRequest = null;
+      serialConfirm.hidden = true;
+      serialConfirmFacts.replaceChildren();
+    }
+
+    function openSerialConfirm(project, start, facts, changed) {
+      if (project !== selectedProject) return;
+      serialConfirmRequest = { project, start, token: String(facts.token ?? "") };
+      const items = [`新的起始流水號：${facts.start}`];
+      (Array.isArray(facts.pending) ? facts.pending : []).forEach((item) => {
+        let text = `會清掉 ${item.side} 側尚未確認的那一筆：流水號 ${item.serial}（${flashedText(item.flashed)}）`;
+        if (item.mayReissue) text += "；這一號清掉後沒有作廢，之後可能再配給另一片板子";
+        items.push(text);
+      });
+      const skip = facts.skip;
+      if (skip) {
+        items.push(skip.count === 1
+          ? `會跳過的號：${skip.first}（共 1 個）`
+          : `會跳過 ${skip.count} 個號，最小 ${skip.first}、最大 ${skip.last}`);
+      }
+      serialConfirmFacts.replaceChildren(...items.map((text) => {
+        const line = document.createElement("li");
+        line.textContent = text;
+        return line;
+      }));
+      serialConfirmChanged.hidden = !changed;
+      serialConfirm.hidden = false;
+    }
+
+    async function sendSerialStart(project, start, token) {
+      if (busy || !project) return;
+      busyKind = "serial";
+      setBusy(true);
+      let reachedServer = false;
+      try {
+        const form = new FormData();
+        form.append("project", project);
+        form.append("start", start);
+        form.append("confirm", token);
+        const response = await api("/api/serial-start", { method: "POST", body: form });
+        reachedServer = true;
+        let result = null;
+        try {
+          result = await response.json();
+        } catch (_) { /* non-JSON error body */ }
+        if (!response.ok) throw new Error((result && result.error) || `HTTP ${response.status}`);
+        if (result && result.status === "done" && result.state) {
+          closeSerialConfirm();
+          serialStartInput.value = "";
+          renderState(result.state);
+          showSerialMessage(`起始流水號已設定為 ${start}`, false, project);
+          appendLog(`起始流水號已設定為 ${start}`, "success");
+        } else if (result && result.status === "confirm" && result.confirm) {
+          openSerialConfirm(project, start, result.confirm, token !== "");
+        } else {
+          throw new Error("無法辨識設定起始流水號的回應");
+        }
+      } catch (error) {
+        closeSerialConfirm();
+        const message = reachedServer ? error.message : networkHint(error);
+        showSerialMessage(message, true, project);
+        appendLog(message, "error");
+        if (!reachedServer) {
+          try {
+            await pingServer();
+          } catch (pingError) {
+            markOffline(offlineMessage(pingError, "本機服務已停止"));
+          }
+        }
+      } finally {
+        busyKind = null;
+        setBusy(backendBusy);
+      }
+    }
+
+    serialStartForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const value = serialStartInput.value.trim();
+      if (!/^[0-9]+$/.test(value)) {
+        showSerialMessage("起始流水號必須是十進位的 0 以上整數，請重新輸入", true);
+        return;
+      }
+      closeSerialConfirm();
+      sendSerialStart(selectedProject, value.replace(/^0+(?=[0-9])/, ""), "");
+    });
+
+    serialStartInput.addEventListener("input", closeSerialConfirm);
+
+    serialConfirmButton.addEventListener("click", () => {
+      const request = serialConfirmRequest;
+      if (request) sendSerialStart(request.project, request.start, request.token);
+    });
+
+    serialCancelButton.addEventListener("click", closeSerialConfirm);
 
     function appendLog(message, level = "info") {
       if (!message) return;
@@ -929,6 +1247,7 @@
       renderProjects(state);
       renderNotices(state);
       renderCounts();
+      renderSerials();
       toolStatus.classList.toggle("ready", state.toolReady);
       toolMessage.textContent = state.toolMessage;
       const devMode = state.devMode === true;
@@ -971,15 +1290,16 @@
       detectButton.disabled = busy || !serverOnline;
       applyStationState();
       applyProjectTabState();
+      applySerialButtons();
       refreshFlashButton();
     }
 
     function refreshFlashButton() {
-      flashButton.textContent = !busy ? `開始燒錄 ${selectedSide}`
+      flashButton.textContent = !busy ? `開始燒錄 ${selectedSide}${plannedSerialSuffix()}`
         : busyKind === "flash" ? `正在燒錄 ${selectedSide}${elapsedSuffix("flash")}`
         : busyKind === "install" ? `正在安裝 device 命令${elapsedSuffix("install")}`
         : "工作進行中";
-      flashButton.disabled = busy || !serverOnline || !isHexFile(firmwareInput.files[0]) || inspectPending || inspectBlocked;
+      flashButton.disabled = busy || !serverOnline || !isHexFile(firmwareInput.files[0]) || inspectPending || inspectBlocked || serialNotReady();
     }
 
     function isHexFile(file) {
