@@ -1114,7 +1114,7 @@
       serialMessageProject = project;
       serialStartMessage.className = isError ? "serial-error" : "";
       serialStartMessage.textContent = text;
-      serialStartMessage.hidden = false;
+      serialStartMessage.hidden = project !== selectedProject;
     }
 
     function closeSerialConfirm() {

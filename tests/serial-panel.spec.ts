@@ -622,7 +622,9 @@ test.describe("serial panel", () => {
     await expect(page.locator("#serialStartMessage")).toHaveText("起始流水號已設定為 5");
   });
 
-  test("set start: a confirm that comes back after switching project is not shown", async ({ page }) => {
+  // A state poll already in flight when the request starts clears busy early,
+  // which is the only way the tabs can be clicked while the request is open.
+  async function answerAfterSwitchingProject(page: Page, answer: { status: number; error: string } | { body: object }) {
     await gotoApp(page, {
       projects: [serialProject("proj-a", "專案甲", READY()), serialProject("proj-b", "專案乙", READY())],
     });
@@ -638,12 +640,7 @@ test.describe("serial panel", () => {
     });
     const serialGate = makeGate();
     const requests: SerialRequest[] = [];
-    await routeSerialStart(
-      page,
-      [{ body: confirmBody({ start: 5, skip: { count: 1, first: 1000, last: 1000 }, token: "t" }) }],
-      requests,
-      serialGate.opened,
-    );
+    await routeSerialStart(page, [answer], requests, serialGate.opened);
 
     await page.waitForRequest((request) => request.url().endsWith("/api/state"), { timeout: 8000 });
     await submitStart(page, "5");
@@ -654,9 +651,37 @@ test.describe("serial panel", () => {
     await tab(page, "proj-b").click();
     serialGate.open();
     await expect(page.locator("#serialStartButton")).toBeEnabled();
+  }
+
+  test("set start: a confirm that comes back after switching project is not shown", async ({ page }) => {
+    await answerAfterSwitchingProject(page, {
+      body: confirmBody({ start: 5, skip: { count: 1, first: 1000, last: 1000 }, token: "t" }),
+    });
     expect(await confirmBox(page).isHidden()).toBe(true);
     await tab(page, "proj-a").click();
     expect(await confirmBox(page).isHidden()).toBe(true);
+  });
+
+  test("set start: a done message that comes back after switching project is not shown there", async ({ page }) => {
+    await answerAfterSwitchingProject(page, {
+      body: {
+        status: "done",
+        state: defaultState({
+          projects: [
+            serialProject("proj-a", "專案甲", { ready: true, start: 5, limit: 99999, nextL: 5, nextR: 5 }),
+            serialProject("proj-b", "專案乙", READY()),
+          ],
+        }),
+      },
+    });
+    await expect(page.locator(".log-line.success", { hasText: "起始流水號已設定為 5" })).toHaveCount(1);
+    expect(await page.locator("#serialStartMessage").isHidden()).toBe(true);
+  });
+
+  test("set start: an error that comes back after switching project is not shown there", async ({ page }) => {
+    await answerAfterSwitchingProject(page, { status: 409, error: "重工進行中，不能變更起始流水號" });
+    await expect(page.locator(".log-line.error", { hasText: "重工進行中，不能變更起始流水號" })).toHaveCount(1);
+    expect(await page.locator("#serialStartMessage").isHidden()).toBe(true);
   });
 
   test("set start: leading zeros are dropped from the value sent and the message", async ({ page }) => {
