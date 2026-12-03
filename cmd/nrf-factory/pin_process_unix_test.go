@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,65 +13,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
-
-// fakeNRFUtilSource is a compiled stand-in for nrfutil: -set-nrfutil checks the
-// executable header, which a shell script cannot pass.
-const fakeNRFUtilSource = `package main
-
-import (
-	"fmt"
-	"os"
-	"strings"
-)
-
-func main() {
-	switch args := strings.Join(os.Args[1:], " "); {
-	case args == "--version":
-		fmt.Println("nrfutil 9.9.9-fake")
-	case strings.HasPrefix(args, "device --version"):
-		fmt.Println("nrfutil-device 9.9.9-fake")
-	default:
-		os.Exit(2)
-	}
-}
-`
-
-var (
-	buildFakeOnce sync.Once
-	builtFakePath string
-	buildFakeErr  error
-)
-
-func buildFakeNRFUtil(t *testing.T) string {
-	t.Helper()
-	buildFakeOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "nrf-factory-fake-nrfutil-")
-		if err != nil {
-			buildFakeErr = err
-			return
-		}
-		source := filepath.Join(dir, "fake.go")
-		if err := os.WriteFile(source, []byte(fakeNRFUtilSource), 0o600); err != nil {
-			buildFakeErr = err
-			return
-		}
-		builtFakePath = filepath.Join(dir, "nrfutil")
-		cmd := exec.Command("go", "build", "-o", builtFakePath, source)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			buildFakeErr = errors.New("go build fake nrfutil: " + err.Error() + "\n" + string(out))
-		}
-	})
-	if buildFakeErr != nil {
-		t.Fatal(buildFakeErr)
-	}
-	return builtFakePath
-}
 
 // copyFakeNRFUtil gives each test its own copy, resolved to its real path.
 func copyFakeNRFUtil(t *testing.T) string {
