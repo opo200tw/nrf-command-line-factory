@@ -549,6 +549,32 @@ func TestPairingDefaultRangeIgnoresOtherStations(t *testing.T) {
 	}
 }
 
+// 12 is the new serial of a rework of 11, cancelled and voided with 11 as its
+// old serial, then reworked itself to 1 after the start moved down.
+func TestPairingDefaultRangeKeepsReworkedCancelledNew(t *testing.T) {
+	l := serialFlashSeq(t, serialWithStart(t, 10), "L", 10)
+	l = serialFlashSeq(t, l, "R", 10)
+	l, serial := serialBegin(t, l, "L")
+	l, err := l.abandonPending("L", serialTestNow)
+	if err != nil || serial != 11 {
+		t.Fatalf("abandon %d: %v", serial, err)
+	}
+	l = serialCancelRework(t, l, 11, 12, "L")
+	if l, err = l.setStart(1, serialTestLimit); err != nil {
+		t.Fatal(err)
+	}
+	if l, serial, err = l.startRework(12, serialTestLimit); err != nil || serial != 1 {
+		t.Fatalf("startRework(12) = %d, %v; want 1", serial, err)
+	}
+	l = serialFlashSeq(t, l, "L", 1)
+	if v := l.Void[12]; v.From == nil || *v.From != 11 || len(v.Replacements) != 1 || v.Replacements[0] != 1 {
+		t.Fatalf("void[12] = %+v", v)
+	}
+	if d := pairingMustDefault(t, l, serialTestLimit); d != (pairingDefault{From: 1, To: 12, Top: 12}) {
+		t.Errorf("default range %+v, want 1-12", d)
+	}
+}
+
 func TestPairingDefaultRangeTruncated(t *testing.T) {
 	l := pairingPairsLedger(t, 2)
 	at := serialTime(serialTestNow)

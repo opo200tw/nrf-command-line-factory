@@ -254,13 +254,14 @@ func (r *pairingReport) add(from, to uint64, e pairingEntry) {
 
 // Serials from other stations, which come in as adopted chip serials or as
 // the old serial of a rework, can lie far above this station's, so they do
-// not stretch the default range.
+// not stretch the default range. A void serial with a From was handed out here
+// as a rework's new serial, even if a later rework replaced it.
 func (l serialLedger) handedOut(serial uint64, replacements map[uint64]bool) bool {
 	d := l.Done[serial]
 	v, voided := l.Void[serial]
 	return d.L != nil && !strings.Contains(d.Chip, "L") || d.R != nil && !strings.Contains(d.Chip, "R") ||
 		l.pendingSerial(serial) || l.Rework != nil && l.Rework.New == serial ||
-		voided && len(v.Replacements) == 0 || replacements[serial]
+		voided && (len(v.Replacements) == 0 || v.From != nil) || replacements[serial]
 }
 
 func (l serialLedger) pairingDefaultRange(limit uint64) (pairingDefault, bool, error) {
