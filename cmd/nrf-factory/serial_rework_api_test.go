@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -210,13 +211,13 @@ func TestReworkScenarioThroughAPI(t *testing.T) {
 		t.Fatalf("R after 120 = %+v", last)
 	}
 
-	if code, body := setStartConfirmed(t, h, "200"); code != http.StatusOK || !strings.Contains(body, `"status":"set"`) {
+	if code, body := setStartConfirmed(t, h, "200"); code != http.StatusOK || !strings.Contains(body, `"status":"done"`) {
 		t.Fatalf("start 200 = %d %s", code, body)
 	}
 	if l := e.diskLedger(); serialNext(t, l, "L") != 200 {
 		t.Fatalf("after start 200 = %s", serialMustJSON(t, l))
 	}
-	if code, body := setStartConfirmed(t, h, "1"); code != http.StatusOK || !strings.Contains(body, `"status":"set"`) {
+	if code, body := setStartConfirmed(t, h, "1"); code != http.StatusOK || !strings.Contains(body, `"status":"done"`) {
 		t.Fatalf("start back to 1 = %d %s", code, body)
 	}
 	l = e.diskLedger()
@@ -345,7 +346,7 @@ func TestReworkRefusedWhilePending(t *testing.T) {
 	before := e.disk()
 	for _, token := range []string{"", "x"} {
 		code, _, body := serialAction[reworkStartConfirm](t, h, reworkStartPath, reworkForm(identityTestID, 2, token))
-		if code != http.StatusConflict || !strings.Contains(body, "R 側流水號 4 上一筆沒有完成，不能開始重工；請先完成那一片或放棄那一筆") {
+		if code != http.StatusConflict || errorText(t, body) != "R 側流水號 4 上一筆沒有完成，不能開始重工；請先完成那一片或放棄那一筆" {
 			t.Fatalf("rework with a pending = %d %s", code, body)
 		}
 	}
@@ -357,7 +358,8 @@ func TestAbandonReworkNewCancelsRework(t *testing.T) {
 	startReworkConfirmed(t, h, 2)
 	e.flashFails("L", e.record(2, "L"))
 	facts := askAbandon(t, h, "L")
-	if facts.Side != "L" || facts.Serial != 4 || !facts.Flashed || !facts.CancelsRework || facts.OtherPending || facts.OtherDone {
+	if facts.Side != "L" || facts.Serial != 4 || !facts.Flashed || !facts.CancelsRework || facts.OtherPending || facts.OtherDone ||
+		facts.ReworkOld == nil || *facts.ReworkOld != 2 || facts.ReworkOldVoid == nil || *facts.ReworkOldVoid {
 		t.Fatalf("facts = %+v", facts)
 	}
 	state := answerDone[serialAbandonConfirm](t, h, abandonPath, abandonForm(identityTestID, "L", facts.Token))
@@ -376,7 +378,7 @@ func TestAbandonClearsOtherSideOfTheSameSerial(t *testing.T) {
 	l, _ = serialBegin(t, l, "R")
 	e.seed(l)
 	facts := askAbandon(t, h, "R")
-	if facts.Serial != 4 || facts.Flashed || facts.CancelsRework || !facts.OtherPending || !facts.OtherFlashed || facts.OtherDone {
+	if facts.Serial != 4 || facts.Flashed || facts.CancelsRework || !facts.OtherPending || !facts.OtherFlashed || facts.OtherDone || facts.ReworkOld != nil || facts.ReworkOldVoid != nil {
 		t.Fatalf("facts = %+v", facts)
 	}
 	answerDone[serialAbandonConfirm](t, h, abandonPath, abandonForm(identityTestID, "R", facts.Token))
@@ -390,7 +392,7 @@ func TestReworkOnlyOneAtATime(t *testing.T) {
 	startReworkConfirmed(t, h, 2)
 	before := e.disk()
 	code, _, body := serialAction[reworkStartConfirm](t, h, reworkStartPath, reworkForm(identityTestID, 3, ""))
-	if code != http.StatusConflict || !strings.Contains(body, "重工進行中（舊號 2、新號 4），同時只能有一個重工") {
+	if code != http.StatusConflict || errorText(t, body) != "重工進行中（舊號 2、新號 4），同時只能有一個重工；請先完成或取消這一個" {
 		t.Fatalf("second rework = %d %s", code, body)
 	}
 	e.unchanged(before, "a second rework")
@@ -499,6 +501,152 @@ func TestSerialActionConfirmBindsFacts(t *testing.T) {
 		}
 		e.unchanged(before, "a stale answer")
 	})
+
+	for _, c := range []struct {
+		name   string
+		old    uint64
+		change func(t *testing.T, l serialLedger) serialLedger
+		want   func(f reworkStartConfirm) bool
+	}{
+		{"rework start after R finished the old serial", 4,
+			func(t *testing.T, l serialLedger) serialLedger { l, _ = serialFlash(t, l, "R"); return l },
+			func(f reworkStartConfirm) bool { return f.OldDoneL && f.OldDoneR && !f.OldVoid && !f.OldHeld }},
+		{"rework start after L finished the old serial", 11,
+			func(t *testing.T, l serialLedger) serialLedger { l, _ = serialFlash(t, l, "L"); return l },
+			func(f reworkStartConfirm) bool { return f.OldDoneL && !f.OldDoneR && !f.OldVoid && !f.OldHeld }},
+		{"rework start after the old serial was voided", 4,
+			func(t *testing.T, l serialLedger) serialLedger {
+				l, _ = serialBegin(t, l, "R")
+				l, err := l.abandonPending("R", serialTestNow)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return l
+			},
+			func(f reworkStartConfirm) bool { return f.OldDoneL && !f.OldDoneR && f.OldVoid && !f.OldHeld }},
+		{"rework start after the old serial was reserved", 5000,
+			func(t *testing.T, l serialLedger) serialLedger { return serialReserve(t, l, "L", 5000) },
+			func(f reworkStartConfirm) bool { return f.OldHeld && !f.OldUnrecorded && !f.OldDoneL && !f.OldVoid }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newIdentityEnv(t, false)
+			e.seed(serialTenAndThree(t))
+			h := e.handler()
+			asked := askReworkStart(t, h, c.old)
+			e.seed(c.change(t, e.ledger()))
+			before := e.disk()
+			code, again, body := serialAction[reworkStartConfirm](t, h, reworkStartPath, reworkForm(identityTestID, c.old, asked.Token))
+			if code != http.StatusOK || again.Status != "confirm" || again.Confirm.New != asked.New || again.Confirm.Token == asked.Token || !c.want(*again.Confirm) {
+				t.Fatalf("asked %+v, stale answer = %d %s", asked, code, body)
+			}
+			e.unchanged(before, "a stale answer")
+		})
+	}
+
+	t.Run("abandon after the other side began the same serial", func(t *testing.T) {
+		e, h := reworkEnv(t)
+		l, serial := identityPendingFlashed(t, e.ledger(), "L", "讀回未完成")
+		e.seed(l)
+		asked := askAbandon(t, h, "L")
+		l, _ = serialBegin(t, e.ledger(), "R")
+		e.seed(l)
+		before := e.disk()
+		code, again, body := serialAction[serialAbandonConfirm](t, h, abandonPath, abandonForm(identityTestID, "L", asked.Token))
+		if code != http.StatusOK || again.Status != "confirm" || !again.Confirm.OtherPending || again.Confirm.OtherFlashed {
+			t.Fatalf("stale answer = %d %s", code, body)
+		}
+		e.sp().markFlashed("R", serial)
+		code, third, body := serialAction[serialAbandonConfirm](t, h, abandonPath, abandonForm(identityTestID, "L", again.Confirm.Token))
+		if code != http.StatusOK || third.Status != "confirm" || !third.Confirm.OtherPending || !third.Confirm.OtherFlashed {
+			t.Fatalf("answer before the other side was flashed = %d %s", code, body)
+		}
+		e.unchanged(before, "a stale answer")
+	})
+	t.Run("rework cancel after the other side began the new serial", func(t *testing.T) {
+		e, h := reworkEnv(t)
+		startReworkConfirmed(t, h, 2)
+		e.flashBoard("L", 2)
+		asked := askReworkCancel(t, h)
+		if !asked.DoneL || !asked.VoidsNew || asked.Pending != nil {
+			t.Fatalf("facts = %+v", asked)
+		}
+		l, serial := serialBegin(t, e.ledger(), "R")
+		e.seed(l)
+		before := e.disk()
+		code, again, body := serialAction[reworkCancelConfirm](t, h, reworkCancelPath, cancelForm(identityTestID, asked.Token))
+		if code != http.StatusOK || again.Status != "confirm" || !slices.Equal(again.Confirm.Pending, []serialActionPending{{Side: "R"}}) {
+			t.Fatalf("stale answer = %d %s", code, body)
+		}
+		e.sp().markFlashed("R", serial)
+		code, third, body := serialAction[reworkCancelConfirm](t, h, reworkCancelPath, cancelForm(identityTestID, again.Confirm.Token))
+		if code != http.StatusOK || third.Status != "confirm" || !slices.Equal(third.Confirm.Pending, []serialActionPending{{Side: "R", Flashed: true}}) {
+			t.Fatalf("answer before the new serial was flashed = %d %s", code, body)
+		}
+		e.unchanged(before, "a stale answer")
+	})
+}
+
+func serialTenAndThree(t *testing.T) serialLedger {
+	t.Helper()
+	l := serialWithStart(t, 1)
+	for range 10 {
+		l, _ = serialFlash(t, l, "L")
+	}
+	for range 3 {
+		l, _ = serialFlash(t, l, "R")
+	}
+	return l
+}
+
+var englishWord = regexp.MustCompile(`(?i)serial|ledger|pending|rework|flash|must|in progress`)
+
+func errorText(t *testing.T, body string) string {
+	t.Helper()
+	var v struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &v); err != nil {
+		t.Fatalf("body %q: %v", body, err)
+	}
+	if strings.TrimSpace(v.Error) != v.Error || englishWord.MatchString(v.Error) {
+		t.Errorf("refusal message %q", v.Error)
+	}
+	return v.Error
+}
+
+func TestAbandonReworkNewReportsVoidOld(t *testing.T) {
+	e, h := reworkEnv(t)
+	l, _ := serialBegin(t, e.ledger(), "L")
+	l, err := l.abandonPending("L", serialTestNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, _, err = l.startRework(4, serialTestLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, _ = identityPendingFlashed(t, l, "L", "讀回未完成")
+	e.seed(l)
+	facts := askAbandon(t, h, "L")
+	if facts.Serial != 5 || !facts.CancelsRework || facts.ReworkOld == nil || *facts.ReworkOld != 4 || facts.ReworkOldVoid == nil || !*facts.ReworkOldVoid {
+		t.Fatalf("facts = %+v", facts)
+	}
+}
+
+func TestReworkStartHeldOld(t *testing.T) {
+	e := newIdentityEnv(t, false)
+	e.seed(serialReserve(t, serialTenAndThree(t), "R", 5000))
+	h := e.handler()
+	facts, _ := startReworkConfirmed(t, h, 5000)
+	if facts.New != 11 || !facts.OldHeld || facts.OldUnrecorded || facts.OldDoneL || facts.OldDoneR || facts.OldVoid {
+		t.Fatalf("facts = %+v", facts)
+	}
+	if last := e.flashBoard("R", 5000); last.Message != "R 側燒錄成功，流水號 11" {
+		t.Fatalf("rework R = %+v", last)
+	}
+	if l := e.diskLedger(); !l.voided(5000) || l.heldOn(5000, "R") {
+		t.Fatalf("after the first side = %s", serialMustJSON(t, l))
+	}
 }
 
 func TestSerialActionConfirmInQueryIgnored(t *testing.T) {
@@ -568,6 +716,9 @@ func TestSerialActionRequests(t *testing.T) {
 		if code != c.code || !strings.Contains(body, c.want) {
 			t.Errorf("%s = %d %s", c.name, code, body)
 		}
+		if code != http.StatusMethodNotAllowed {
+			errorText(t, body)
+		}
 	}
 	e.unchanged(before, "a refused request")
 }
@@ -576,7 +727,7 @@ func TestSerialActionLedgerRefusals(t *testing.T) {
 	t.Run("start serial unset", func(t *testing.T) {
 		e := newIdentityEnv(t, false)
 		code, _, body := serialAction[reworkStartConfirm](t, e.handler(), reworkStartPath, reworkForm(identityTestID, 2, ""))
-		if code != http.StatusConflict || !strings.Contains(body, "尚未設定起始流水號，請先設定後再開始重工") || e.disk() != nil {
+		if code != http.StatusConflict || errorText(t, body) != "尚未設定起始流水號，請先設定後再開始重工" || e.disk() != nil {
 			t.Fatalf("rework without a start = %d %s", code, body)
 		}
 	})
@@ -587,7 +738,7 @@ func TestSerialActionLedgerRefusals(t *testing.T) {
 		e.seed(l)
 		before := e.disk()
 		code, _, body := serialAction[reworkStartConfirm](t, e.handler(), reworkStartPath, reworkForm(identityTestID, 2, ""))
-		if code != http.StatusConflict || !strings.Contains(body, "流水號已用盡（上限 16777215），無法配發重工的新號") {
+		if code != http.StatusConflict || errorText(t, body) != "流水號已用盡（上限 16777215），無法配發重工的新號" {
 			t.Fatalf("rework with no serial left = %d %s", code, body)
 		}
 		e.unchanged(before, "a rework with no serial left")

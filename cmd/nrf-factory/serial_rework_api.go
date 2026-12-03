@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-var errSerialActionConfirm = errors.New("需要確認")
-
 func serialConfirmToken(normalized string) string {
 	sum := sha256.Sum256([]byte(normalized))
 	return hex.EncodeToString(sum[:8])
@@ -24,12 +22,28 @@ type serialActionResponse[T any] struct {
 	State   *snapshot `json:"state,omitempty"`
 }
 
+// serialRefusal is built while the ledger lock is held, so its message
+// describes the same ledger the refused event saw.
+type serialRefusal struct {
+	code    int
+	message string
+}
+
+func (r *serialRefusal) Error() string {
+	return r.message
+}
+
+func refused(code int, message string) error {
+	return &serialRefusal{code: code, message: message}
+}
+
 type reworkStartConfirm struct {
 	Old           uint64 `json:"old"`
 	New           uint64 `json:"new"`
 	OldDoneL      bool   `json:"oldDoneL"`
 	OldDoneR      bool   `json:"oldDoneR"`
 	OldVoid       bool   `json:"oldVoid"`
+	OldHeld       bool   `json:"oldHeld"`
 	OldUnrecorded bool   `json:"oldUnrecorded"`
 	Token         string `json:"token"`
 }
@@ -51,14 +65,16 @@ type reworkCancelConfirm struct {
 }
 
 type serialAbandonConfirm struct {
-	Side          string `json:"side"`
-	Serial        uint64 `json:"serial"`
-	Flashed       bool   `json:"flashed"`
-	CancelsRework bool   `json:"cancelsRework"`
-	OtherPending  bool   `json:"otherPending"`
-	OtherFlashed  bool   `json:"otherFlashed"`
-	OtherDone     bool   `json:"otherDone"`
-	Token         string `json:"token"`
+	Side          string  `json:"side"`
+	Serial        uint64  `json:"serial"`
+	Flashed       bool    `json:"flashed"`
+	CancelsRework bool    `json:"cancelsRework"`
+	ReworkOld     *uint64 `json:"reworkOld,omitempty"`
+	ReworkOldVoid *bool   `json:"reworkOldVoid,omitempty"`
+	OtherPending  bool    `json:"otherPending"`
+	OtherFlashed  bool    `json:"otherFlashed"`
+	OtherDone     bool    `json:"otherDone"`
+	Token         string  `json:"token"`
 }
 
 func otherSerialSide(side string) string {
@@ -86,8 +102,9 @@ func pendingSides(l serialLedger) string {
 
 // The question and the answer are compared under the same lock as the save,
 // so a token for facts that have changed since is asked again instead of
-// applied. The in-process flashed marks of a serial voided here are kept: the
-// serial may still be on a board.
+// applied. The in-process flashed marks of a serial voided here are left in
+// place and never read again: voiding cannot be undone, and a void serial is
+// never taken or adopted again.
 func (sp *serialProject) confirmed(token string, plan func(l serialLedger) (serialLedger, string, error)) (serialLedger, error) {
 	return sp.apply(false, func(l serialLedger) (serialLedger, error) {
 		next, want, err := plan(l)
@@ -95,13 +112,13 @@ func (sp *serialProject) confirmed(token string, plan func(l serialLedger) (seri
 			return l, err
 		}
 		if token != want {
-			return l, errSerialActionConfirm
+			return l, errSerialConfirm
 		}
 		return next, nil
 	})
 }
 
-func (a *app) serialActionForm(w http.ResponseWriter, r *http.Request, fields ...string) (projectCounts, bool) {
+func (a *app) serialActionForm(w http.ResponseWriter, r *http.Request, noIdentity string, fields ...string) (projectCounts, bool) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -116,7 +133,8 @@ func (a *app) serialActionForm(w http.ResponseWriter, r *http.Request, fields ..
 		writeError(w, http.StatusBadRequest, "請求格式錯誤")
 		return projectCounts{}, false
 	}
-	for _, key := range append([]string{"project", "confirm"}, fields...) {
+	keys := append(append([]string{"project"}, fields...), "confirm")
+	for _, key := range keys {
 		if len(r.PostForm[key]) > 1 {
 			writeError(w, http.StatusBadRequest, "欄位 "+key+" 重複")
 			return projectCounts{}, false
@@ -128,7 +146,7 @@ func (a *app) serialActionForm(w http.ResponseWriter, r *http.Request, fields ..
 		return projectCounts{}, false
 	}
 	if target.identity == nil {
-		writeError(w, http.StatusBadRequest, "此專案沒有裝置識別設定，不使用流水號")
+		writeError(w, http.StatusBadRequest, noIdentity)
 		return projectCounts{}, false
 	}
 	return target, true
@@ -136,7 +154,7 @@ func (a *app) serialActionForm(w http.ResponseWriter, r *http.Request, fields ..
 
 // Busy is held for the whole check and save, as for the start serial, so no
 // flash can begin between them.
-func runSerialAction[T any](a *app, w http.ResponseWriter, target projectCounts, what string, act func(sp *serialProject, facts **T) error, refuse func(sp *serialProject, l serialLedger, err error) (int, string)) {
+func runSerialAction[T any](a *app, w http.ResponseWriter, target projectCounts, what string, act func(sp *serialProject, facts **T) error) {
 	sp := a.serialProject(target.id)
 	if sp == nil {
 		writeError(w, http.StatusConflict, "配號紀錄沒有開啟，無法"+what)
@@ -152,24 +170,24 @@ func runSerialAction[T any](a *app, w http.ResponseWriter, target projectCounts,
 		defer a.clearBusy(gen)
 		return act(sp, &facts)
 	}()
+	var refusal *serialRefusal
 	switch {
-	case errors.Is(err, errSerialActionConfirm):
+	case errors.Is(err, errSerialConfirm):
 		writeJSON(w, http.StatusOK, serialActionResponse[T]{Status: "confirm", Confirm: facts})
+	case errors.As(err, &refusal):
+		writeError(w, refusal.code, refusal.message)
 	case err != nil:
-		l, _ := sp.current()
-		code, message := refuse(sp, l, err)
-		if message == "" {
-			code, message = http.StatusConflict, "無法"+what+"："+err.Error()
-		}
-		writeError(w, code, message)
+		writeError(w, http.StatusConflict, "無法"+what+"："+err.Error())
 	default:
 		state := a.currentSnapshot()
 		writeJSON(w, http.StatusOK, serialActionResponse[T]{Status: "done", State: &state})
 	}
 }
 
+const serialNoIdentity = "此專案沒有裝置識別設定，不使用流水號"
+
 func (a *app) handleReworkStart(w http.ResponseWriter, r *http.Request) {
-	target, ok := a.serialActionForm(w, r, "old")
+	target, ok := a.serialActionForm(w, r, serialNoIdentity, "old")
 	if !ok {
 		return
 	}
@@ -181,40 +199,37 @@ func (a *app) handleReworkStart(w http.ResponseWriter, r *http.Request) {
 	token := r.PostFormValue("confirm")
 	runSerialAction(a, w, target, "開始重工", func(sp *serialProject, facts **reworkStartConfirm) error {
 		_, err := sp.confirmed(token, func(l serialLedger) (serialLedger, string, error) {
-			if old > serialLimit(sp.limit) {
-				return l, "", errSerialOutOfRange
+			limit := serialLimit(sp.limit)
+			if old > limit {
+				return l, "", refused(http.StatusBadRequest, fmt.Sprintf("舊流水號超出上限 %d", limit))
 			}
 			next, serial, err := l.startRework(old, sp.limit)
-			if err != nil {
+			switch {
+			case errors.Is(err, errSerialReworkActive):
+				return l, "", refused(http.StatusConflict, fmt.Sprintf("重工進行中（舊號 %d、新號 %d），同時只能有一個重工；請先完成或取消這一個", l.Rework.Old, l.Rework.New))
+			case errors.Is(err, errSerialPendingActive):
+				return l, "", refused(http.StatusConflict, pendingSides(l)+" 上一筆沒有完成，不能開始重工；請先完成那一片或放棄那一筆")
+			case errors.Is(err, errSerialStartUnset):
+				return l, "", refused(http.StatusConflict, "尚未設定起始流水號，請先設定後再開始重工")
+			case errors.Is(err, errSerialsExhausted):
+				return l, "", refused(http.StatusConflict, fmt.Sprintf("流水號已用盡（上限 %d），無法配發重工的新號", limit))
+			case err != nil:
 				return l, "", err
 			}
-			f := &reworkStartConfirm{Old: old, New: serial, OldDoneL: l.doneOn(old, "L"), OldDoneR: l.doneOn(old, "R"), OldVoid: l.voided(old)}
-			f.OldUnrecorded = !f.OldDoneL && !f.OldDoneR && !f.OldVoid
-			f.Token = serialConfirmToken(fmt.Sprintf("action=rework-start;project=%s;old=%d;new=%d;doneL=%t;doneR=%t;void=%t;unrecorded=%t",
-				sp.id, f.Old, f.New, f.OldDoneL, f.OldDoneR, f.OldVoid, f.OldUnrecorded))
+			_, held := l.Hold[old]
+			f := &reworkStartConfirm{Old: old, New: serial, OldDoneL: l.doneOn(old, "L"), OldDoneR: l.doneOn(old, "R"), OldVoid: l.voided(old), OldHeld: held}
+			f.OldUnrecorded = !f.OldDoneL && !f.OldDoneR && !f.OldVoid && !f.OldHeld
+			f.Token = serialConfirmToken(fmt.Sprintf("action=rework-start;project=%s;old=%d;new=%d;doneL=%t;doneR=%t;void=%t;held=%t",
+				sp.id, f.Old, f.New, f.OldDoneL, f.OldDoneR, f.OldVoid, f.OldHeld))
 			*facts = f
 			return next, f.Token, nil
 		})
 		return err
-	}, func(sp *serialProject, l serialLedger, err error) (int, string) {
-		switch {
-		case errors.Is(err, errSerialOutOfRange):
-			return http.StatusBadRequest, fmt.Sprintf("舊流水號超出上限 %d", serialLimit(sp.limit))
-		case errors.Is(err, errSerialReworkActive) && l.Rework != nil:
-			return http.StatusConflict, fmt.Sprintf("重工進行中（舊號 %d、新號 %d），同時只能有一個重工；請先完成或取消這一個", l.Rework.Old, l.Rework.New)
-		case errors.Is(err, errSerialPendingActive):
-			return http.StatusConflict, pendingSides(l) + " 上一筆沒有完成，不能開始重工；請先完成那一片或放棄那一筆"
-		case errors.Is(err, errSerialStartUnset):
-			return http.StatusConflict, "尚未設定起始流水號，請先設定後再開始重工"
-		case errors.Is(err, errSerialsExhausted):
-			return http.StatusConflict, fmt.Sprintf("流水號已用盡（上限 %d），無法配發重工的新號", serialLimit(sp.limit))
-		}
-		return 0, ""
 	})
 }
 
 func (a *app) handleReworkCancel(w http.ResponseWriter, r *http.Request) {
-	target, ok := a.serialActionForm(w, r)
+	target, ok := a.serialActionForm(w, r, serialNoIdentity)
 	if !ok {
 		return
 	}
@@ -222,7 +237,10 @@ func (a *app) handleReworkCancel(w http.ResponseWriter, r *http.Request) {
 	runSerialAction(a, w, target, "取消重工", func(sp *serialProject, facts **reworkCancelConfirm) error {
 		_, err := sp.confirmed(token, func(l serialLedger) (serialLedger, string, error) {
 			next, err := l.cancelRework(time.Now())
-			if err != nil {
+			switch {
+			case errors.Is(err, errSerialNoRework):
+				return l, "", refused(http.StatusConflict, "沒有進行中的重工")
+			case err != nil:
 				return l, "", err
 			}
 			rw := l.Rework
@@ -241,16 +259,11 @@ func (a *app) handleReworkCancel(w http.ResponseWriter, r *http.Request) {
 			return next, f.Token, nil
 		})
 		return err
-	}, func(_ *serialProject, _ serialLedger, err error) (int, string) {
-		if errors.Is(err, errSerialNoRework) {
-			return http.StatusConflict, "沒有進行中的重工"
-		}
-		return 0, ""
 	})
 }
 
 func (a *app) handleSerialAbandon(w http.ResponseWriter, r *http.Request) {
-	target, ok := a.serialActionForm(w, r, "side")
+	target, ok := a.serialActionForm(w, r, serialNoIdentity, "side")
 	if !ok {
 		return
 	}
@@ -263,7 +276,10 @@ func (a *app) handleSerialAbandon(w http.ResponseWriter, r *http.Request) {
 	runSerialAction(a, w, target, "放棄這一筆", func(sp *serialProject, facts **serialAbandonConfirm) error {
 		_, err := sp.confirmed(token, func(l serialLedger) (serialLedger, string, error) {
 			next, err := l.abandonPending(side, time.Now())
-			if err != nil {
+			switch {
+			case errors.Is(err, errSerialNotPending):
+				return l, "", refused(http.StatusConflict, side+" 側沒有尚未確認的那一筆")
+			case err != nil:
 				return l, "", err
 			}
 			p, _, flashed := sp.pendingFlashedLocked(l, side)
@@ -272,16 +288,18 @@ func (a *app) handleSerialAbandon(w http.ResponseWriter, r *http.Request) {
 			if q, has, otherFlashed := sp.pendingFlashedLocked(l, other); has && q.Serial == p.Serial {
 				f.OtherPending, f.OtherFlashed = true, otherFlashed
 			}
-			f.Token = serialConfirmToken(fmt.Sprintf("action=abandon;project=%s;side=%s;serial=%d;flashed=%t;cancelsRework=%t;otherPending=%t;otherFlashed=%t;otherDone=%t",
-				sp.id, f.Side, f.Serial, f.Flashed, f.CancelsRework, f.OtherPending, f.OtherFlashed, f.OtherDone))
+			var b strings.Builder
+			fmt.Fprintf(&b, "action=abandon;project=%s;side=%s;serial=%d;flashed=%t;cancelsRework=%t;otherPending=%t;otherFlashed=%t;otherDone=%t",
+				sp.id, f.Side, f.Serial, f.Flashed, f.CancelsRework, f.OtherPending, f.OtherFlashed, f.OtherDone)
+			if f.CancelsRework {
+				old, oldVoid := l.Rework.Old, l.voided(l.Rework.Old)
+				f.ReworkOld, f.ReworkOldVoid = &old, &oldVoid
+				fmt.Fprintf(&b, ";reworkOld=%d:%t", old, oldVoid)
+			}
+			f.Token = serialConfirmToken(b.String())
 			*facts = f
 			return next, f.Token, nil
 		})
 		return err
-	}, func(_ *serialProject, _ serialLedger, err error) (int, string) {
-		if errors.Is(err, errSerialNotPending) {
-			return http.StatusConflict, side + " 側沒有尚未確認的那一筆"
-		}
-		return 0, ""
 	})
 }
