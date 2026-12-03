@@ -174,8 +174,11 @@ func checkNRFUtilPackage(path, want string) nrfutilPackage {
 		return nrfutilPackage{path: path}
 	}
 	rejected := nrfutilPackage{path: path, state: nrfutilPackageRejected}
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil {
 		return rejected
+	}
+	if !info.Mode().IsRegular() {
+		return nrfutilPackage{path: path}
 	}
 	sum, err := hashFile(path)
 	if err != nil || (want != "" && sum != want) {
@@ -265,11 +268,17 @@ func writeReadyMarker(path string, marker nrfutilReadyMarker) error {
 	return nil
 }
 
-// nrfutilEnv is the install directory and bootstrap path a child nrfutil gets.
-// The zero value passes the program's own environment through unchanged, as
-// developer mode does.
+// The zero value is rejected: an env left unset by a failed check must not run
+// nrfutil, and only developer mode deliberately passes the environment through.
 type nrfutilEnv struct {
 	home, bootstrap string
+	passthrough     bool
+}
+
+var errNRFUtilEnvInvalid = errors.New("nrfutil environment was not set up by the install flow")
+
+func passthroughNRFUtilEnv() nrfutilEnv {
+	return nrfutilEnv{passthrough: true}
 }
 
 // newNRFUtilEnv never leaves the bootstrap variable empty: without a verified
@@ -286,9 +295,15 @@ func newNRFUtilEnv(root, home string, core nrfutilPackage) (nrfutilEnv, error) {
 	return nrfutilEnv{home: home, bootstrap: absent}, nil
 }
 
-func nrfutilEnviron(base []string, env nrfutilEnv) []string {
-	if env.home == "" {
-		return base
+func nrfutilEnviron(base []string, env nrfutilEnv) ([]string, error) {
+	if env.passthrough {
+		if env.home != "" || env.bootstrap != "" {
+			return nil, errNRFUtilEnvInvalid
+		}
+		return base, nil
+	}
+	if env.home == "" || env.bootstrap == "" {
+		return nil, errNRFUtilEnvInvalid
 	}
 	environ := make([]string, 0, len(base)+2)
 	for _, entry := range base {
@@ -298,7 +313,7 @@ func nrfutilEnviron(base []string, env nrfutilEnv) []string {
 		}
 		environ = append(environ, entry)
 	}
-	return append(environ, "NRFUTIL_HOME="+env.home, "NRFUTIL_BOOTSTRAP_TARBALL_PATH="+env.bootstrap)
+	return append(environ, "NRFUTIL_HOME="+env.home, "NRFUTIL_BOOTSTRAP_TARBALL_PATH="+env.bootstrap), nil
 }
 
 func envKeyEqual(a, b string) bool {
@@ -308,13 +323,17 @@ func envKeyEqual(a, b string) bool {
 	return a == b
 }
 
-func nrfutilCommand(ctx context.Context, command string, base []string, env nrfutilEnv, args ...string) *exec.Cmd {
+func nrfutilCommand(ctx context.Context, command string, base []string, env nrfutilEnv, args ...string) (*exec.Cmd, error) {
+	environ, err := nrfutilEnviron(base, env)
+	if err != nil {
+		return nil, err
+	}
 	cmd := exec.CommandContext(ctx, command, args...)
-	cmd.Env = nrfutilEnviron(base, env)
+	cmd.Env = environ
 	isolateCommand(cmd)
 	cmd.Cancel = func() error { return killCommandTree(cmd) }
 	cmd.WaitDelay = probeWaitDelay
-	return cmd
+	return cmd, nil
 }
 
 type nrfutilRun struct {
@@ -347,11 +366,14 @@ func runNRFUtil(ctx context.Context, timeout time.Duration, command string, base
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	cmd := nrfutilCommand(ctx, command, base, env, args...)
+	cmd, err := nrfutilCommand(ctx, command, base, env, args...)
+	if err != nil {
+		return nrfutilRun{args: args, err: err}
+	}
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
-	err := cmd.Run()
+	err = cmd.Run()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		killExitedCommandTree(cmd)
 		if ctx.Err() == nil {
@@ -381,7 +403,24 @@ type nrfutilVersionResult struct {
 	version string
 }
 
-var versionNumberRe = regexp.MustCompile(`\d+\.\d+\.\d+`)
+// nrfutilVersionToken takes the whole word after the name, so 8.2.0-rc1 or
+// 8.2.01 never compares equal to 8.2.0.
+func nrfutilVersionToken(line string) string {
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		return ""
+	}
+	return fields[1]
+}
+
+func firstNonEmptyLine(output string) string {
+	for _, line := range strings.FieldsFunc(output, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return ""
+}
 
 // classifyNRFUtilVersion treats a timeout as "cannot run", never as missing:
 // reinstalling on a timeout would make a slow station reinstall on every start.
@@ -390,7 +429,7 @@ func classifyNRFUtilVersion(run nrfutilRun, pattern *regexp.Regexp, want string,
 		return nrfutilVersionResult{}
 	}
 	if run.err != nil {
-		if device && run.exitCode > 0 && strings.Contains(run.output, nrfutilDeviceMissingText) {
+		if device && run.exitCode > 0 && strings.HasPrefix(firstNonEmptyLine(run.output), nrfutilDeviceMissingText) {
 			return nrfutilVersionResult{class: nrfutilDeviceMissing}
 		}
 		return nrfutilVersionResult{}
@@ -399,7 +438,7 @@ func classifyNRFUtilVersion(run nrfutilRun, pattern *regexp.Regexp, want string,
 	if !ok {
 		return nrfutilVersionResult{}
 	}
-	version := versionNumberRe.FindString(line)
+	version := nrfutilVersionToken(line)
 	class := nrfutilVersionMismatch
 	if version == want {
 		class = nrfutilVersionMatch
@@ -462,6 +501,7 @@ type nrfutilInstallOptions struct {
 	verifyTimeout  time.Duration
 	lockPoll       time.Duration
 	removeAll      func(string) error
+	syncTree       func(string) error
 	removeAttempts int
 	removeDelay    time.Duration
 }
@@ -482,6 +522,7 @@ func defaultNRFUtilInstallOptions(command string, corePackageSHA256, devicePacka
 		verifyTimeout:       nrfutilVerifyTimeout,
 		lockPoll:            nrfutilLockPoll,
 		removeAll:           os.RemoveAll,
+		syncTree:            syncNRFUtilTree,
 		removeAttempts:      nrfutilRemoveAttempts,
 		removeDelay:         nrfutilRemoveDelay,
 	}
@@ -520,18 +561,13 @@ func (o nrfutilInstallOptions) ensure(parent context.Context) nrfutilInstallResu
 		o.logf("%s", logSafe(nrfutilStateDirUnavailableText+err.Error()))
 		return nrfutilFailed(nrfutilFailStateDir, nrfutilStateDirUnavailableText+err.Error())
 	}
-	result := o.lockedCheckAndInstall(ctx, root)
+	lock, result := o.lock(ctx, root)
+	if lock != nil {
+		result = o.checkAndInstall(ctx, root)
+		unlockNRFUtilHome(lock)
+	}
 	result.home = filepath.Join(root, o.versions.dirName())
 	return result
-}
-
-func (o nrfutilInstallOptions) lockedCheckAndInstall(ctx context.Context, root string) nrfutilInstallResult {
-	lock, failed := o.lock(ctx, root)
-	if lock == nil {
-		return failed
-	}
-	defer unlockNRFUtilHome(lock)
-	return o.checkAndInstall(ctx, root)
 }
 
 func (o nrfutilInstallOptions) lock(ctx context.Context, root string) (*os.File, nrfutilInstallResult) {
@@ -609,7 +645,7 @@ func (o nrfutilInstallOptions) checkAndInstall(ctx context.Context, root string)
 	if !packages.bothOK() {
 		return nrfutilFailed(nrfutilFailPackageMissing, nrfutilPackageMissingText)
 	}
-	if dirExists(home) && o.flashActive != nil && o.flashActive() {
+	if homeExists && o.flashActive != nil && o.flashActive() {
 		return nrfutilFailed(nrfutilFailFlashActive, nrfutilFlashActiveText)
 	}
 	o.logf("%s%s（%s）", nrfutilInstallStartPrefix, o.versions.label(), reason)
@@ -694,6 +730,11 @@ func (o nrfutilInstallOptions) install(ctx context.Context, home, markerPath str
 	if core.class != nrfutilVersionMatch || device.class != nrfutilVersionMatch {
 		return nrfutilFailed(nrfutilFailVersionMismatch, nrfutilVersionMismatchText(nrfutilVersions{core: core.version, device: device.version}, o.versions))
 	}
+	// A marker on disk over executables that never reached it reads as "cannot run" on every later start and never reinstalls.
+	if err := o.syncTree(home); err != nil {
+		o.logf("%s", logSafe("無法把 "+home+" 同步到磁碟："+err.Error()))
+		return nrfutilFailed(nrfutilFailInstall, nrfutilInstallFailedText)
+	}
 	if ctx.Err() != nil {
 		return nrfutilFailed(nrfutilFailInstall, nrfutilInstallFailedText)
 	}
@@ -717,6 +758,40 @@ func (o nrfutilInstallOptions) removeWithRetry(ctx context.Context, path string)
 		case <-time.After(o.removeDelay):
 		}
 	}
+}
+
+// syncNRFUtilTree opens files read-only on Unix because installed executables
+// can lack the write bit; Windows needs write access to flush a file and cannot
+// flush a directory, so a directory sync error is ignored there.
+func syncNRFUtilTree(root string) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && !d.Type().IsRegular() {
+			return nil
+		}
+		flag := os.O_RDONLY
+		if runtime.GOOS == "windows" && !d.IsDir() {
+			flag = os.O_RDWR
+		}
+		file, err := os.OpenFile(path, flag, 0)
+		if err != nil {
+			if d.IsDir() && runtime.GOOS == "windows" {
+				return nil
+			}
+			return err
+		}
+		err = file.Sync()
+		closeErr := file.Close()
+		if d.IsDir() && runtime.GOOS == "windows" {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return closeErr
+	})
 }
 
 // makePrivateDir restricts only directories it creates; one someone else made

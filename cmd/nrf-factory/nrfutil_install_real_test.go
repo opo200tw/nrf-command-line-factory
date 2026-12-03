@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,9 +18,9 @@ type manifestEntry struct {
 	SHA256 string `json:"sha256"`
 }
 
-// realLauncherPackages skips only when MANIFEST.json lists no package for this
-// platform; a listed package missing from 3rd fails, so CI cannot pass by
-// silently skipping.
+// realLauncherPackages skips only when 3rd has no MANIFEST.json or the manifest
+// lists no package for this platform; anything else missing or unreadable
+// fails, so CI cannot pass by silently skipping.
 func realLauncherPackages(t *testing.T) (third, launcher string, core, device manifestEntry) {
 	t.Helper()
 	if testing.Short() {
@@ -31,8 +32,11 @@ func realLauncherPackages(t *testing.T) (third, launcher string, core, device ma
 	}
 	launcher = filepath.Join(third, nrfutilBinaryName())
 	data, err := os.ReadFile(filepath.Join(third, "MANIFEST.json"))
-	if err != nil || !pathExists(launcher) {
-		t.Skip("3rd has no launcher or MANIFEST.json for this platform")
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skip("3rd has no MANIFEST.json")
+	}
+	if err != nil {
+		t.Fatalf("MANIFEST.json: %v", err)
 	}
 	var manifest struct {
 		Files []manifestEntry `json:"files"`
@@ -51,6 +55,9 @@ func realLauncherPackages(t *testing.T) (third, launcher string, core, device ma
 	}
 	if core.File == "" && device.File == "" {
 		t.Skipf("MANIFEST.json lists neither %s nor %s", coreName, deviceName)
+	}
+	if info, err := os.Stat(launcher); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("MANIFEST.json lists packages for this platform but 3rd has no launcher %s: %v", launcher, err)
 	}
 	for _, entry := range []struct {
 		name  string
@@ -103,7 +110,7 @@ func TestRealLauncherInstallsFromPackages(t *testing.T) {
 	if !result.ready || !result.installed {
 		t.Fatalf("first install = %+v\nlog:\n%s", result, log.String())
 	}
-	if versionNumberRe.FindString(result.coreVersion) != pinned.core || versionNumberRe.FindString(result.deviceVersion) != pinned.device {
+	if nrfutilVersionToken(result.coreVersion) != pinned.core || nrfutilVersionToken(result.deviceVersion) != pinned.device {
 		t.Fatalf("installed %q / %q, want %s", result.coreVersion, result.deviceVersion, pinned.label())
 	}
 

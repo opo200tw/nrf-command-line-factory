@@ -72,6 +72,7 @@ func newInstallFixture(t *testing.T) *installFixture {
 		removeAll:      os.RemoveAll,
 		removeAttempts: 3,
 		removeDelay:    time.Millisecond,
+		syncTree:       syncNRFUtilTree,
 	}
 	return f
 }
@@ -203,7 +204,11 @@ func TestClassifyNRFUtilVersion(t *testing.T) {
 		{"first line is a notice", nrfutilRun{output: "A new version is available\nnrfutil 8.2.0 (c910332 2026-04-21)\ncommit-hash: x\n"}, coreVersionLine, false, nrfutilVersionMatch, "nrfutil 8.2.0 (c910332 2026-04-21)"},
 		{"version line between notices", nrfutilRun{output: "notice\r\nnrfutil-device 2.19.4 (ae7891d 2026-06-30)\r\nnotice\r\n"}, deviceVersionLine, true, nrfutilVersionMatch, "nrfutil-device 2.19.4 (ae7891d 2026-06-30)"},
 		{"newer version", nrfutilRun{output: "nrfutil 9.0.0 (abc 2026-11-01)\n"}, coreVersionLine, false, nrfutilVersionMismatch, "nrfutil 9.0.0 (abc 2026-11-01)"},
-		{"suffix after three numbers", nrfutilRun{output: "nrfutil 8.2.0-fake\n"}, coreVersionLine, false, nrfutilVersionMatch, "nrfutil 8.2.0-fake"},
+		{"pre-release suffix", nrfutilRun{output: "nrfutil 8.2.0-rc1 (abc 2026-04-01)\n"}, coreVersionLine, false, nrfutilVersionMismatch, "nrfutil 8.2.0-rc1 (abc 2026-04-01)"},
+		{"longer last number", nrfutilRun{output: "nrfutil 8.2.01\n"}, coreVersionLine, false, nrfutilVersionMismatch, "nrfutil 8.2.01"},
+		{"version at end of line", nrfutilRun{output: "nrfutil-device 2.19.4\n"}, deviceVersionLine, true, nrfutilVersionMatch, "nrfutil-device 2.19.4"},
+		{"device missing text after the first line", nrfutilRun{output: "Warning: something\n" + nrfutilDeviceMissingText + "\n", err: exit1, exitCode: 1}, deviceVersionLine, true, nrfutilVersionCannotRun, ""},
+		{"device missing after blank lines", nrfutilRun{output: "\r\n  \n" + nrfutilDeviceMissingText + " See `nrfutil list`.\n", err: exit1, exitCode: 1}, deviceVersionLine, true, nrfutilDeviceMissing, ""},
 		{"empty output", nrfutilRun{}, coreVersionLine, false, nrfutilVersionCannotRun, ""},
 		{"timeout", nrfutilRun{output: "nrfutil 8.2.0\n", err: context.DeadlineExceeded, ctxErr: context.DeadlineExceeded}, coreVersionLine, false, nrfutilVersionCannotRun, ""},
 		{"device missing", nrfutilRun{output: nrfutilDeviceMissingText + "\nhint\n", err: exit1, exitCode: 1}, deviceVersionLine, true, nrfutilDeviceMissing, ""},
@@ -315,17 +320,76 @@ func TestFindNRFUtilPackages(t *testing.T) {
 	if got := findNRFUtilPackages([]string{filepath.Join(dir, "none")}, v, "", ""); got.core.state != nrfutilPackageMissing || got.device.state != nrfutilPackageMissing {
 		t.Fatalf("no 3rd = %+v", got)
 	}
+	third := filepath.Join(dir, "c")
+	if err := os.MkdirAll(filepath.Join(third, deviceName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(third, coreName, "core")
+	got = findNRFUtilPackages([]string{third}, v, "", "")
+	if got.core.state != nrfutilPackageOK || got.device.state != nrfutilPackageMissing || len(got.rejectedPaths()) != 0 {
+		t.Fatalf("device package that is a directory = %+v", got)
+	}
 }
 
 func TestNRFUtilEnvironOverridesExternalValues(t *testing.T) {
 	base := []string{"PATH=/bin", "NRFUTIL_HOME=/external/home", "NRFUTIL_BOOTSTRAP_TARBALL_PATH=/external/core.tar.gz", "OTHER=1"}
-	got := nrfutilEnviron(base, nrfutilEnv{home: "/state/nrfutil-home/v", bootstrap: "/3rd/core.tar.gz"})
+	got, err := nrfutilEnviron(base, nrfutilEnv{home: "/state/nrfutil-home/v", bootstrap: "/3rd/core.tar.gz"})
 	want := []string{"PATH=/bin", "OTHER=1", "NRFUTIL_HOME=/state/nrfutil-home/v", "NRFUTIL_BOOTSTRAP_TARBALL_PATH=/3rd/core.tar.gz"}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("environ = %q, want %q", got, want)
+	if err != nil || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("environ = %q, %v, want %q", got, err, want)
 	}
-	if got := nrfutilEnviron(base, nrfutilEnv{}); strings.Join(got, "\n") != strings.Join(base, "\n") {
-		t.Fatalf("developer mode environ = %q, want the base unchanged", got)
+}
+
+func TestNRFUtilEnvironPassthroughKeepsBase(t *testing.T) {
+	base := []string{"PATH=/bin", "NRFUTIL_HOME=/external/home", "NRFUTIL_BOOTSTRAP_TARBALL_PATH=/external/core.tar.gz"}
+	got, err := nrfutilEnviron(base, passthroughNRFUtilEnv())
+	if err != nil || strings.Join(got, "\n") != strings.Join(base, "\n") {
+		t.Fatalf("passthrough environ = %q, %v, want the base unchanged", got, err)
+	}
+}
+
+func TestNRFUtilEnvironRejectsUnsetValues(t *testing.T) {
+	base := []string{"PATH=/bin"}
+	for _, tc := range []struct {
+		name string
+		env  nrfutilEnv
+	}{
+		{"zero value", nrfutilEnv{}},
+		{"home without bootstrap", nrfutilEnv{home: "/state/nrfutil-home/v"}},
+		{"bootstrap without home", nrfutilEnv{bootstrap: "/3rd/core.tar.gz"}},
+		{"passthrough with a home", nrfutilEnv{home: "/state/nrfutil-home/v", bootstrap: "/3rd/core.tar.gz", passthrough: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := nrfutilEnviron(base, tc.env); !errors.Is(err, errNRFUtilEnvInvalid) || got != nil {
+				t.Fatalf("environ = %q, %v, want errNRFUtilEnvInvalid", got, err)
+			}
+			if cmd, err := nrfutilCommand(context.Background(), "nrfutil", base, tc.env, "--version"); !errors.Is(err, errNRFUtilEnvInvalid) || cmd != nil {
+				t.Fatalf("command = %v, %v, want no command", cmd, err)
+			}
+			run := runNRFUtil(context.Background(), time.Second, "nrfutil", base, tc.env, "--version")
+			if !errors.Is(run.err, errNRFUtilEnvInvalid) {
+				t.Fatalf("run = %+v", run)
+			}
+		})
+	}
+}
+
+func TestNRFUtilFailedResultEnvIsUnusable(t *testing.T) {
+	f := newInstallFixture(t)
+	f.opts.stateDir = func() (string, error) { return "", errors.New("no cache directory") }
+	result := f.run()
+	if _, err := nrfutilEnviron(os.Environ(), result.env); !errors.Is(err, errNRFUtilEnvInvalid) {
+		t.Fatalf("failed result env %+v accepted: %v", result.env, err)
+	}
+	f.opts.stateDir = func() (string, error) { return f.state, nil }
+	_, deviceName := nrfutilPackageNames(f.opts.versions)
+	_ = os.Remove(filepath.Join(f.third, deviceName))
+	result = f.run()
+	if result.ready {
+		t.Fatalf("result = %+v", result)
+	}
+	if _, err := nrfutilEnviron(os.Environ(), result.env); !errors.Is(err, errNRFUtilEnvInvalid) {
+		t.Fatalf("failed result env %+v accepted: %v", result.env, err)
 	}
 }
 
@@ -741,6 +805,132 @@ func TestNRFUtilInstallMarkerWriteFailure(t *testing.T) {
 	if result := f.run(); !result.ready || !result.installed {
 		t.Fatalf("next start = %+v", result)
 	}
+}
+
+func TestSyncNRFUtilTree(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "nrfutil"), []byte("x"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncNRFUtilTree(root); err != nil {
+		t.Fatalf("sync = %v", err)
+	}
+	if err := syncNRFUtilTree(filepath.Join(root, "missing")); err == nil {
+		t.Fatal("sync of a missing directory succeeded")
+	}
+}
+
+func TestNRFUtilInstallSyncFailureWritesNoMarker(t *testing.T) {
+	f := newInstallFixture(t)
+	synced := ""
+	f.opts.syncTree = func(dir string) error {
+		synced = dir
+		if !pathExists(filepath.Join(dir, "bin", "device-version")) {
+			t.Error("sync ran before the install steps finished")
+		}
+		return errors.New("disk full")
+	}
+	result := f.run()
+	assertFailure(t, result, nrfutilFailInstall, nrfutilInstallFailedText)
+	assertNoMarker(t, f)
+	if synced != f.home() {
+		t.Fatalf("synced %q, want %q", synced, f.home())
+	}
+	if !strings.Contains(f.log.String(), "disk full") {
+		t.Fatalf("log = %q", f.log.String())
+	}
+}
+
+func TestNRFUtilInstallCanceledBeforeMarkerWritesNone(t *testing.T) {
+	f := newInstallFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.opts.syncTree = func(string) error {
+		cancel()
+		return nil
+	}
+	result := ensureNRFUtilInstalled(ctx, f.opts)
+	assertFailure(t, result, nrfutilFailAborted, nrfutilInstallAbortedText)
+	assertNoMarker(t, f)
+	if !strings.Contains(f.log.String(), nrfutilInstallResultPrefix+"已中止") {
+		t.Fatalf("log = %q", f.log.String())
+	}
+}
+
+func TestNRFUtilInstallVerifyDeviceMissingIsInstallFailure(t *testing.T) {
+	f := newInstallFixture(t)
+	f.setLauncher(fakeLauncherConfig{SkipInstall: true})
+	result := f.run()
+	assertFailure(t, result, nrfutilFailInstall, nrfutilInstallFailedText)
+	assertNoMarker(t, f)
+}
+
+func TestNRFUtilInstallVerifyNoVersionLine(t *testing.T) {
+	f := newInstallFixture(t)
+	f.writePackages(f.opts.versions, "garbled", testedDeviceVersion)
+	result := f.run()
+	assertFailure(t, result, nrfutilFailCannotRun, nrfutilInstallCannotRunText)
+	assertNoMarker(t, f)
+}
+
+func TestNRFUtilInstallVerifyDeviceOnlyMismatch(t *testing.T) {
+	f := newInstallFixture(t)
+	f.writePackages(f.opts.versions, testedCoreVersion, "2.19.3")
+	result := f.run()
+	assertFailure(t, result, nrfutilFailVersionMismatch, nrfutilVersionMismatchText(nrfutilVersions{core: testedCoreVersion, device: "2.19.3"}, f.opts.versions))
+	assertNoMarker(t, f)
+}
+
+func TestNRFUtilInstallReinstallPathsBlockedWhileFlashActive(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		damage func(f *installFixture)
+	}{
+		{"version mismatch", func(f *installFixture) {
+			_ = os.WriteFile(filepath.Join(f.home(), "bin", "core-version"), []byte("9.0.0\n"), 0o600)
+		}},
+		{"package changed", func(f *installFixture) {
+			f.writePackages(f.opts.versions, testedCoreVersion+"\n# rebuilt", testedDeviceVersion)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newInstallFixture(t)
+			f.mustInstall()
+			tc.damage(f)
+			before, _ := os.ReadFile(filepath.Join(f.home(), "bin", "core-version"))
+			marker, _ := os.ReadFile(f.marker())
+			f.opts.flashActive = func() bool { return true }
+			f.resetCalls()
+			result := f.run()
+			assertFailure(t, result, nrfutilFailFlashActive, nrfutilFlashActiveText)
+			after, _ := os.ReadFile(filepath.Join(f.home(), "bin", "core-version"))
+			markerAfter, _ := os.ReadFile(f.marker())
+			if !bytes.Equal(before, after) || !bytes.Equal(marker, markerAfter) {
+				t.Fatal("version directory or marker changed while a flash was active")
+			}
+			if f.installs() != 0 || strings.Contains(f.log.String(), nrfutilInstallStartPrefix) {
+				t.Fatal("install started while a flash was active")
+			}
+		})
+	}
+}
+
+func TestNRFUtilInstallPackageIsDirectory(t *testing.T) {
+	f := newInstallFixture(t)
+	_, deviceName := nrfutilPackageNames(f.opts.versions)
+	device := filepath.Join(f.third, deviceName)
+	if err := os.Remove(device); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(device, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	result := f.run()
+	assertFailure(t, result, nrfutilFailPackageMissing, nrfutilPackageMissingText)
 }
 
 func TestNRFUtilInstallAbortsOnCancel(t *testing.T) {

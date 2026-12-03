@@ -9,6 +9,23 @@ import (
 	"testing"
 )
 
+func TestNRFUtilEnvironDropsNamesInAnyCase(t *testing.T) {
+	base := []string{"Path=C:\\Windows", "Nrfutil_Home=C:\\external", "nrfutil_bootstrap_tarball_path=C:\\external.tar.gz"}
+	got, err := nrfutilEnviron(base, nrfutilEnv{home: "C:\\state\\v", bootstrap: "C:\\3rd\\core.tar.gz"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"Path=C:\\Windows", "NRFUTIL_HOME=C:\\state\\v", "NRFUTIL_BOOTSTRAP_TARBALL_PATH=C:\\3rd\\core.tar.gz"}
+	if len(got) != len(want) {
+		t.Fatalf("environ = %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("environ = %q, want %q", got, want)
+		}
+	}
+}
+
 func TestNRFUtilInstallRetriesDeleteOfFileInUse(t *testing.T) {
 	f := newInstallFixture(t)
 	f.mustInstall()

@@ -36,6 +36,7 @@ type config struct {
 	Block       map[string]bool   ` + "`json:\"block\"`" + `
 	StartedFile map[string]string ` + "`json:\"startedFile\"`" + `
 	MakeDirs    map[string]string ` + "`json:\"makeDirs\"`" + `
+	SkipInstall bool              ` + "`json:\"skipInstall\"`" + `
 }
 
 type call struct {
@@ -149,6 +150,9 @@ func main() {
 			fmt.Println("fake launcher: cannot read the tarball")
 			os.Exit(1)
 		}
+		if cfg.SkipInstall {
+			return
+		}
 		_ = os.WriteFile(filepath.Join(bin, "device-version"), []byte(version+"\n"), 0o600)
 	default:
 		os.Exit(2)
@@ -164,6 +168,7 @@ type fakeLauncherConfig struct {
 	Block       map[string]bool   `json:"block,omitempty"`
 	StartedFile map[string]string `json:"startedFile,omitempty"`
 	MakeDirs    map[string]string `json:"makeDirs,omitempty"`
+	SkipInstall bool              `json:"skipInstall,omitempty"`
 }
 
 type fakeLauncherCall struct {
