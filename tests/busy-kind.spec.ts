@@ -56,7 +56,8 @@ async function expectNeutralBusy(page: Page) {
 
 test.describe("busy display by kind", () => {
   test("the startup nRF Util install is not shown as busy and does not prevent beforeunload", async ({ page }) => {
-    await openApp(page, { toolReady: false, toolBlocked: true, toolMessage: "正在安裝 nRF Util…" });
+    await openApp(page, { toolReady: false, toolBlocked: true, toolPending: true, toolMessage: "正在安裝 nRF Util…" });
+    await page.setInputFiles("#firmware", firmwareFile());
 
     await expect(page.locator("body")).not.toHaveClass(/busy/);
     await expect(busyMark(page)).toBeHidden();

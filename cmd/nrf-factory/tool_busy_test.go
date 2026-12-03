@@ -15,7 +15,7 @@ func TestToolUploadResponseIsNotBusy(t *testing.T) {
 	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
 	application.devMode = true
 	application.probe = func(string) toolStatus {
-		return toolStatus{ready: true, deviceReady: true, message: "工具就緒"}
+		return toolStatus{ready: true, message: "工具就緒"}
 	}
 
 	recorder := httptest.NewRecorder()

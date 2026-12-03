@@ -328,7 +328,7 @@ func runPinCommand(set, dev bool, path string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if set {
-		probe := probeNRFUtilCoreWith(passthroughNRFUtilEnv())
+		probe := func(candidate string) toolStatus { return probeNRFUtilCore(passthroughNRFUtilEnv(), candidate) }
 		var install nrfutilInstallResult
 		if !dev {
 			flashActive := stationFlashActive()

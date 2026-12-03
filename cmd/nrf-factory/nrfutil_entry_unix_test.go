@@ -24,20 +24,6 @@ type fakeRelease struct {
 	launcher fakeLauncherConfig
 }
 
-func copyExecutable(t *testing.T, from, to string) {
-	t.Helper()
-	data, err := os.ReadFile(from)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(to, data, 0o755); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func newFakeRelease(t *testing.T) *fakeRelease {
 	t.Helper()
 	skipProcessTestIfShort(t)
@@ -53,6 +39,7 @@ func newFakeRelease(t *testing.T) *fakeRelease {
 		config: filepath.Join(dir, "launcher.json"),
 		calls:  filepath.Join(dir, "calls.jsonl"),
 	}
+	killLoggedLaunchers(t, r.calls)
 	copyExecutable(t, buildApp(t), r.binary)
 	if err := os.MkdirAll(r.third, 0o755); err != nil {
 		t.Fatal(err)
@@ -148,25 +135,6 @@ func (s servingApp) readyState(t *testing.T) snapshot {
 		if time.Now().After(deadline) {
 			t.Fatalf("still %q after 20s", state.ToolMessage)
 		}
-	}
-}
-
-func waitForFile(t *testing.T, path string, limit time.Duration) {
-	t.Helper()
-	for deadline := time.Now().Add(limit); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s did not appear within %v", path, limit)
-		}
-	}
-}
-
-func touch(t *testing.T, path string) {
-	t.Helper()
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
 	}
 }
 

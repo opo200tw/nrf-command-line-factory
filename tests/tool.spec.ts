@@ -87,23 +87,33 @@ test.describe("tool setup", () => {
   });
 
   test("the page has no device-command install button", async ({ page }) => {
-    await gotoApp(page, { deviceReady: false });
+    await gotoApp(page);
 
     await expect(page.locator("#installButton")).toHaveCount(0);
     await expect(page.getByRole("button", { name: /安裝/ })).toHaveCount(0);
   });
 
-  for (const message of [
-    "正在檢查 nRF Util…",
-    "正在安裝 nRF Util…",
-    "nRF Util 安裝失敗，請重新啟動程式；仍然如此請聯絡工程人員",
-  ]) {
+  const NEUTRAL_DOT = "rgb(138, 153, 166)";
+  const FAILURE_DOT = "rgb(255, 116, 116)";
+  const FAILURE_CONTACT = "rgb(156, 28, 28)";
+
+  for (const [message, pending] of [
+    ["正在檢查 nRF Util…", true],
+    ["正在安裝 nRF Util…", true],
+    ["nRF Util 安裝失敗，請重新啟動程式；仍然如此請聯絡工程人員", false],
+  ] as const) {
     test(`"${message}" blocks flash and detect until the state clears`, async ({ page }) => {
-      const state = await gotoApp(page, { toolReady: false, toolBlocked: true, toolMessage: message, command: "" });
+      const state = await gotoApp(page, { toolReady: false, toolBlocked: true, toolPending: pending, toolMessage: message, command: "" });
       await page.setInputFiles("#firmware", firmwareFile());
 
       await expect(page.locator("#toolMessage")).toHaveText(message);
       await expect(page.locator("#toolContact")).toHaveText(message);
+      await expect(page.locator("#toolStatus .status-dot")).toHaveCSS("background-color", pending ? NEUTRAL_DOT : FAILURE_DOT);
+      if (pending) {
+        await expect(page.locator("#toolContact")).not.toHaveCSS("color", FAILURE_CONTACT);
+      } else {
+        await expect(page.locator("#toolContact")).toHaveCSS("color", FAILURE_CONTACT);
+      }
       await expect(page.locator("#flashButton")).toBeDisabled();
       await expect(page.locator("#detectButton")).toBeDisabled();
       await expect(page.locator("#firmware")).toBeEnabled();
@@ -116,19 +126,37 @@ test.describe("tool setup", () => {
     });
   }
 
-  test("install trace lines arrive as notices and are logged once", async ({ page }) => {
+  test("install trace lines are coloured by level and logged once", async ({ page }) => {
     const start = "安裝 nRF Util 開始：core 8.2.0、device 2.19.4（首次安裝）";
+    const done = "安裝 nRF Util 結果：完成";
     const state = await gotoApp(page, {
       toolReady: false,
       toolBlocked: true,
+      toolPending: true,
       toolMessage: "正在安裝 nRF Util…",
-      notices: [start],
+      installTrace: [{ level: "info", message: start }],
     });
 
-    await expect(page.locator(".log-line.error", { hasText: start })).toHaveCount(1);
-    state.notices = [start, "安裝 nRF Util 結果：完成"];
-    await expect(page.locator(".log-line", { hasText: "安裝 nRF Util 結果：完成" })).toHaveCount(1, { timeout: 10_000 });
+    await expect(page.locator(".log-line.info", { hasText: start })).toHaveCount(1);
+    state.installTrace = [
+      { level: "info", message: start },
+      { level: "success", message: done },
+    ];
+    await expect(page.locator(".log-line.success", { hasText: done })).toHaveCount(1, { timeout: 10_000 });
+    await expect(page.locator(".log-line.error", { hasText: done })).toHaveCount(0);
     await expect(page.locator(".log-line", { hasText: start })).toHaveCount(1);
+  });
+
+  test("an install failure in the trace is logged as an error", async ({ page }) => {
+    const failed = "安裝 nRF Util 結果：失敗：nRF Util 安裝失敗，請重新啟動程式；仍然如此請聯絡工程人員";
+    await gotoApp(page, {
+      toolReady: false,
+      toolBlocked: true,
+      toolMessage: "nRF Util 安裝失敗，請重新啟動程式；仍然如此請聯絡工程人員",
+      installTrace: [{ level: "error", message: failed }],
+    });
+
+    await expect(page.locator(".log-line.error", { hasText: failed })).toHaveCount(1);
   });
 
   test("loading with a bundled 3rd/ command shows the bundled hint", async ({ page }) => {
@@ -144,7 +172,6 @@ test.describe("developer mode", () => {
   test("production mode hides the tool picker and asks for an engineer when the tool is missing", async ({ page }) => {
     await gotoApp(page, {
       toolReady: false,
-      deviceReady: false,
       toolMissing: true,
       toolMessage: "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command",
     });
@@ -157,7 +184,7 @@ test.describe("developer mode", () => {
 
   test("a missing nrfutil hides the tool source in both modes", async ({ page }) => {
     const toolMessage = "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command";
-    const state = await gotoApp(page, { toolReady: false, deviceReady: false, toolMissing: true, toolMessage });
+    const state = await gotoApp(page, { toolReady: false, toolMissing: true, toolMessage });
 
     await expect(page.locator("#toolSource")).toBeHidden();
     await expect(page.getByText("使用 PATH 上的 nrfutil")).toBeHidden();
@@ -174,7 +201,7 @@ test.describe("developer mode", () => {
   test("production mode keeps the J-Link status and shows no engineer notice when nrfutil is found", async ({ page }) => {
     const toolMessage =
       "偵測到 SEGGER J-Link 但讀不到安裝版本，請重新安裝 J-Link Software（SEGGER 官網），請至 SEGGER 官網下載 J-Link Software and Documentation Pack。裝到標準路徑後重開程式";
-    await gotoApp(page, { toolReady: false, deviceReady: true, toolMessage, command: "/opt/app/3rd/nrfutil" });
+    await gotoApp(page, { toolReady: false, toolMessage, command: "/opt/app/3rd/nrfutil" });
 
     await expect(page.locator("#toolMessage")).toHaveText(toolMessage);
     await expect(page.locator("#toolStatus")).not.toHaveClass(/ready/);
@@ -207,7 +234,6 @@ test.describe("developer mode", () => {
     test(`${name} shows the engineer notice and no tool source in both modes`, async ({ page }) => {
       const state = await gotoApp(page, {
         toolReady: false,
-        deviceReady: false,
         toolBlocked: true,
         toolMessage: message,
         command: "",
@@ -229,7 +255,6 @@ test.describe("developer mode", () => {
   test("production mode with no nrfutil to adopt shows the engineer notice and no picker", async ({ page }) => {
     await gotoApp(page, {
       toolReady: false,
-      deviceReady: false,
       toolBlocked: true,
       toolMessage: "找不到 nrfutil，請聯絡工程人員",
       command: "",

@@ -59,6 +59,7 @@ const (
 	nrfutilInstallingText          = "正在安裝 nRF Util…"
 	nrfutilHomeLabel               = "nRF Util 安裝目錄："
 	nrfutilInstallAbortedText      = "nRF Util 安裝已中止，下次啟動會重新安裝"
+	nrfutilCheckAbortedText        = "nRF Util 檢查已中止"
 	nrfutilPackageRejectedPrefix   = "nRF Util 套件檔未採用："
 	nrfutilInstallStartPrefix      = "安裝 nRF Util 開始："
 	nrfutilInstallResultPrefix     = "安裝 nRF Util 結果："
@@ -544,10 +545,22 @@ func (o nrfutilInstallOptions) logf(format string, args ...any) {
 // ensureNRFUtilInstalled installs at most once per call, so a station whose
 // install keeps failing does not reinstall in a loop.
 func ensureNRFUtilInstalled(ctx context.Context, o nrfutilInstallOptions) nrfutilInstallResult {
+	started := false
+	onInstallStart := o.onInstallStart
+	o.onInstallStart = func() {
+		started = true
+		if onInstallStart != nil {
+			onInstallStart()
+		}
+	}
 	result := o.ensure(ctx)
 	if !result.ready && errors.Is(ctx.Err(), context.Canceled) {
 		home := result.home
-		result = nrfutilFailed(nrfutilFailAborted, nrfutilInstallAbortedText)
+		message := nrfutilCheckAbortedText
+		if started {
+			message = nrfutilInstallAbortedText
+		}
+		result = nrfutilFailed(nrfutilFailAborted, message)
 		result.home = home
 	}
 	return result

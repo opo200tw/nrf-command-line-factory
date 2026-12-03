@@ -63,8 +63,9 @@ build:
 # and a launcher hash without package hashes makes the program refuse to install
 # nRF Util, so the build stops instead.
 # The linker silently ignores -X for a symbol that does not exist, so after
-# building, each binary must be shown to contain its hashes.
-dist:
+# building, each binary must be shown to contain its hashes. check-3rd runs
+# first so the hashes embedded are those of package files the manifest vouches for.
+dist: check-3rd
 	@test -n "$(NRFUTIL_SHA256_WIN)" || { echo "cannot hash 3rd/nrfutil.exe" >&2; exit 1; }
 	@test -n "$(NRFUTIL_SHA256_MAC)" || { echo "cannot hash 3rd/nrfutil" >&2; exit 1; }
 	@test -n "$(CORE_SHA256_WIN)" || { echo "need exactly one 3rd/nrfutil-x86_64-pc-windows-msvc-*.tar.gz, found: $(or $(CORE_PACKAGE_WIN),none)" >&2; exit 1; }

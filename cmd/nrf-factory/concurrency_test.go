@@ -98,7 +98,7 @@ func TestConcurrentOperationsAreMutuallyExclusive(t *testing.T) {
 	application.devMode = true
 	application.probe = func(string) toolStatus {
 		gate.enter("tool")
-		return toolStatus{ready: true, deviceReady: true, message: "fake ready"}
+		return toolStatus{ready: true, message: "fake ready"}
 	}
 	handler := application.routes()
 

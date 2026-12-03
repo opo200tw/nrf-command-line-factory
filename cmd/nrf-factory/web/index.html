@@ -118,6 +118,11 @@
       box-shadow: 0 0 0 4px rgba(19, 167, 119, 0.12);
     }
 
+    .tool-status.pending .status-dot {
+      background: #8a99a6;
+      box-shadow: 0 0 0 4px rgba(138, 153, 166, 0.12);
+    }
+
     main {
       display: grid;
       grid-template-columns: minmax(340px, 0.88fr) minmax(420px, 1.12fr);
@@ -399,6 +404,12 @@
       font-weight: 700;
     }
 
+    .tool-contact.pending {
+      color: var(--ink);
+      background: #f1f5f7;
+      border-color: var(--line);
+    }
+
     .dev-banner {
       position: sticky;
       top: 0;
@@ -657,9 +668,9 @@
           <small>Local production flasher</small>
         </div>
       </div>
-      <div id="toolStatus" class="tool-status" role="status">
+      <div id="toolStatus" class="tool-status pending" role="status">
         <span class="status-dot" aria-hidden="true"></span>
-        <span id="toolMessage">檢查 nRF Util…</span>
+        <span id="toolMessage">正在檢查 nRF Util…</span>
       </div>
     </header>
 
@@ -863,7 +874,6 @@
     let backendBusy = false;
     let busyKind = null;
     const busyMark = document.querySelector("#busyMark");
-    const BUSY_MARKS = { flash: "programming" };
     let serverOnline = false;
     const projectTabs = document.querySelector("#projectTabs");
     const PROJECT_STORAGE_KEY = "nrf-factory.project";
@@ -873,6 +883,7 @@
     let lastState = null;
     const shownWarnings = new Set();
     const shownNotices = new Set();
+    let shownTraceLines = 0;
     let inspectSeq = 0;
     let inspectPending = false;
     let inspectBlocked = false;
@@ -1004,6 +1015,12 @@
         shownNotices.add(notice);
         appendLog(notice, "error");
       });
+    }
+
+    function renderInstallTrace(state) {
+      if (!Array.isArray(state.installTrace)) return;
+      state.installTrace.slice(shownTraceLines).forEach(line => appendLog(line.message, line.level));
+      shownTraceLines = Math.max(shownTraceLines, state.installTrace.length);
     }
 
     // Drop the previous project's firmware so it can't be flashed onto this one.
@@ -1806,7 +1823,7 @@
 
     function markOffline(message) {
       serverOnline = false;
-      toolStatus.classList.remove("ready");
+      toolStatus.classList.remove("ready", "pending");
       toolMessage.textContent = message || "本機服務已停止";
       backendBusy = false;
       // Server-dependent actions must lock offline too, not just flash; setBusy
@@ -1820,13 +1837,17 @@
       lastState = state;
       renderProjects(state);
       renderNotices(state);
+      renderInstallTrace(state);
       renderCounts();
       renderSerials();
+      const toolPending = state.toolPending === true;
       toolStatus.classList.toggle("ready", state.toolReady);
+      toolStatus.classList.toggle("pending", toolPending);
       toolMessage.textContent = state.toolMessage;
       const devMode = state.devMode === true;
       const toolMissing = state.toolMissing === true;
       const toolBlocked = state.toolBlocked === true;
+      toolContact.classList.toggle("pending", toolPending);
       const sourceHint = TOOL_SOURCE_HINTS[state.toolSource];
       devBanner.hidden = !devMode;
       toolPicker.hidden = !devMode;
@@ -1853,7 +1874,7 @@
     function setBusy(value) {
       busy = value;
       document.body.classList.toggle("busy", busy);
-      busyMark.textContent = BUSY_MARKS[busyKind] || "busy";
+      busyMark.textContent = busyKind === "flash" ? "programming" : "busy";
       firmwareInput.disabled = busy;
       resetButton.disabled = busy || !serverOnline;
       toolFile.disabled = busy;
@@ -1892,10 +1913,10 @@
       return String(Math.round(seconds / 6) / 10);
     }
 
-    function startOperation(kind, limitField) {
-      const limit = polledState ? polledState[limitField] : undefined;
+    function startOperation() {
+      const limit = polledState ? polledState.flashTimeoutSeconds : undefined;
       activeOp = {
-        kind,
+        kind: "flash",
         start: Date.now(),
         limit: typeof limit === "number" && limit > 0 ? limit : 0,
         waitNoticeShown: false,
@@ -2008,7 +2029,7 @@
       form.append("firmware", file, file.name);
       if (selectedProject) form.append("project", selectedProject);
 
-      startOperation("flash", "flashTimeoutSeconds");
+      startOperation();
       let streaming = false;
       try {
         const response = await api("/api/flash", { method: "POST", body: form });

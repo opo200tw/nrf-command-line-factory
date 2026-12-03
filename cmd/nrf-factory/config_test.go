@@ -1117,7 +1117,7 @@ func TestRejectedTextKeepsAPathWithANewlineOnOneLine(t *testing.T) {
 
 func TestStartupAppReportsSource(t *testing.T) {
 	application := startupApp(nrfutilChoice{command: "/opt/fake/nrfutil", source: toolSourcePinned}, func(string) toolStatus {
-		return toolStatus{ready: true, deviceReady: true, message: "ok", path: "/opt/fake/nrfutil"}
+		return toolStatus{ready: true, message: "ok", path: "/opt/fake/nrfutil"}
 	}, io.Discard)
 	state := application.currentSnapshot()
 	if state.ToolSource != toolSourcePinned || !state.ToolReady || state.ToolBlocked {
@@ -1180,7 +1180,7 @@ func TestDevUploadClearsTheBlock(t *testing.T) {
 	application := startupApp(nrfutilChoice{block: nrfutilConfigInvalidText}, nil, io.Discard)
 	application.devMode = true
 	application.probe = func(path string) toolStatus {
-		return toolStatus{ready: true, deviceReady: true, message: "ok", path: path}
+		return toolStatus{ready: true, message: "ok", path: path}
 	}
 	recorder := httptest.NewRecorder()
 	application.handleTool(recorder, toolRequest(t, "nrfutil", fakeToolBinary()))
@@ -1202,7 +1202,7 @@ func TestDevUploadDropsTheRejectedPinFromTheLog(t *testing.T) {
 	application := startupApp(choice, nil, io.Discard)
 	application.devMode = true
 	application.probe = func(path string) toolStatus {
-		return toolStatus{ready: true, deviceReady: true, message: "ok", path: path}
+		return toolStatus{ready: true, message: "ok", path: path}
 	}
 	var runLog bytes.Buffer
 	application.runLog = &runLog

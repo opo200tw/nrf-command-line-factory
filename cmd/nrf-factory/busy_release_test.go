@@ -103,7 +103,7 @@ func TestFinishedHandlerDoesNotReleaseLaterOperation(t *testing.T) {
 			application := newApp("nrfutil", runner, true, "ready")
 			application.devMode = true
 			application.probe = func(string) toolStatus {
-				return toolStatus{ready: true, deviceReady: true, message: "ready"}
+				return toolStatus{ready: true, message: "ready"}
 			}
 
 			gate := newGateWriter(tc.marker)

@@ -254,7 +254,7 @@ func TestStopAcceptingRejectsNewOperations(t *testing.T) {
 	application.devMode = true
 	application.probe = func(string) toolStatus {
 		probeCalls.Add(1)
-		return toolStatus{ready: true, deviceReady: true, message: "probed"}
+		return toolStatus{ready: true, message: "probed"}
 	}
 
 	application.stopAccepting()

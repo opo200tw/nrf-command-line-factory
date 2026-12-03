@@ -56,8 +56,8 @@ func TestProductionStartupInstallsInTheBackground(t *testing.T) {
 	if state.ToolBlocked || !state.ToolReady || state.ToolSource != toolSourceBundled {
 		t.Fatalf("after the install: state = %+v", state)
 	}
-	if !slices.Contains(state.Notices, nrfutilInstallResultPrefix+"完成") {
-		t.Errorf("notices = %q, want the result line in the trace", state.Notices)
+	if !slices.Contains(state.InstallTrace, traceLine{Level: "success", Message: nrfutilInstallResultPrefix + "完成"}) || len(state.Notices) != 0 {
+		t.Errorf("installTrace = %+v, notices = %q; want the result line in the trace only", state.InstallTrace, state.Notices)
 	}
 	if !slices.Contains(state.ToolWarnings, ignoredNRFUtilHome) {
 		t.Errorf("toolWarnings = %q, want %q", state.ToolWarnings, ignoredNRFUtilHome)
@@ -107,8 +107,8 @@ func TestCtrlCDuringStartupInstallStopsAtOnce(t *testing.T) {
 	}
 	t.Logf("stopped %v after Ctrl+C", time.Since(begin))
 	out := app.stdout.String()
-	if !strings.Contains(out, nrfutilInstallResultPrefix+"已中止\n") || strings.Contains(out, "等待完成後才停止") {
-		t.Errorf("stdout:\n%s\nwant the aborted result line and no waiting line", out)
+	if !strings.Contains(out, nrfutilInstallResultPrefix+"已中止\n") || !strings.Contains(out, nrfutilInstallAbortedText+"\n") || strings.Contains(out, "等待完成後才停止") {
+		t.Errorf("stdout:\n%s\nwant the aborted result line, the install-aborted message and no waiting line", out)
 	}
 	release.assertNoMarker()
 	release.assertNoLauncherLeft()
@@ -156,6 +156,50 @@ func TestCtrlCDuringCommandLineInstallExitsOne(t *testing.T) {
 			if _, err := os.Stat(configDir); err == nil {
 				t.Error("the station config was written")
 			}
+		})
+	}
+}
+
+// A stop while the installed copy is still being checked has installed
+// nothing, so the command line must not promise a reinstall.
+func TestCtrlCDuringCommandLineCheckSaysCheckAborted(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args func(release *fakeRelease) []string
+		want func(stdout, stderr string) bool
+	}{
+		{"-check", func(*fakeRelease) []string { return []string{"-check"} },
+			func(stdout, _ string) bool { return strings.Contains(stdout, nrfutilCheckAbortedText+"\n") }},
+		{"-set-nrfutil", func(r *fakeRelease) []string { return []string{"-set-nrfutil", r.standalone()} },
+			func(_, stderr string) bool {
+				return strings.HasPrefix(stderr, "未設定 nrfutil："+nrfutilCheckAbortedText+"\n")
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := newFakeRelease(t)
+			release.bundle()
+			env := release.env(configDirEnv + "=" + filepath.Join(t.TempDir(), "cfg"))
+			_, first := runBinaryToExit(t, release.binary, env, 20*time.Second, "-check")
+			if got := <-first; got.code != 0 {
+				t.Fatalf("first -check = %d; stdout:\n%s", got.code, got.stdout)
+			}
+			started := filepath.Join(t.TempDir(), "started")
+			config := release.launcher
+			config.StartedFile = map[string]string{"version": started}
+			config.Block = map[string]bool{"version": true}
+			release.setLauncher(config)
+
+			cmd, result := runBinaryToExit(t, release.binary, env, 30*time.Second, tc.args(release)...)
+			waitForFile(t, started, 10*time.Second)
+			interruptGroup(t, cmd.Process.Pid)
+			got := <-result
+			if got.code != 1 || !tc.want(got.stdout, got.stderr) || strings.Contains(got.stdout+got.stderr, nrfutilInstallAbortedText) {
+				t.Errorf("exit code = %d; stdout:\n%s\nstderr:\n%s\nwant 1 and %q", got.code, got.stdout, got.stderr, nrfutilCheckAbortedText)
+			}
+			if _, err := os.Stat(release.marker()); err != nil {
+				t.Errorf("the completion marker of the finished install is gone: %v", err)
+			}
+			release.assertNoLauncherLeft()
 		})
 	}
 }

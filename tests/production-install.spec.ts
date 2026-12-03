@@ -36,7 +36,7 @@ case "$*" in
     ;;
   "install --tarball "*)
     touch "$FAKE_DIR/started"
-    while [ ! -f "$FAKE_DIR/release" ]; do sleep 0.05; done
+    while [ ! -f "$FAKE_DIR/release" ]; do [ -d "$FAKE_DIR" ] || exit 6; sleep 0.05; done
     head -n 1 "$3" > "$bin/device"
     ;;
   *) echo "$*" >> "$FAKE_DIR/refused"; exit 3 ;;
@@ -77,7 +77,7 @@ async function startProduction(): Promise<Instance> {
     stdio: ["ignore", "pipe", "pipe"],
   });
   const instance: Instance = { child, url: "", root, fakeDir, state, console: [] };
-  await new Promise<void>((resolve, reject) => {
+  const started = new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`no URL within 20s:\n${instance.console.join("")}`)), 20_000);
     child.stdout!.setEncoding("utf8").on("data", (chunk: string) => {
       instance.console.push(chunk);
@@ -94,6 +94,12 @@ async function startProduction(): Promise<Instance> {
       reject(new Error(`exited early (code ${code}, signal ${signal}):\n${instance.console.join("")}`));
     });
   });
+  try {
+    await started;
+  } catch (error) {
+    await stopInstance(instance);
+    throw error;
+  }
   return instance;
 }
 
@@ -112,29 +118,36 @@ async function stopInstance(instance: Instance) {
 test.describe("production startup installs nRF Util in the background", () => {
   test.skip(process.platform === "win32", "the fake launcher is a POSIX shell script");
 
-  let instance: Instance;
+  let instance: Instance | undefined;
   test.beforeEach(async () => {
     instance = await startProduction();
   });
   test.afterEach(async () => {
-    await stopInstance(instance);
+    if (instance) await stopInstance(instance);
+    instance = undefined;
   });
 
   test("the page blocks flash and detect while installing, then shows the trace and unblocks", async ({ page }) => {
+    if (!instance) throw new Error("the app did not start");
     await page.goto(instance.url);
     await expect(page.locator("#toolMessage")).toHaveText(new RegExp(`^(${CHECKING}|${INSTALLING})$`));
     await expect.poll(() => existsSync(path.join(instance.fakeDir, "started"))).toBe(true);
 
     await expect(page.locator("#toolMessage")).toHaveText(INSTALLING, { timeout: 10_000 });
     await expect(page.locator("#toolContact")).toHaveText(INSTALLING);
+    await expect(page.locator("#toolContact")).toHaveClass(/pending/);
+    await expect(page.locator("#toolStatus")).toHaveClass(/pending/);
+    await expect(page.locator("#toolStatus .status-dot")).toHaveCSS("background-color", "rgb(138, 153, 166)");
     await page.setInputFiles("#firmware", firmwareFile());
     await expect(page.locator("#flashButton")).toBeDisabled();
     await expect(page.locator("#detectButton")).toBeDisabled();
     await expect(page.locator("#installButton")).toHaveCount(0);
-    await expect(page.locator(".log-line", { hasText: START })).toHaveCount(1, { timeout: 10_000 });
+    await expect(page.locator(".log-line.info", { hasText: START })).toHaveCount(1, { timeout: 10_000 });
 
     writeFileSync(path.join(instance.fakeDir, "release"), "");
-    await expect(page.locator(".log-line", { hasText: RESULT })).toHaveCount(1, { timeout: 15_000 });
+    await expect(page.locator(".log-line.success", { hasText: RESULT })).toHaveCount(1, { timeout: 15_000 });
+    await expect(page.locator(".log-line.error", { hasText: RESULT })).toHaveCount(0);
+    await expect(page.locator("#toolStatus")).not.toHaveClass(/pending/);
     await expect(page.locator("#toolMessage")).not.toHaveText(INSTALLING);
     await expect(page.locator("#toolContact")).toBeHidden();
     await expect(page.locator("#flashButton")).toBeEnabled();

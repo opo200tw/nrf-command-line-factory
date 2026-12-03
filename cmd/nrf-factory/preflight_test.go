@@ -49,8 +49,8 @@ func writeFakeNRFUtil(t *testing.T, body string) string {
 func TestPreflightWithoutNRFUtil(t *testing.T) {
 	isolatePreflight(t)
 	status := preflight(passthroughNRFUtilEnv(), "nrfutil")
-	if status.ready || status.deviceReady {
-		t.Errorf("status = %+v, want neither ready nor deviceReady", status)
+	if status.ready || status.deviceVersion != "" {
+		t.Errorf("status = %+v, want neither ready nor a device version", status)
 	}
 	if want := "找不到 nrfutil"; status.message != want {
 		t.Errorf("message = %q, want %q", status.message, want)
@@ -62,13 +62,13 @@ func TestPreflightWithFakeNRFUtil(t *testing.T) {
 		t.Skip("fake nrfutil is a /bin/sh script, which Windows cannot execute")
 	}
 	cases := []struct {
-		name            string
-		body            string
-		installJLink    bool
-		wantReady       bool
-		wantDeviceReady bool
-		wantMessage     string
-		wantContains    []string
+		name              string
+		body              string
+		installJLink      bool
+		wantReady         bool
+		wantDeviceVersion bool
+		wantMessage       string
+		wantContains      []string
 	}{
 		{
 			name:        "nrfutil fails to run",
@@ -81,18 +81,18 @@ func TestPreflightWithFakeNRFUtil(t *testing.T) {
 			wantMessage: "缺少 nrfutil device 命令",
 		},
 		{
-			name:            "J-Link not installed",
-			body:            fakeCoreAnswer + fakeDeviceAnswer,
-			wantDeviceReady: true,
-			wantContains:    []string{"找不到 SEGGER J-Link", "V1.23a"},
+			name:              "J-Link not installed",
+			body:              fakeCoreAnswer + fakeDeviceAnswer,
+			wantDeviceVersion: true,
+			wantContains:      []string{"找不到 SEGGER J-Link", "V1.23a"},
 		},
 		{
-			name:            "ready",
-			body:            fakeCoreAnswer + fakeDeviceAnswer,
-			installJLink:    true,
-			wantReady:       true,
-			wantDeviceReady: true,
-			wantMessage:     "nrfutil 0.0.0-fake · nrfutil-device 0.0.0-fake · SEGGER J-Link V1.23a OK",
+			name:              "ready",
+			body:              fakeCoreAnswer + fakeDeviceAnswer,
+			installJLink:      true,
+			wantReady:         true,
+			wantDeviceVersion: true,
+			wantMessage:       "nrfutil 0.0.0-fake · nrfutil-device 0.0.0-fake · SEGGER J-Link V1.23a OK",
 		},
 	}
 	for _, tc := range cases {
@@ -109,9 +109,9 @@ func TestPreflightWithFakeNRFUtil(t *testing.T) {
 			}
 			status := preflight(passthroughNRFUtilEnv(), writeFakeNRFUtil(t, tc.body))
 
-			if status.ready != tc.wantReady || status.deviceReady != tc.wantDeviceReady {
-				t.Errorf("ready = %v, deviceReady = %v; want %v, %v (message %q)",
-					status.ready, status.deviceReady, tc.wantReady, tc.wantDeviceReady, status.message)
+			if status.ready != tc.wantReady || (status.deviceVersion != "") != tc.wantDeviceVersion {
+				t.Errorf("ready = %v, device version = %q; want %v, a device version %v (message %q)",
+					status.ready, status.deviceVersion, tc.wantReady, tc.wantDeviceVersion, status.message)
 			}
 			if tc.wantMessage != "" && status.message != tc.wantMessage {
 				t.Errorf("message = %q, want %q", status.message, tc.wantMessage)

@@ -31,7 +31,6 @@ export type AppState = {
   rightCount: number;
   busy: boolean;
   toolReady: boolean;
-  deviceReady: boolean;
   toolMessage: string;
   command: string;
   version: string;
@@ -49,6 +48,11 @@ export type AppState = {
   // True while nRF Util is checked or installed, when that failed, when a pinned
   // nrfutil no longer matches, or when the config is unreadable.
   toolBlocked?: boolean;
+  // True only while nRF Util is checked or installed; the page shows that wait
+  // in a neutral style instead of as a failure.
+  toolPending?: boolean;
+  // The install flow's waiting, start and result lines.
+  installTrace?: { level: "info" | "success" | "error"; message: string }[];
   // Unconfirmed flashes found at startup; absent when there are none.
   notices?: string[];
   // Only GET /api/state carries the operation limits.
@@ -111,7 +115,6 @@ export function defaultState(overrides: Partial<AppState> = {}): AppState {
     rightCount: 0,
     busy: false,
     toolReady: true,
-    deviceReady: true,
     toolMessage: "nrfutil 7.13.0 · device 2.7.6 · SEGGER J-Link V9.60 OK",
     command: "nrfutil",
     version: "test-1.2.3",

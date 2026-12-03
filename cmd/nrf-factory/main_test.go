@@ -360,11 +360,11 @@ exit 1
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	hint := jLinkInstallHint(passthroughNRFUtilEnv(), script)
+	hint := jLinkInstallHint(context.Background(), passthroughNRFUtilEnv(), script)
 	if !strings.Contains(hint, "V9.24a") {
 		t.Fatalf("hint %q should include suggested V9.24a", hint)
 	}
-	msg := jLinkMissingMessage(passthroughNRFUtilEnv(), script)
+	msg := jLinkMissingMessage(context.Background(), passthroughNRFUtilEnv(), script)
 	if !strings.Contains(msg, "找不到") || !strings.Contains(msg, "V9.24a") {
 		t.Fatalf("missing message should name suggested version: %q", msg)
 	}
@@ -383,7 +383,7 @@ func TestProbeJLink(t *testing.T) {
 
 	// nothing on PATH and nothing installed
 	env := passthroughNRFUtilEnv()
-	ok, msg, found := probeJLink(env, "nonexistent-nrfutil")
+	ok, msg, found := probeJLink(context.Background(), env, "nonexistent-nrfutil")
 	if ok || msg == "" {
 		t.Fatalf("expected J-Link missing, got ok=%v msg=%q", ok, msg)
 	}
@@ -399,7 +399,7 @@ func TestProbeJLink(t *testing.T) {
 	if err := os.WriteFile(pathFake, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ok, msg, found = probeJLink(env, "nonexistent-nrfutil")
+	ok, msg, found = probeJLink(context.Background(), env, "nonexistent-nrfutil")
 	if ok {
 		t.Fatal("expected failure when version cannot be read")
 	}
@@ -422,7 +422,7 @@ func TestProbeJLink(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ok, ver, found := probeJLink(env, "nonexistent-nrfutil")
+	ok, ver, found := probeJLink(context.Background(), env, "nonexistent-nrfutil")
 	if !ok {
 		t.Fatalf("expected J-Link OK via versioned install dir, got %q", ver)
 	}
@@ -589,7 +589,7 @@ func TestToolUploadSetsCommand(t *testing.T) {
 	var probed string
 	application.probe = func(path string) toolStatus {
 		probed = path
-		return toolStatus{ready: true, deviceReady: true, message: "工具就緒", path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkReady: true, jLinkDetail: "V9.24a"}
+		return toolStatus{ready: true, message: "工具就緒", path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkReady: true, jLinkDetail: "V9.24a"}
 	}
 	var runLog bytes.Buffer
 	application.runLog = &runLog
@@ -642,7 +642,7 @@ const unreadableJLinkExe = "J-Link 執行檔：/opt/SEGGER/JLink/JLinkExe（來�
 
 func unreadableJLinkStatus(path string) toolStatus {
 	detail := "偵測到 SEGGER J-Link 但讀不到安裝版本"
-	return toolStatus{deviceReady: true, message: detail, path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkDetail: detail, jLinkExe: unreadableJLinkExe}
+	return toolStatus{message: detail, path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkDetail: detail, jLinkExe: unreadableJLinkExe}
 }
 
 func assertJLinkExeFollowsToolCheck(t *testing.T, runLog string) {
@@ -748,7 +748,7 @@ func TestRunningFlashRejectsEveryOtherRequest(t *testing.T) {
 	application.devMode = true
 	application.probe = func(string) toolStatus {
 		probeCalls.Add(1)
-		return toolStatus{ready: true, deviceReady: true, message: "probed"}
+		return toolStatus{ready: true, message: "probed"}
 	}
 
 	flashRecorder := httptest.NewRecorder()

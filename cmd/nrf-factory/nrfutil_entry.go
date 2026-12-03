@@ -101,9 +101,27 @@ func (w linePrefixWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// installTraceWriter copies the waiting, start and result lines into the
-// notices, which is how the page's trace receives them without a new
-// /api/state field; every line also goes to the console and the run log.
+type traceLine struct {
+	Level   string `json:"level"`
+	Message string `json:"message"`
+}
+
+// installTraceLevel colours the page's trace: only a finished install is a
+// success, and every other result line is a failure, timeout or abort.
+func installTraceLevel(line string) (string, bool) {
+	switch {
+	case strings.HasPrefix(line, nrfutilWaitingText), strings.HasPrefix(line, nrfutilInstallStartPrefix):
+		return "info", true
+	case line == nrfutilInstallResultPrefix+"完成":
+		return "success", true
+	case strings.HasPrefix(line, nrfutilInstallResultPrefix):
+		return "error", true
+	}
+	return "", false
+}
+
+// installTraceWriter sends the waiting, start and result lines to the page's
+// trace; every line also goes to the console and the run log.
 type installTraceWriter struct {
 	a   *app
 	out io.Writer
@@ -112,19 +130,13 @@ type installTraceWriter struct {
 func (w installTraceWriter) Write(p []byte) (int, error) {
 	_, _ = w.out.Write(p)
 	for _, line := range strings.Split(strings.TrimRight(string(p), "\n"), "\n") {
-		if strings.HasPrefix(line, nrfutilWaitingText) || strings.HasPrefix(line, nrfutilInstallStartPrefix) || strings.HasPrefix(line, nrfutilInstallResultPrefix) {
+		if level, ok := installTraceLevel(line); ok {
 			w.a.mu.Lock()
-			w.a.notices = append(w.a.notices, line)
+			w.a.installTrace = append(w.a.installTrace, traceLine{Level: level, Message: line})
 			w.a.mu.Unlock()
 		}
 	}
 	return len(p), nil
-}
-
-func (a *app) setInstallBlock(message string) {
-	a.mu.Lock()
-	a.installBlock = message
-	a.mu.Unlock()
 }
 
 // startNRFUtilInstall runs the install flow in the background so the window
@@ -132,18 +144,22 @@ func (a *app) setInstallBlock(message string) {
 func (a *app) startNRFUtilInstall(o nrfutilInstallOptions) {
 	ctx, cancel := a.opContext(o.deadline)
 	done := make(chan struct{})
-	o.onInstallStart = func() { a.setInstallBlock(nrfutilInstallingText) }
+	o.onInstallStart = func() {
+		a.mu.Lock()
+		a.installBlock = nrfutilInstallingText
+		a.mu.Unlock()
+	}
 	a.mu.Lock()
 	a.installCancel, a.installDone = cancel, done
 	a.mu.Unlock()
 	go func() {
 		defer close(done)
 		defer cancel()
-		a.finishNRFUtilInstall(ensureStationNRFUtil(ctx, o))
+		a.finishNRFUtilInstall(ctx, ensureStationNRFUtil(ctx, o))
 	}()
 }
 
-func (a *app) finishNRFUtilInstall(result nrfutilInstallResult) {
+func (a *app) finishNRFUtilInstall(ctx context.Context, result nrfutilInstallResult) {
 	if !result.ready {
 		a.mu.Lock()
 		a.installBlock = result.message
@@ -153,7 +169,7 @@ func (a *app) finishNRFUtilInstall(result nrfutilInstallResult) {
 		fmt.Fprintln(a.runLog, line)
 		return
 	}
-	status := preflightInstalled(a.currentCommand(), result)
+	status := preflightInstalled(ctx, a.currentCommand(), result)
 	a.mu.Lock()
 	a.env = result.env
 	a.setToolStatus(status)
@@ -163,8 +179,8 @@ func (a *app) finishNRFUtilInstall(result nrfutilInstallResult) {
 	fmt.Fprintln(a.runLog, line)
 }
 
-// abortNRFUtilInstall cancels a running install, which kills the nrfutil
-// process tree and leaves no completion marker, and waits up to limit for it.
+// abortNRFUtilInstall never waits for the install to finish: half an install
+// is redone on the next start, so a stop only waits for nrfutil to exit.
 func (a *app) abortNRFUtilInstall(limit time.Duration) {
 	a.mu.Lock()
 	cancel, done := a.installCancel, a.installDone
@@ -265,7 +281,7 @@ func reportStationCheck(command string, result nrfutilInstallResult, inflightDir
 		fmt.Fprintln(out, "[INFO] "+nrfutilHomeLabel+result.home)
 	}
 	if result.failure == nrfutilFailAborted {
-		fmt.Fprintln(out, nrfutilInstallAbortedText)
+		fmt.Fprintln(out, result.message)
 		return false
 	}
 	if result.installed {
@@ -273,7 +289,7 @@ func reportStationCheck(command string, result nrfutilInstallResult, inflightDir
 	}
 	probe := func(string) toolStatus { return toolStatus{message: result.message} }
 	if result.ready {
-		probe = func(command string) toolStatus { return preflightInstalled(command, result) }
+		probe = func(command string) toolStatus { return preflightInstalled(context.Background(), command, result) }
 	}
 	return runCheck(command, probe, suggestedJLinkVersionWith(result.env), nrfutilRunner(result.env), inflightDir, out)
 }

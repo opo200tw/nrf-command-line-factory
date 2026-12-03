@@ -6,83 +6,12 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 )
-
-// stationJLink puts a fake JLinkExe first on PATH and hides any installed one.
-func stationJLink(t *testing.T) {
-	t.Helper()
-	dir := t.TempDir()
-	writeScript(t, filepath.Join(dir, "JLinkExe"), "exit 0\n")
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	prev := jLinkSearchGlobs
-	jLinkSearchGlobs = nil
-	t.Cleanup(func() { jLinkSearchGlobs = prev })
-}
-
-func TestEveryNRFUtilCallCarriesTheDedicatedEnvironment(t *testing.T) {
-	f := newInstallFixture(t)
-	answers := stationAnswers()
-	answers["device"] = fakeLauncherAnswer{}
-	f.setLauncher(fakeLauncherConfig{Answers: answers})
-	result := ensureNRFUtilInstalled(context.Background(), f.opts)
-	if !result.ready {
-		t.Fatalf("install = %+v", result)
-	}
-	externalHome := filepath.Join(t.TempDir(), "shared-home")
-	externalBootstrap := filepath.Join(t.TempDir(), "external.tar.gz")
-	t.Setenv(fakeLauncherConfigEnv, f.config)
-	t.Setenv("NRFUTIL_HOME", externalHome)
-	t.Setenv("NRFUTIL_BOOTSTRAP_TARBALL_PATH", externalBootstrap)
-	stationJLink(t)
-	isolateTemp(t)
-	launcher := f.opts.command
-
-	status := preflightInstalled(launcher, result)
-	if !status.ready {
-		t.Fatalf("tool check after install = %+v", status)
-	}
-	if got := probeNRFUtilCore(result.env, launcher); got.coreVersion == "" {
-		t.Errorf("-set-nrfutil verification = %+v", got)
-	}
-	if !runCheck(launcher, func(string) toolStatus { return status }, suggestedJLinkVersionWith(result.env), nrfutilRunner(result.env), "", io.Discard) {
-		t.Error("-check failed with the installed fake launcher")
-	}
-
-	application := newApp(launcher, nil, true, "ready")
-	application.env = result.env
-	application.setToolStatus(status)
-	application.handleDetect(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/detect", nil))
-	application.handleFlash(httptest.NewRecorder(), flashRequest(t, "L", "app.hex", ":00000001FF\n"))
-	_, _ = readChipBytes(context.Background(), application.run, launcher, "000000000123", 0x1000, 4)
-
-	seen := map[string]bool{}
-	for _, c := range readFakeLauncherCalls(t, f.calls) {
-		if c.Home != result.home || !c.BootstrapSet || c.Bootstrap == "" || c.Bootstrap == externalBootstrap {
-			t.Errorf("call %q ran with home %q and bootstrap %q; want %q and the flow's bootstrap path", c.Args, c.Home, c.Bootstrap, result.home)
-		}
-		key := c.Args[0]
-		if len(c.Args) > 1 {
-			key += " " + c.Args[1]
-		}
-		seen[key] = true
-	}
-	for _, kind := range []string{"--version", "device --version", "device list", "device device-info", "device program", "device read"} {
-		if !seen[kind] {
-			t.Errorf("no %q call was made, so its environment is unchecked; seen %v", kind, seen)
-		}
-	}
-	if _, err := os.Stat(externalHome); err == nil {
-		t.Error("the external NRFUTIL_HOME was written")
-	}
-}
 
 func TestNoNRFUtilRunsWithoutAReadyResult(t *testing.T) {
 	f := newInstallFixture(t)
@@ -102,111 +31,11 @@ func TestNoNRFUtilRunsWithoutAReadyResult(t *testing.T) {
 	}
 	isolateTemp(t)
 	application := startupInstallApp(nrfutilChoice{command: launcher, source: toolSourceBundled}, io.Discard)
-	application.finishNRFUtilInstall(failed)
+	application.finishNRFUtilInstall(context.Background(), failed)
 	assertRefused(t, application, nrfutilInstallFailedText)
 	if calls := readFakeLauncherCalls(t, f.calls); len(calls) != 0 {
 		t.Errorf("nrfutil ran without a ready install: %+v", calls)
 	}
-}
-
-type installedApp struct {
-	*app
-	console *lockedBuffer
-}
-
-func startFixtureInstall(t *testing.T, f *installFixture) installedApp {
-	t.Helper()
-	t.Setenv(fakeLauncherConfigEnv, f.config)
-	stationJLink(t)
-	application := startupInstallApp(nrfutilChoice{command: f.opts.command, source: toolSourceBundled}, io.Discard)
-	console := &lockedBuffer{}
-	application.console = console
-	opts := f.opts
-	opts.log = installTraceWriter{application, console}
-	application.startNRFUtilInstall(opts)
-	return installedApp{application, console}
-}
-
-func (a installedApp) waitDone(t *testing.T) {
-	t.Helper()
-	a.mu.Lock()
-	done := a.installDone
-	a.mu.Unlock()
-	waitFor(t, done, "the install flow to end")
-}
-
-func assertRefused(t *testing.T, a *app, want string) {
-	t.Helper()
-	for _, tc := range []struct {
-		name    string
-		handler http.HandlerFunc
-		request *http.Request
-	}{
-		{"flash", a.handleFlash, flashRequest(t, "L", "app.hex", ":00000001FF\n")},
-		{"detect", a.handleDetect, httptest.NewRequest(http.MethodPost, "/api/detect", nil)},
-	} {
-		recorder := httptest.NewRecorder()
-		tc.handler(recorder, tc.request)
-		if recorder.Code != http.StatusConflict || decodeAPIError(t, recorder) != want {
-			t.Errorf("%s = %d %q, want 409 %q", tc.name, recorder.Code, recorder.Body.String(), want)
-		}
-	}
-	if a.isBusy() {
-		t.Error("a refused request left the app busy")
-	}
-}
-
-func TestStartupInstallStateBlocksThenClears(t *testing.T) {
-	f := newInstallFixture(t)
-	dir := t.TempDir()
-	started, release := filepath.Join(dir, "started"), filepath.Join(dir, "release")
-	f.setLauncher(fakeLauncherConfig{
-		Answers:     stationAnswers(),
-		StartedFile: map[string]string{"install": started},
-		WaitFile:    map[string]string{"install": release},
-	})
-	isolateTemp(t)
-
-	pending := startupInstallApp(nrfutilChoice{command: f.opts.command, source: toolSourceBundled}, io.Discard)
-	if state := pending.currentSnapshot(); !state.ToolBlocked || state.ToolReady || state.ToolMessage != nrfutilCheckingText {
-		t.Fatalf("before the flow starts: state = %+v", state)
-	}
-	assertRefused(t, pending, nrfutilCheckingText)
-
-	a := startFixtureInstall(t, f)
-	waitForFile(t, started, 10*time.Second)
-	if state := a.currentSnapshot(); !state.ToolBlocked || state.ToolReady || state.ToolMessage != nrfutilInstallingText {
-		t.Fatalf("while installing: state = %+v", state)
-	}
-	assertRefused(t, a.app, nrfutilInstallingText)
-
-	touch(t, release)
-	a.waitDone(t)
-	state := a.currentSnapshot()
-	if state.ToolBlocked || !state.ToolReady || !strings.Contains(state.ToolMessage, testedCoreVersion) {
-		t.Fatalf("after the install: state = %+v", state)
-	}
-	start := nrfutilInstallStartPrefix + pinnedNRFUtilVersions().label() + "（" + nrfutilReasonFirstInstall + "）"
-	result := nrfutilInstallResultPrefix + "完成"
-	if !slices.Contains(state.Notices, start) || !slices.Contains(state.Notices, result) {
-		t.Errorf("notices = %q, want the start and result lines in the trace", state.Notices)
-	}
-	if !strings.Contains(a.console.String(), start+"\n") {
-		t.Errorf("console = %q, want the start line", a.console.String())
-	}
-}
-
-func TestStartupInstallFailureKeepsHandlersRefused(t *testing.T) {
-	f := newInstallFixture(t)
-	f.setLauncher(fakeLauncherConfig{Answers: stationAnswers(), Fail: map[string]bool{"install": true}})
-	isolateTemp(t)
-	a := startFixtureInstall(t, f)
-	a.waitDone(t)
-	state := a.currentSnapshot()
-	if !state.ToolBlocked || state.ToolReady || state.ToolMessage != nrfutilInstallFailedText {
-		t.Fatalf("state = %+v, want blocked with %q", state, nrfutilInstallFailedText)
-	}
-	assertRefused(t, a.app, nrfutilInstallFailedText)
 }
 
 // Another running instance is flashing while this one would have to reinstall:
@@ -249,7 +78,8 @@ func TestStationFlashActiveReadsTheStateDir(t *testing.T) {
 	}
 }
 
-func TestRunStopAbortsTheStartupInstallAtOnce(t *testing.T) {
+func blockedFixtureInstall(t *testing.T) (*installFixture, installedApp) {
+	t.Helper()
 	f := newInstallFixture(t)
 	started := filepath.Join(t.TempDir(), "started")
 	f.setLauncher(fakeLauncherConfig{
@@ -259,6 +89,23 @@ func TestRunStopAbortsTheStartupInstallAtOnce(t *testing.T) {
 	})
 	a := startFixtureInstall(t, f)
 	waitForFile(t, started, 10*time.Second)
+	return f, a
+}
+
+func (f *installFixture) assertAbortedInstallGone() {
+	f.t.Helper()
+	if _, err := os.Stat(f.marker()); err == nil {
+		f.t.Error("an aborted install wrote its completion marker")
+	}
+	var pids []int
+	for _, c := range readFakeLauncherCalls(f.t, f.calls) {
+		pids = append(pids, c.Pid)
+	}
+	assertProcessesGone(f.t, pids)
+}
+
+func TestRunStopAbortsTheStartupInstallAtOnce(t *testing.T) {
+	f, a := blockedFixtureInstall(t)
 
 	begin := time.Now()
 	r := startRunStop(t, a.app, nil, nil, time.Minute)
@@ -267,17 +114,29 @@ func TestRunStopAbortsTheStartupInstallAtOnce(t *testing.T) {
 	if elapsed := time.Since(begin); elapsed > abortGrace {
 		t.Errorf("stop took %v, want the install aborted within %v", elapsed, abortGrace)
 	}
-	if !strings.Contains(a.console.String(), nrfutilInstallResultPrefix+"已中止\n") {
-		t.Errorf("console = %q, want the aborted result line", a.console.String())
+	if !strings.Contains(a.console.String(), nrfutilInstallResultPrefix+"已中止\n") || !strings.Contains(a.console.String(), nrfutilInstallAbortedText+"\n") {
+		t.Errorf("console = %q, want the aborted result line and the install-aborted message", a.console.String())
 	}
-	if _, err := os.Stat(filepath.Join(f.root(), pinnedNRFUtilVersions().dirName()+nrfutilReadySuffix)); err == nil {
-		t.Error("an aborted install wrote its completion marker")
+	f.assertAbortedInstallGone()
+}
+
+// The window failing to open exits through fail, which does not return: the
+// install must be ended first, or nrfutil outlives the program.
+func TestWindowFailureAbortsTheStartupInstall(t *testing.T) {
+	f, a := blockedFixtureInstall(t)
+	a.mu.Lock()
+	a.notices = []string{"上次有一筆燒錄沒有得到結果：A"}
+	a.mu.Unlock()
+
+	var got []string
+	code := serveWindow(a.app, true,
+		func() (*browserSession, string) { return nil, guiNoBrowserMessage },
+		func(*browserSession) int { t.Error("stop ran after the window failed"); return 0 },
+		func(code int, message string, notices ...string) { got = append([]string{message}, notices...) })
+	if code != 1 || len(got) != 2 || got[0] != guiNoBrowserMessage || got[1] != "上次有一筆燒錄沒有得到結果：A" {
+		t.Errorf("serveWindow = %d, fail got %q", code, got)
 	}
-	var pids []int
-	for _, c := range readFakeLauncherCalls(t, f.calls) {
-		pids = append(pids, c.Pid)
-	}
-	assertProcessesGone(t, pids)
+	f.assertAbortedInstallGone()
 }
 
 func TestBuildWithoutPackageHashesRefusesToInstall(t *testing.T) {

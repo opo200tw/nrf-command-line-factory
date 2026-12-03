@@ -16,7 +16,6 @@ import (
 
 var readyStatus = toolStatus{
 	ready:         true,
-	deviceReady:   true,
 	message:       "nrfutil 8.0.0 · nrfutil-device 2.8.0 · SEGGER J-Link V9.24a OK",
 	path:          "/opt/nrfutil",
 	coreVersion:   "nrfutil 8.0.0",
@@ -467,7 +466,7 @@ exit 1
 
 	env := passthroughNRFUtilEnv()
 	status := preflight(env, "nrfutil")
-	if status.ready || !status.deviceReady || status.jLinkReady {
+	if status.ready || status.deviceVersion == "" || status.jLinkReady {
 		t.Fatalf("without J-Link: %+v", status)
 	}
 	if status.path != nrfutil || status.coreVersion != "nrfutil 8.0.0" || status.deviceVersion != "nrfutil-device 2.8.0" {
@@ -485,7 +484,7 @@ exit 1
 		t.Fatal(err)
 	}
 	status = preflight(env, "nrfutil")
-	if !status.ready || !status.deviceReady || !status.jLinkReady || status.jLinkDetail != "V7.94" {
+	if !status.ready || status.deviceVersion == "" || !status.jLinkReady || status.jLinkDetail != "V7.94" {
 		t.Fatalf("with J-Link: %+v", status)
 	}
 	if want := "nrfutil 8.0.0 · nrfutil-device 2.8.0 · SEGGER J-Link V7.94 OK"; status.message != want {
@@ -511,7 +510,7 @@ exit 1
 		t.Fatal(err)
 	}
 	status = preflight(env, "nrfutil")
-	if status.path != "" || status.coreVersion != "" || status.ready || status.deviceReady {
+	if status.path != "" || status.coreVersion != "" || status.ready || status.deviceVersion != "" {
 		t.Fatalf("missing nrfutil: %+v", status)
 	}
 }

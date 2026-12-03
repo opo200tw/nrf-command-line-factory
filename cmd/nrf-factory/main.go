@@ -124,8 +124,10 @@ var (
 
 const programOutputTail = 64 << 10
 
-// testedDeviceVersion is the nrfutil-device version verified on hardware in the
-// Windows 11 VM on 2026-12-02; bump it (and the docs) only after verifying a newer one.
+// testedDeviceVersion is the nrfutil-device version the program installs and
+// requires. A version change moves this constant, the device entries in
+// 3rd/MANIFEST.json and the device package files in 3rd/ together (design 6.9);
+// a test fails when the constant and the manifest disagree.
 const testedDeviceVersion = "2.19.4"
 
 var probeOpenFailures = []string{
@@ -158,7 +160,6 @@ type app struct {
 	run         commandRunner
 	probe       func(string) toolStatus
 	toolReady   bool
-	deviceReady bool
 	toolMessage string
 	toolMissing bool
 	toolSource  string
@@ -175,6 +176,9 @@ type app struct {
 	installBlock  string
 	installCancel context.CancelFunc
 	installDone   chan struct{}
+	// installTrace is kept apart from notices, which only report unconfirmed
+	// flashes from an earlier run.
+	installTrace []traceLine
 	// env is the zero value, which no nrfutil run accepts, until the install
 	// flow is ready; developer mode sets the pass-through value at start.
 	env nrfutilEnv
@@ -203,11 +207,9 @@ type app struct {
 	serials *serialBook
 }
 
-// toolStatus is what a preflight probe reports. deviceReady tracks the nrfutil
-// device command specifically, independent of the J-Link check.
+// toolStatus is what a preflight probe reports.
 type toolStatus struct {
 	ready         bool
-	deviceReady   bool
 	message       string
 	path          string
 	coreVersion   string
@@ -255,13 +257,16 @@ type snapshot struct {
 	Notices         []string       `json:"notices,omitempty"`
 	Busy            bool           `json:"busy"`
 	ToolReady       bool           `json:"toolReady"`
-	DeviceReady     bool           `json:"deviceReady"`
 	ToolMessage     string         `json:"toolMessage"`
-	ToolMissing     bool           `json:"toolMissing,omitempty"`
-	ToolSource      string         `json:"toolSource,omitempty"`
-	ToolBlocked     bool           `json:"toolBlocked,omitempty"`
-	Command         string         `json:"command"`
-	Version         string         `json:"version"`
+	// ToolPending is set only while nRF Util is checked or installed, so the
+	// page can show that wait neutrally instead of as a failure.
+	ToolPending  bool        `json:"toolPending,omitempty"`
+	InstallTrace []traceLine `json:"installTrace,omitempty"`
+	ToolMissing  bool        `json:"toolMissing,omitempty"`
+	ToolSource   string      `json:"toolSource,omitempty"`
+	ToolBlocked  bool        `json:"toolBlocked,omitempty"`
+	Command      string      `json:"command"`
+	Version      string      `json:"version"`
 }
 
 type apiEvent struct {
@@ -1370,7 +1375,6 @@ func (a *app) releaseBusyLocked(gen uint64) {
 // is running.
 func (a *app) setToolStatus(status toolStatus) {
 	a.toolReady = status.ready
-	a.deviceReady = status.deviceReady
 	a.toolMessage = status.message
 	a.toolProbe = status
 	a.toolMissing = status.nrfutilMissing() && a.toolBlock == ""
@@ -1392,7 +1396,8 @@ func (a *app) toolBlockMessage() string {
 	return a.installBlock
 }
 
-// statusMessageLocked is what the page and the run log show as the tool state.
+// statusMessageLocked lets a toolBlock outrank the install state: a refused
+// nrfutil is never installed, so its message is the one that explains why.
 func (a *app) statusMessageLocked() string {
 	if a.toolBlock == "" && a.installBlock != "" {
 		return a.installBlock
@@ -1417,8 +1422,8 @@ func (a *app) snapshotLocked() snapshot {
 		Projects:     make([]projectState, len(a.projects)),
 		Busy:         a.busy,
 		ToolReady:    a.toolReady && a.installBlock == "",
-		DeviceReady:  a.deviceReady,
 		ToolMessage:  a.statusMessageLocked(),
+		ToolPending:  a.toolBlock == "" && (a.installBlock == nrfutilCheckingText || a.installBlock == nrfutilInstallingText),
 		ToolMissing:  a.toolMissing,
 		ToolSource:   a.toolSource,
 		ToolBlocked:  a.toolBlock != "" || a.installBlock != "",
@@ -1446,6 +1451,9 @@ func (a *app) snapshotLocked() snapshot {
 	}
 	if len(a.notices) > 0 {
 		state.Notices = append([]string(nil), a.notices...)
+	}
+	if len(a.installTrace) > 0 {
+		state.InstallTrace = append([]traceLine(nil), a.installTrace...)
 	}
 	return state
 }
@@ -1666,10 +1674,6 @@ func probeNRFUtilCore(env nrfutilEnv, command string) toolStatus {
 	return toolStatus{path: path, coreVersion: coreVersion}
 }
 
-func probeNRFUtilCoreWith(env nrfutilEnv) func(string) toolStatus {
-	return func(command string) toolStatus { return probeNRFUtilCore(env, command) }
-}
-
 func probeNRFUtil(env nrfutilEnv, command string) toolStatus {
 	status := probeNRFUtilCore(env, command)
 	if status.coreVersion == "" {
@@ -1687,7 +1691,7 @@ func probeNRFUtil(env nrfutilEnv, command string) toolStatus {
 }
 
 func nrfutilReadyStatus(path, coreVersion, deviceVersion string) toolStatus {
-	return toolStatus{ready: true, deviceReady: true, message: coreVersion + " · " + deviceVersion, path: path, coreVersion: coreVersion, deviceVersion: deviceVersion}
+	return toolStatus{ready: true, message: coreVersion + " · " + deviceVersion, path: path, coreVersion: coreVersion, deviceVersion: deviceVersion}
 }
 
 // jLinkSearchGlobs lists glob patterns for the SEGGER J-Link executable in its
@@ -1768,8 +1772,8 @@ var (
 // testedJLinkVersion asks nrfutil which J-Link version the device command was
 // tested against, so a missing-J-Link message can name the right one. Returns
 // "" when it cannot be determined.
-func testedJLinkVersion(env nrfutilEnv, command string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func testedJLinkVersion(parent context.Context, env nrfutilEnv, command string) string {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	out, err := nrfutilCombinedOutput(ctx, env, command, "device", "--version", "--json")
 	if err != nil {
@@ -1900,8 +1904,8 @@ func parseJLinkVersion(v string) (major, minor int, letter byte, ok bool) {
 }
 
 // versionFromJLinkExe runs the commander briefly and parses the banner version.
-func versionFromJLinkExe(exe string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+func versionFromJLinkExe(parent context.Context, exe string) string {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe)
 	hideConsole(cmd)
@@ -1915,8 +1919,8 @@ func versionFromJLinkExe(exe string) string {
 
 // installedJLinkVersion prefers the version nrfutil actually loaded, then the
 // install directory name, then the commander banner.
-func installedJLinkVersion(env nrfutilEnv, nrfutilCmd, jlinkExe string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func installedJLinkVersion(parent context.Context, env nrfutilEnv, nrfutilCmd, jlinkExe string) string {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	if nrfutilCmd != "" {
 		if out, err := nrfutilCombinedOutput(ctx, env, nrfutilCmd, "device", "--version", "--json"); err == nil {
@@ -1933,7 +1937,7 @@ func installedJLinkVersion(env nrfutilEnv, nrfutilCmd, jlinkExe string) string {
 	if v := versionFromJLinkDir(jlinkExe); v != "" {
 		return v
 	}
-	return versionFromJLinkExe(jlinkExe)
+	return versionFromJLinkExe(parent, jlinkExe)
 }
 
 // jLinkStatusLabel is the preflight fragment when the version is known,
@@ -1944,35 +1948,35 @@ func jLinkStatusLabel(version string) string {
 
 // suggestedJLinkVersion is the pack version nrfutil-device was tested with
 // (e.g. "V9.24a"), or "" if unknown. Prefer this over any host-local install.
-func suggestedJLinkVersion(env nrfutilEnv, command string) string {
-	return normalizeJLinkVersion(testedJLinkVersion(env, command))
+func suggestedJLinkVersion(ctx context.Context, env nrfutilEnv, command string) string {
+	return normalizeJLinkVersion(testedJLinkVersion(ctx, env, command))
 }
 
 func suggestedJLinkVersionWith(env nrfutilEnv) func(string) string {
-	return func(command string) string { return suggestedJLinkVersion(env, command) }
+	return func(command string) string { return suggestedJLinkVersion(context.Background(), env, command) }
 }
 
 // jLinkInstallHint appends the nrfutil-tested version when available so the
 // operator knows which pack to download.
-func jLinkInstallHint(env nrfutilEnv, command string) string {
-	if v := suggestedJLinkVersion(env, command); v != "" {
+func jLinkInstallHint(ctx context.Context, env nrfutilEnv, command string) string {
+	if v := suggestedJLinkVersion(ctx, env, command); v != "" {
 		return "建議版本 " + v + "（nrfutil device tested 版，較新版通常亦可）"
 	}
 	return "請至 SEGGER 官網下載 J-Link Software and Documentation Pack"
 }
 
 // jLinkMissingMessage asks the operator to install into the standard path.
-func jLinkMissingMessage(env nrfutilEnv, command string) string {
+func jLinkMissingMessage(ctx context.Context, env nrfutilEnv, command string) string {
 	return "找不到 SEGGER J-Link；請安裝 J-Link Software（SEGGER 官網），" +
-		jLinkInstallHint(env, command) +
+		jLinkInstallHint(ctx, env, command) +
 		"。裝到標準路徑即可、不必手動設 PATH"
 }
 
 // jLinkUnknownVersionMessage is used when a binary is present but no install
 // version can be read — treat as broken install and ask for a clean reinstall.
-func jLinkUnknownVersionMessage(env nrfutilEnv, command string) string {
+func jLinkUnknownVersionMessage(ctx context.Context, env nrfutilEnv, command string) string {
 	return "偵測到 SEGGER J-Link 但讀不到安裝版本，請重新安裝 J-Link Software（SEGGER 官網），" +
-		jLinkInstallHint(env, command) +
+		jLinkInstallHint(ctx, env, command) +
 		"。裝到標準路徑後重開程式"
 }
 
@@ -1983,21 +1987,21 @@ func jLinkUnknownVersionMessage(env nrfutilEnv, command string) string {
 // `nrfutil device list`. exe names the executable found when its version
 // cannot be read, so the run log can tell a missing install from an
 // unrecognised one.
-func probeJLink(env nrfutilEnv, command string) (ok bool, detail, exe string) {
+func probeJLink(ctx context.Context, env nrfutilEnv, command string) (ok bool, detail, exe string) {
 	path, source, found := resolveJLink()
 	if !found {
-		return false, jLinkMissingMessage(env, command), ""
+		return false, jLinkMissingMessage(ctx, env, command), ""
 	}
-	ver := installedJLinkVersion(env, command, path)
+	ver := installedJLinkVersion(ctx, env, command, path)
 	if ver == "" {
-		return false, jLinkUnknownVersionMessage(env, command), "J-Link 執行檔：" + path + "（來源：" + source + "）"
+		return false, jLinkUnknownVersionMessage(ctx, env, command), "J-Link 執行檔：" + path + "（來源：" + source + "）"
 	}
 	return true, ver, ""
 }
 
 // preflight aggregates the environment checks and names whichever tool is missing.
 func preflight(env nrfutilEnv, command string) toolStatus {
-	return withJLinkCheck(env, command, probeNRFUtil(env, command))
+	return withJLinkCheck(context.Background(), env, command, probeNRFUtil(env, command))
 }
 
 func preflightWith(env nrfutilEnv) func(string) toolStatus {
@@ -2005,20 +2009,21 @@ func preflightWith(env nrfutilEnv) func(string) toolStatus {
 }
 
 // preflightInstalled reuses the two version lines the install flow has just
-// confirmed, so the tool check does not run the same queries again.
-func preflightInstalled(command string, result nrfutilInstallResult) toolStatus {
+// confirmed, so the tool check does not run the same queries again. ctx is the
+// install's own, so a stop request also ends the J-Link queries that follow.
+func preflightInstalled(ctx context.Context, command string, result nrfutilInstallResult) toolStatus {
 	path, err := exec.LookPath(command)
 	if err != nil {
 		path = command
 	}
-	return withJLinkCheck(result.env, command, nrfutilReadyStatus(path, result.coreVersion, result.deviceVersion))
+	return withJLinkCheck(ctx, result.env, command, nrfutilReadyStatus(path, result.coreVersion, result.deviceVersion))
 }
 
-func withJLinkCheck(env nrfutilEnv, command string, status toolStatus) toolStatus {
+func withJLinkCheck(ctx context.Context, env nrfutilEnv, command string, status toolStatus) toolStatus {
 	if !status.ready {
 		return status
 	}
-	ok, jmsg, exe := probeJLink(env, command)
+	ok, jmsg, exe := probeJLink(ctx, env, command)
 	status.jLinkReady = ok
 	status.jLinkDetail = jmsg
 	status.jLinkExe = exe
