@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -850,8 +848,7 @@ func (c *serialStartConfirm) digest() string {
 	if s := c.Skip; s != nil {
 		fmt.Fprintf(&b, ";skip=%d:%d:%d", s.Count, s.First, s.Last)
 	}
-	sum := sha256.Sum256([]byte(b.String()))
-	return hex.EncodeToString(sum[:8])
+	return serialConfirmToken(b.String())
 }
 
 func (l serialLedger) usedFrom(start uint64) *serialSkip {
@@ -894,33 +891,8 @@ type serialStartResponse struct {
 // Busy is held for the whole check and save, so no flash can begin between
 // them and lose its pending entry to the new start.
 func (a *app) handleSerialStart(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	err := r.ParseMultipartForm(4096)
-	if errors.Is(err, http.ErrNotMultipart) {
-		err = r.ParseForm()
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "請求格式錯誤")
-		return
-	}
-	for _, key := range []string{"project", "start", "confirm"} {
-		if len(r.PostForm[key]) > 1 {
-			writeError(w, http.StatusBadRequest, "欄位 "+key+" 重複")
-			return
-		}
-	}
-	target, problem := a.lookupProject(r.PostFormValue("project"))
-	if problem != "" {
-		writeError(w, http.StatusBadRequest, problem)
-		return
-	}
-	if target.identity == nil {
-		writeError(w, http.StatusBadRequest, "此專案沒有裝置識別設定，不使用起始流水號")
+	target, ok := a.serialActionForm(w, r, "此專案沒有裝置識別設定，不使用起始流水號", "start")
+	if !ok {
 		return
 	}
 	start, err := strconv.ParseUint(strings.TrimSpace(r.PostFormValue("start")), 10, 64)
@@ -943,7 +915,7 @@ func (a *app) handleSerialStart(w http.ResponseWriter, r *http.Request) {
 		return sp.setStart(start, r.PostFormValue("confirm"))
 	}()
 	switch {
-	case errors.Is(err, errSerialStartConfirm):
+	case errors.Is(err, errSerialConfirm):
 		writeJSON(w, http.StatusOK, serialStartResponse{Status: "confirm", Confirm: facts})
 	case errors.Is(err, errSerialOutOfRange):
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("起始流水號超出上限 %d", serialLimit(sp.limit)))
@@ -953,11 +925,11 @@ func (a *app) handleSerialStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "無法設定起始流水號："+err.Error())
 	default:
 		state := a.currentSnapshot()
-		writeJSON(w, http.StatusOK, serialStartResponse{Status: "set", State: &state})
+		writeJSON(w, http.StatusOK, serialStartResponse{Status: "done", State: &state})
 	}
 }
 
-var errSerialStartConfirm = errors.New("需要確認")
+var errSerialConfirm = errors.New("需要確認")
 
 // The facts are recomputed under the lock and compared with the token of the
 // question the operator answered; anything that changed since is asked again
@@ -986,7 +958,7 @@ func (sp *serialProject) setStart(start uint64, token string) (*serialStartConfi
 		}
 		facts.Token = facts.digest()
 		if (len(facts.Pending) > 0 || facts.Skip != nil) && token != facts.Token {
-			return facts, errSerialStartConfirm
+			return facts, errSerialConfirm
 		}
 	}
 	if err := sp.store.save(sp.id, next); err != nil {

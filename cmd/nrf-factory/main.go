@@ -342,6 +342,9 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("/api/detect", a.handleDetect)
 	mux.HandleFunc("/api/serial-start", a.handleSerialStart)
 	mux.HandleFunc("/api/serial-pairing", a.handleSerialPairing)
+	mux.HandleFunc("/api/rework-start", a.handleReworkStart)
+	mux.HandleFunc("/api/rework-cancel", a.handleReworkCancel)
+	mux.HandleFunc("/api/serial-abandon", a.handleSerialAbandon)
 	return mux
 }
 

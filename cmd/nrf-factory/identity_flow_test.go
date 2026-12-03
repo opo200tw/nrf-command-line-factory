@@ -1409,7 +1409,7 @@ func TestSerialStartEndpoint(t *testing.T) {
 	}
 
 	code, response, body := serialStartCall(t, handler, startForm("1021", ""), http.MethodPost)
-	if code != http.StatusOK || response.Status != "set" || response.State == nil || *response.State.Projects[0].Serials.Start != 1021 || response.State.Busy {
+	if code != http.StatusOK || response.Status != "done" || response.State == nil || *response.State.Projects[0].Serials.Start != 1021 || response.State.Busy {
 		t.Fatalf("first start = %d %s", code, body)
 	}
 	if l := e.diskLedger(); *l.Start != 1021 {
@@ -1446,13 +1446,13 @@ func TestSerialStartEndpoint(t *testing.T) {
 	if code, response, body = serialStartCallQuery(t, handler, startForm("1000", ""), http.MethodPost, "?confirm="+token); code != http.StatusOK || response.Status != "confirm" || !bytes.Equal(e.disk(), before) {
 		t.Fatalf("confirm in the query = %d %s", code, body)
 	}
-	if code, response, body = serialStartCall(t, handler, startForm("1021", ""), http.MethodPost); code != http.StatusOK || response.Status != "set" || e.diskLedger().Pending["L"].Serial != 1021 {
+	if code, response, body = serialStartCall(t, handler, startForm("1021", ""), http.MethodPost); code != http.StatusOK || response.Status != "done" || e.diskLedger().Pending["L"].Serial != 1021 {
 		t.Fatalf("same start = %d %s", code, body)
 	}
 	if code, response, body = serialStartCall(t, handler, startForm("999", token), http.MethodPost); code != http.StatusOK || response.Status != "confirm" {
 		t.Fatalf("a token for another start = %d %s", code, body)
 	}
-	if code, response, body = serialStartCall(t, handler, startForm("1000", token), http.MethodPost); code != http.StatusOK || response.Status != "set" || len(e.diskLedger().Pending) != 0 {
+	if code, response, body = serialStartCall(t, handler, startForm("1000", token), http.MethodPost); code != http.StatusOK || response.Status != "done" || len(e.diskLedger().Pending) != 0 {
 		t.Fatalf("confirmed = %d %s", code, body)
 	}
 
@@ -1461,10 +1461,10 @@ func TestSerialStartEndpoint(t *testing.T) {
 	if code != http.StatusOK || response.Status != "confirm" || response.Confirm.Pending != nil || *response.Confirm.Skip != (serialSkip{Count: 2, First: 2, Last: 3}) {
 		t.Fatalf("skip without confirm = %d %s", code, body)
 	}
-	if code, response, body = serialStartCall(t, handler, startForm("2", response.Confirm.Token), http.MethodPost); code != http.StatusOK || response.Status != "set" || serialNext(t, e.diskLedger(), "L") != 4 {
+	if code, response, body = serialStartCall(t, handler, startForm("2", response.Confirm.Token), http.MethodPost); code != http.StatusOK || response.Status != "done" || serialNext(t, e.diskLedger(), "L") != 4 {
 		t.Fatalf("skip confirmed = %d %s", code, body)
 	}
-	if code, response, body = serialStartCall(t, handler, startForm("10", ""), http.MethodPost); code != http.StatusOK || response.Status != "set" {
+	if code, response, body = serialStartCall(t, handler, startForm("10", ""), http.MethodPost); code != http.StatusOK || response.Status != "done" {
 		t.Fatalf("raise past every used serial = %d %s", code, body)
 	}
 
@@ -1493,7 +1493,7 @@ func TestSerialStartKeepsHold(t *testing.T) {
 	e := newIdentityEnv(t, false)
 	e.seed(serialReserve(t, serialWithStart(t, 1), "L", 2003))
 	handler := serverHandler(e.app, "127.0.0.1:17832", "token")
-	if code, body := setStartConfirmed(t, handler, "5"); code != http.StatusOK || !strings.Contains(body, `"status":"set"`) {
+	if code, body := setStartConfirmed(t, handler, "5"); code != http.StatusOK || !strings.Contains(body, `"status":"done"`) {
 		t.Fatalf("set start = %d %s", code, body)
 	}
 	if l := e.diskLedger(); !l.heldOn(2003, "L") {
