@@ -35,12 +35,21 @@ Windows-side checks run against the local Parallels VM named `Windows 11`, drive
   - Console-close cases: one case script from start to end (start, flash, close, compare after 25 s, restart to see the notice) 44 to 59 s.
   - Per-round in-guest script time, excluding dispatch, copying the zip and switching USB: a 27-case functional round about 35 min; a pinning and `-check` round about 8 min; a `-check` skip round about 4 min; a console-close timing round about 15 min; a no-flash message check round about 4 min; an RC smoke about 3.5 min.
   - Not measured: copying the zip into the VM and switching the J-Link to the VM and back.
-- Timings measured 2026-12-03 for estimates (GUI round; Windows 11 build 10.0.26200 ARM64 guest on the interactive desktop, v1.3.0 release zip, bundled nrfutil 8.2.0, nrfutil-device 2.19.4, J-Link EDU Mini):
+- Timings measured 2026-12-03 for estimates (GUI round; Windows 11 build 10.0.26200 ARM64 guest on the interactive desktop, v1.3.0 release zip, bundled nrfutil (core 8.2.0 in the nRF Util install directory), nrfutil-device 2.19.4, J-Link EDU Mini):
   - The part of the GUI round that needs no flashing: about 4.5 min.
-  - GUI build start until usable: about 3.4 to 3.9 s.
+  - GUI build start until usable: about 3.4 to 5.5 s. With an empty nRF Util install directory, the first run fetched the core first (about 9.3 s) and start until usable took 16 s.
   - Flashing one board: 13.1 to 14.5 s.
   - Closing the app window until the process exits: 0.1 to 0.9 s.
   - `-check` of the console build with a board attached: 3.8 s.
+  - Installing the device command with the GUI button into an empty isolated install directory: about 14 s with internet access (main cbd8393 build); without internet access it fails after 0.5 to 0.6 s.
+  - Whole-image compare with nrfutil: 3.7 to 4.7 s when it matches; 0.9 to 1.0 s to report a mismatch on a half-written chip.
+  - Wall clock per segment of the round: preparation 7 s, `-check` 17 s, black-window sampling 117 s, close app window 39 s, forced kill 95 s, Task Manager end task 39 s, close console 66 s, PATH case 36 s, cleanup 13 s; about 10 min in total.
+  - Flashing with no J-Link attached reports that no J-Link was found after 6.4 to 6.9 s; `-check` with no J-Link took 603 ms in one round and 1.9 s in another (v1.3.0 console build).
 - GUI round script traps (2026-12-03):
   - Compile any helper program the test script uses only after TEMP has been pointed at the test directory. Once the helper was compiled first and used the user's real temp directory.
   - A variable name collision in the script that reads the page made it read an entirely empty page. Discard such a result and rerun; do not count it as an observation.
+  - The VM once shut itself down in the middle of a session (initiated inside Windows, cause unknown), and the remaining rounds never ran. Check that the VM is still running before a long round and before each case.
+  - Screenshots can show the J-Link serial number; redact it before saving.
+  - To make the app use Edge, point both ProgramFiles and ProgramW6432 at a directory that does not exist, for the process under test only; changing only ProgramFiles has no effect.
+  - To force the app-window launch to fail and reach the fallback path, point the browser profile directory environment variable at a path that cannot be created.
+  - This VM has no default browser, so handing a URL to the system only shows the "open with" chooser; the fallback tab in the default browser cannot be observed here.

@@ -45,6 +45,7 @@ todo 項目都已鏡射為 GitHub issues；done 項目的 issue 已關閉或沒�
 | [run-03](run-03-persist-nrfutil-path.md) | nrfutil 路徑持久化 | P3 | done | #9 | v1.3.0 |
 | [run-04](run-04-windows-console-close.md) | Windows 關 console 的 graceful shutdown | P3 | done | #10 | v1.3.0 |
 | [run-06](run-06-pin-device-version.md) | 安裝 device 命令時固定實測過的版本 | P2 | done | #85 | v1.4.0 |
+| [run-07](run-07-gui-log-and-screen-wording.md) | GUI 版記錄檔提到 Ctrl+C、中斷後暫存韌體檔的保留與畫面字樣不符 | P3 | done | #90 | v1.4.0 |
 | [run-08](run-08-pin-core-version.md) | 新工站的 nRF Util core 固定版本 | P2 | todo | #92 | v1.4.0 |
 
 ## Project
@@ -70,6 +71,7 @@ todo 項目都已鏡射為 GitHub issues；done 項目的 issue 已關閉或沒�
 | --- | --- | --- | --- | --- | --- |
 | [test-01](test-01-playwright-functional.md) | Playwright UI 功能測試套件 | P1 | done | 無 | 無 |
 | [test-02](test-02-coverage-gaps.md) | 測試覆蓋缺口 | P2 | done | #6 | v1.2.0 |
+| [test-03](test-03-unverified-environments.md) | v1.3.0 尚未實機驗證的環境與情境 | P2 | todo | #89 | v1.4.0 |
 
 ## Security
 
