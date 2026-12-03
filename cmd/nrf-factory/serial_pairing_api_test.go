@@ -4,18 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"reflect"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 func pairingCall(t *testing.T, handler http.Handler, ctx context.Context, method, query string) *httptest.ResponseRecorder {
@@ -33,27 +28,24 @@ func pairingGet(t *testing.T, handler http.Handler, query string) *httptest.Resp
 	return pairingCall(t, handler, context.Background(), http.MethodGet, query)
 }
 
-func (e *identityEnv) pairingTemps() []string {
-	e.t.Helper()
-	var left []string
-	for _, dir := range []string{filepath.Join(e.state, serialsDirName), os.TempDir()} {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			e.t.Fatal(err)
-		}
-		for _, entry := range entries {
-			if serialTempRe.MatchString(entry.Name()) || strings.HasSuffix(entry.Name(), ".csv") {
-				left = append(left, filepath.Join(dir, entry.Name()))
-			}
-		}
-	}
-	return left
+// probeContext answers Err as the CSV writer polls it: it reports a cancel
+// after the first failAfter polls (never when negative) and runs onPoll on each.
+type probeContext struct {
+	context.Context
+	failAfter int
+	polls     int
+	onPoll    func()
 }
 
-func pairingSeam(t *testing.T, write func(l serialLedger, w io.Writer, from, to, limit uint64) error) {
-	t.Helper()
-	writePairingSpool = write
-	t.Cleanup(func() { writePairingSpool = serialLedger.writePairingCSV })
+func (c *probeContext) Err() error {
+	c.polls++
+	if c.onPoll != nil {
+		c.onPoll()
+	}
+	if c.failAfter >= 0 && c.polls > c.failAfter {
+		return context.Canceled
+	}
+	return nil
 }
 
 func TestSerialPairingEndpointJSON(t *testing.T) {
@@ -230,9 +222,6 @@ func TestSerialPairingEndpointRefusals(t *testing.T) {
 			t.Errorf("unusable ledger, %s = %d %s", format, got.Code, got.Body.String())
 		}
 	}
-	if left := e.pairingTemps(); len(left) != 0 {
-		t.Errorf("temporary files left: %v", left)
-	}
 }
 
 func TestSerialPairingEndpointCSV(t *testing.T) {
@@ -242,14 +231,15 @@ func TestSerialPairingEndpointCSV(t *testing.T) {
 	before := e.disk()
 	sp := e.sp()
 
-	var free bool
-	pairingSeam(t, func(l serialLedger, w io.Writer, from, to, limit uint64) error {
-		if sp.mu.TryLock() {
-			free = true
-			sp.mu.Unlock()
+	free, polled := true, false
+	ctx := &probeContext{Context: context.Background(), failAfter: -1, onPoll: func() {
+		polled = true
+		if !sp.mu.TryLock() {
+			free = false
+			return
 		}
-		return l.writePairingCSV(w, from, to, limit)
-	})
+		sp.mu.Unlock()
+	}}
 
 	for _, c := range []struct {
 		query    string
@@ -258,7 +248,7 @@ func TestSerialPairingEndpointCSV(t *testing.T) {
 		{"&from=9&to=31", 9, 31},
 		{"", 10, 30},
 	} {
-		got := pairingGet(t, handler, "?project="+identityTestID+"&format=csv"+c.query)
+		got := pairingCall(t, handler, ctx, http.MethodGet, "?project="+identityTestID+"&format=csv"+c.query)
 		var want bytes.Buffer
 		if err := e.ledger().writePairingCSV(&want, c.from, c.to, e.spec.serialMax()); err != nil {
 			t.Fatal(err)
@@ -276,21 +266,18 @@ func TestSerialPairingEndpointCSV(t *testing.T) {
 			t.Errorf("%d-%d headers = %v", c.from, c.to, h)
 		}
 	}
-	if !free {
-		t.Error("the project lock was held while the CSV was written")
+	if !polled || !free {
+		t.Errorf("polled %v; the project lock was free while the CSV was written: %v", polled, free)
 	}
 	if !bytes.Equal(e.disk(), before) {
 		t.Error("a CSV download changed the ledger file")
-	}
-	if left := e.pairingTemps(); len(left) != 0 {
-		t.Errorf("temporary files left: %v", left)
 	}
 }
 
 func TestSerialPairingFilename(t *testing.T) {
 	for id, want := range map[string]string{
-		"demo-earbud":  "pairing-demo-earbud-1-2.csv",
-		"v1.2_x":       "pairing-v1.2_x-1-2.csv",
+		"demo-earbud":   "pairing-demo-earbud-1-2.csv",
+		"v1.2_x":        "pairing-v1.2_x-1-2.csv",
 		"a b/é\"x;\r\n": "pairing-a_b___x___-1-2.csv",
 	} {
 		if got := pairingFilename(id, 1, 2); got != want {
@@ -299,37 +286,7 @@ func TestSerialPairingFilename(t *testing.T) {
 	}
 }
 
-type failAfterWriter struct {
-	w    io.Writer
-	left int
-}
-
-func (f *failAfterWriter) Write(p []byte) (int, error) {
-	if len(p) > f.left {
-		n, _ := f.w.Write(p[:f.left])
-		f.left = 0
-		return n, errors.New("disk full")
-	}
-	f.left -= len(p)
-	return f.w.Write(p)
-}
-
-type cancelAfterWriter struct {
-	w      io.Writer
-	cancel context.CancelFunc
-	writes int
-}
-
-func (c *cancelAfterWriter) Write(p []byte) (int, error) {
-	n, err := c.w.Write(p)
-	if err == nil {
-		c.writes++
-		c.cancel()
-	}
-	return n, err
-}
-
-func TestSerialPairingCSVFailuresLeaveNothing(t *testing.T) {
+func TestSerialPairingCSVCancelSendsNothing(t *testing.T) {
 	e := newIdentityEnv(t, false)
 	e.seed(pairingTestLedger(t))
 	handler := serverHandler(e.app, "127.0.0.1:17832", "token")
@@ -338,46 +295,25 @@ func TestSerialPairingCSVFailuresLeaveNothing(t *testing.T) {
 	refused := func(name string, got *httptest.ResponseRecorder) {
 		t.Helper()
 		if got.Code != http.StatusInternalServerError || !strings.Contains(got.Body.String(), "無法產生成對核對的 CSV") ||
-			bytes.Contains(got.Body.Bytes(), []byte(pairingCSVBOM)) || got.Header().Get("Content-Disposition") != "" {
+			bytes.Contains(got.Body.Bytes(), []byte(pairingCSVBOM)) || got.Header().Get("Content-Disposition") != "" ||
+			got.Header().Get("Content-Type") != "application/json; charset=utf-8" {
 			t.Errorf("%s = %d %v %s", name, got.Code, got.Header(), got.Body.String())
 		}
-		if left := e.pairingTemps(); len(left) != 0 {
-			t.Errorf("%s left %v", name, left)
-		}
 	}
 
-	pairingSeam(t, func(l serialLedger, w io.Writer, from, to, limit uint64) error {
-		return l.writePairingCSV(&failAfterWriter{w: w, left: 10_000}, from, to, limit)
-	})
-	refused("write failure", pairingGet(t, handler, query))
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	refused("cancelled before the request", pairingCall(t, handler, cancelled, http.MethodGet, query))
 
-	ctx, cancel := context.WithCancel(context.Background())
-	var spy *cancelAfterWriter
-	pairingSeam(t, func(l serialLedger, w io.Writer, from, to, limit uint64) error {
-		spy = &cancelAfterWriter{w: w, cancel: cancel}
-		return l.writePairingCSV(spy, from, to, limit)
-	})
-	refused("cancelled while writing", pairingCall(t, handler, ctx, http.MethodGet, query))
-	if spy == nil || spy.writes != 1 {
-		t.Errorf("writes after the cancel: %+v", spy)
+	midway := &probeContext{Context: context.Background(), failAfter: 3}
+	refused("cancelled while writing", pairingCall(t, handler, midway, http.MethodGet, query))
+	if midway.polls != 4 {
+		t.Errorf("the writer polled the context %d times, want it to stop at the first cancel (4)", midway.polls)
 	}
 
-	writePairingSpool = serialLedger.writePairingCSV
-	refused("cancelled before writing", pairingCall(t, handler, ctx, http.MethodGet, query))
-
-	if runtime.GOOS != "windows" {
-		dir := filepath.Join(e.state, serialsDirName)
-		if err := os.Chmod(dir, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-		refused("temporary file not created", pairingGet(t, handler, query))
-		if err := os.Chmod(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := pairingGet(t, handler, query); got.Code != http.StatusOK {
-		t.Errorf("after the failures = %d %s", got.Code, got.Body.String())
+	whole := &probeContext{Context: context.Background(), failAfter: -1}
+	if got := pairingCall(t, handler, whole, http.MethodGet, query); got.Code != http.StatusOK || whole.polls <= 4 {
+		t.Errorf("uncancelled = %d after %d polls", got.Code, whole.polls)
 	}
 }
 
@@ -424,52 +360,35 @@ func TestSerialPairingDuringFlashAndLedgerSnapshot(t *testing.T) {
 	}
 }
 
-type spoolProbe struct {
-	dir    string
-	header http.Header
-	size   int64
-	heap   uint64
-	spool  bool
-}
-
-func (s *spoolProbe) Header() http.Header { return s.header }
-func (s *spoolProbe) WriteHeader(int)     {}
-func (s *spoolProbe) Write(p []byte) (int, error) {
-	if s.size == 0 {
-		var m runtime.MemStats
-		runtime.GC()
-		runtime.ReadMemStats(&m)
-		s.heap = m.HeapAlloc
-		entries, _ := os.ReadDir(s.dir)
-		for _, entry := range entries {
-			if !serialTempRe.MatchString(entry.Name()) {
-				continue
-			}
-			if info, err := os.Stat(filepath.Join(s.dir, entry.Name())); err == nil && strconv.FormatInt(info.Size(), 10) == s.header.Get("Content-Length") {
-				s.spool = true
-			}
-		}
-	}
-	s.size += int64(len(p))
-	return len(p), nil
-}
-
-// The live heap is measured once the CSV is complete and before it is sent:
-// a CSV kept in memory would add its whole size there.
-func TestSerialPairingCSVSpoolsToFile(t *testing.T) {
+func TestSerialPairingEndpointExceptionsCap(t *testing.T) {
 	e := newIdentityEnv(t, false)
-	e.seed(pairingPairsLedger(t, 50_000))
-	request := httptest.NewRequest(http.MethodGet, "/api/serial-pairing?project="+identityTestID+"&format=csv&from=1&to=60000", nil)
-	probe := &spoolProbe{dir: filepath.Join(e.state, serialsDirName), header: http.Header{}}
-	var m runtime.MemStats
-	runtime.GC()
-	runtime.GC()
-	runtime.ReadMemStats(&m)
-	base := m.HeapAlloc
-	started := time.Now()
-	e.app.routes().ServeHTTP(probe, request)
-	if !probe.spool || strconv.FormatInt(probe.size, 10) != probe.header.Get("Content-Length") {
-		t.Fatalf("spooled %v, sent %d, Content-Length %q", probe.spool, probe.size, probe.header.Get("Content-Length"))
+	e.seed(pairingAlternatingLedger(t, maxPairingExceptions+1))
+	handler := serverHandler(e.app, "127.0.0.1:17832", "token")
+	query := "?project=" + identityTestID + "&from=1&to="
+
+	got := pairingGet(t, handler, query+strconv.Itoa(maxPairingExceptions))
+	if got.Code != http.StatusOK || strings.Contains(got.Body.String(), "exceptionsTruncated") || strings.Contains(got.Body.String(), "exceptionsTotal") {
+		t.Errorf("exactly at the cap = %d, body has the truncation fields", got.Code)
 	}
-	t.Logf("CSV %d bytes in %v; live heap before sending %+d bytes against the start", probe.size, time.Since(started), int64(probe.heap)-int64(base))
+
+	got = pairingGet(t, handler, query+strconv.Itoa(maxPairingExceptions+10))
+	var body struct {
+		Summary             pairingSummary    `json:"summary"`
+		Exceptions          []json.RawMessage `json:"exceptions"`
+		ExceptionsTruncated bool              `json:"exceptionsTruncated"`
+		ExceptionsTotal     int               `json:"exceptionsTotal"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	wantSummary := pairingSummary{OnlyL: maxPairingExceptions/2 + 1, Missing: maxPairingExceptions/2 + 9}
+	if got.Code != http.StatusOK || len(body.Exceptions) != maxPairingExceptions || !body.ExceptionsTruncated ||
+		body.ExceptionsTotal != maxPairingExceptions+2 || body.Summary != wantSummary {
+		t.Errorf("past the cap = %d: %d exceptions, truncated %v, total %d, summary %+v", got.Code, len(body.Exceptions), body.ExceptionsTruncated, body.ExceptionsTotal, body.Summary)
+	}
+
+	csv := pairingGet(t, handler, query+strconv.Itoa(maxPairingExceptions+10)+"&format=csv")
+	if rows := pairingReadCSV(t, csv.Body.Bytes()); csv.Code != http.StatusOK || len(rows) != maxPairingExceptions+11 {
+		t.Errorf("CSV past the cap = %d with %d rows", csv.Code, len(rows))
+	}
 }

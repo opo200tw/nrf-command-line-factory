@@ -1,13 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 )
@@ -18,8 +18,6 @@ const (
 )
 
 var pairingFilenameUnsafe = regexp.MustCompile(`[^A-Za-z0-9._-]`)
-
-var writePairingSpool = serialLedger.writePairingCSV
 
 type pairingNoDefault struct {
 	Reason  string `json:"reason"`
@@ -150,46 +148,30 @@ func (a *app) handleSerialPairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if format == "csv" {
-		sendPairingCSV(w, r.Context(), sp.store.dir, sp.id, l, from, to, sp.limit)
+		sendPairingCSV(w, r.Context(), sp.id, l, from, to, sp.limit)
 		return
 	}
 	report := l.pairingSpan(from, to)
 	writeJSON(w, http.StatusOK, pairingResponse{pairingReport: &report, Default: def})
 }
 
-// The whole CSV is written to a file before the first byte is sent, so the
-// response carries a Content-Length and a client can tell a cut download from
-// a finished one; a million rows is about 90 MB, too much to hold in memory.
-// The file takes the ledger temporary name, so a file left by a killed process
-// is swept when the next process opens the directory, and the Windows path
-// length check already covers it.
-func sendPairingCSV(w http.ResponseWriter, ctx context.Context, dir, projectID string, l serialLedger, from, to, limit uint64) {
-	file, err := os.CreateTemp(dir, "."+projectID+serialLedgerExt+".*.tmp")
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "無法產生成對核對的 CSV："+err.Error())
-		return
-	}
-	defer func() {
-		_ = file.Close()
-		_ = os.Remove(file.Name())
-	}()
-	if err := writePairingSpool(l, contextWriter{ctx, file}, from, to, limit); err != nil {
-		writeError(w, http.StatusInternalServerError, "無法產生成對核對的 CSV："+err.Error())
-		return
-	}
-	size, err := file.Seek(0, io.SeekCurrent)
-	if err == nil {
-		_, err = file.Seek(0, io.SeekStart)
-	}
-	if err != nil {
+// The whole CSV is built before the first byte is sent, so the response
+// carries a Content-Length and a client can tell a cut download from a
+// finished one. It is built in memory: a full ledger gives about 37 MB at the
+// widest range (PR 115 review), the page holds the whole file anyway, and a
+// temporary file would sit on the ledger's disk, competing with a flash's
+// ledger save when the disk is nearly full.
+func sendPairingCSV(w http.ResponseWriter, ctx context.Context, projectID string, l serialLedger, from, to, limit uint64) {
+	var body bytes.Buffer
+	if err := l.writePairingCSV(contextWriter{ctx, &body}, from, to, limit); err != nil {
 		writeError(w, http.StatusInternalServerError, "無法產生成對核對的 CSV："+err.Error())
 		return
 	}
 	header := w.Header()
 	header.Set("Content-Type", "text/csv; charset=utf-8")
-	header.Set("Content-Length", strconv.FormatInt(size, 10))
+	header.Set("Content-Length", strconv.Itoa(body.Len()))
 	header.Set("Content-Disposition", `attachment; filename="`+pairingFilename(projectID, from, to)+`"`)
 	header.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, file)
+	_, _ = w.Write(body.Bytes())
 }

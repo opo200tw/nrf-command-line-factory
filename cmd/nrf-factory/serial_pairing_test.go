@@ -654,6 +654,57 @@ func TestPairingCSVWriteError(t *testing.T) {
 	}
 }
 
+// Done on L at every odd serial up to last: over 1 to last the exceptions
+// alternate between onlyL and missing, one per serial.
+func pairingAlternatingLedger(t *testing.T, last uint64) serialLedger {
+	t.Helper()
+	at := serialTime(serialTestNow)
+	start := uint64(1)
+	l := serialLedger{Schema: serialLedgerSchema, Start: &start, Done: map[uint64]serialDone{}}
+	for n := uint64(1); n <= last; n += 2 {
+		l.Done[n] = serialDone{L: &at}
+	}
+	return serialRoundTrip(t, l)
+}
+
+func TestPairingExceptionsCap(t *testing.T) {
+	l := pairingAlternatingLedger(t, maxPairingExceptions+1)
+
+	r := pairingMust(t, l, 1, maxPairingExceptions)
+	if len(r.Exceptions) != maxPairingExceptions || r.ExceptionsTruncated || r.ExceptionsTotal != 0 {
+		t.Errorf("exactly at the cap: %d exceptions, truncated %v, total %d", len(r.Exceptions), r.ExceptionsTruncated, r.ExceptionsTotal)
+	}
+
+	to := uint64(maxPairingExceptions + 10)
+	r = pairingMust(t, l, 1, to)
+	want := pairingSummary{OnlyL: maxPairingExceptions/2 + 1, Missing: maxPairingExceptions/2 + 9}
+	if len(r.Exceptions) != maxPairingExceptions || !r.ExceptionsTruncated || r.ExceptionsTotal != maxPairingExceptions+2 || r.Summary != want {
+		t.Errorf("past the cap: %d exceptions, truncated %v, total %d, summary %+v", len(r.Exceptions), r.ExceptionsTruncated, r.ExceptionsTotal, r.Summary)
+	}
+	if pairingTotal(r.Summary) != to {
+		t.Errorf("summary covers %d serials, want %d", pairingTotal(r.Summary), to)
+	}
+	for i, e := range r.Exceptions {
+		n := uint64(i + 1)
+		status := pairingMissing
+		if n%2 == 1 {
+			status = pairingOnlyL
+		}
+		if e.From != n || e.To != n || e.Status != status {
+			t.Fatalf("kept exception %d = %+v", i, e)
+		}
+	}
+
+	l = pairingAlternatingLedger(t, maxPairingExceptions-1)
+	r = pairingMust(t, l, 1, to)
+	if len(r.Exceptions) != maxPairingExceptions || r.ExceptionsTruncated {
+		t.Errorf("a missing run merged into the last kept exception: %d exceptions, truncated %v", len(r.Exceptions), r.ExceptionsTruncated)
+	}
+	if last := r.Exceptions[len(r.Exceptions)-1]; last.From != maxPairingExceptions || last.To != to || last.Status != pairingMissing {
+		t.Errorf("last exception %+v, want %d-%d missing", last, maxPairingExceptions, to)
+	}
+}
+
 func TestPairingJSON(t *testing.T) {
 	l := pairingTestLedger(t)
 	data, err := json.Marshal(pairingMust(t, l, 12, 18))
