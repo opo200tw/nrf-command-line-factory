@@ -124,6 +124,16 @@ func TestReworkCancelWritesRunLog(t *testing.T) {
 func TestSerialAbandonWritesRunLog(t *testing.T) {
 	t.Run("pending", func(t *testing.T) {
 		e, h := reworkEnv(t)
+		l, _ := serialBegin(t, e.ledger(), "R")
+		e.seed(l)
+		mark := e.logMark()
+		facts := askAbandon(t, h, "R")
+		e.wantLogSince(mark)
+		answerDone[serialAbandonConfirm](t, h, abandonPath, abandonForm(identityTestID, "R", facts.Token))
+		e.wantLogSince(mark, "已放棄 R 側的那一筆，流水號 4 已作廢")
+	})
+	t.Run("pending on both sides", func(t *testing.T) {
+		e, h := reworkEnv(t)
 		l, _ := identityPendingFlashed(t, e.ledger(), "L", "讀回未完成")
 		l, _ = serialBegin(t, l, "R")
 		e.seed(l)
@@ -131,7 +141,7 @@ func TestSerialAbandonWritesRunLog(t *testing.T) {
 		facts := askAbandon(t, h, "R")
 		e.wantLogSince(mark)
 		answerDone[serialAbandonConfirm](t, h, abandonPath, abandonForm(identityTestID, "R", facts.Token))
-		e.wantLogSince(mark, "已放棄 R 側的那一筆，流水號 4 已作廢")
+		e.wantLogSince(mark, "已放棄 R 側的那一筆，流水號 4 已作廢，L 側同一號尚未確認的那一筆一併清掉")
 	})
 	t.Run("cancels rework", func(t *testing.T) {
 		e, h := reworkEnv(t)

@@ -337,6 +337,9 @@ func (a *app) handleSerialAbandon(w http.ResponseWriter, r *http.Request) {
 		return err
 	}, func(f *serialAbandonConfirm) string {
 		message := fmt.Sprintf("已放棄 %s 側的那一筆，流水號 %d 已作廢", f.Side, f.Serial)
+		if f.OtherPending {
+			message += fmt.Sprintf("，%s 側同一號尚未確認的那一筆一併清掉", otherSerialSide(f.Side))
+		}
 		if f.CancelsRework {
 			return message + fmt.Sprintf("，重工已取消（舊號 %d、新號 %d）", *f.ReworkOld, f.Serial)
 		}
