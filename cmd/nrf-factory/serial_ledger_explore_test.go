@@ -1,0 +1,226 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const serialExploreLimit = 5
+
+type serialExploreEvent struct {
+	kind  string
+	side  string
+	apply func(serialLedger) (serialLedger, uint64, error)
+}
+
+// The fresh flag is not stored, yet it changes what abort does, so it is part
+// of a state's identity.
+func serialExploreKey(t *testing.T, l serialLedger) string {
+	key := serialMustJSON(t, l)
+	for _, side := range []string{"L", "R"} {
+		if p, ok := l.Pending[side]; ok && p.fresh {
+			key += "|fresh " + side
+		}
+	}
+	return key
+}
+
+func serialExploreEvents(l serialLedger, now time.Time) []serialExploreEvent {
+	var events []serialExploreEvent
+	add := func(kind, side string, apply func(serialLedger) (serialLedger, uint64, error)) {
+		events = append(events, serialExploreEvent{kind, side, apply})
+	}
+	for _, side := range []string{"L", "R"} {
+		pending := l.Pending[side].Serial
+		add("begin", side, func(l serialLedger) (serialLedger, uint64, error) {
+			return l.begin(side, serialExploreLimit, "b", now)
+		})
+		add("succeed", side, func(l serialLedger) (serialLedger, uint64, error) {
+			out, err := l.succeed(side, pending, now)
+			return out, pending, err
+		})
+		add("unconfirmed", side, func(l serialLedger) (serialLedger, uint64, error) {
+			out, err := l.unconfirmed(side, pending, "u")
+			return out, pending, err
+		})
+		add("abort", side, func(l serialLedger) (serialLedger, uint64, error) {
+			out, err := l.abort(side, pending)
+			return out, pending, err
+		})
+		add("abandon", side, func(l serialLedger) (serialLedger, uint64, error) {
+			out, err := l.abandonPending(side, now)
+			return out, pending, err
+		})
+		for n := uint64(1); n <= serialExploreLimit+1; n++ {
+			add("reserve", side, func(l serialLedger) (serialLedger, uint64, error) {
+				out, err := l.reserve(side, n, serialExploreLimit, now)
+				return out, n, err
+			})
+			add("adoptSucceed", side, func(l serialLedger) (serialLedger, uint64, error) {
+				out, err := l.adoptSucceed(side, n, now)
+				return out, n, err
+			})
+		}
+	}
+	for n := uint64(1); n <= serialExploreLimit; n++ {
+		add("rework", "", func(l serialLedger) (serialLedger, uint64, error) {
+			return l.startRework(n, serialExploreLimit)
+		})
+	}
+	add("cancel", "", func(l serialLedger) (serialLedger, uint64, error) {
+		out, err := l.cancelRework(now)
+		return out, 0, err
+	})
+	for start := uint64(1); start <= 3; start++ {
+		add("start", "", func(l serialLedger) (serialLedger, uint64, error) {
+			out, err := l.setStart(start, serialExploreLimit)
+			return out, start, err
+		})
+	}
+	add("restart", "", func(l serialLedger) (serialLedger, uint64, error) {
+		data, err := encodeSerialLedger(l)
+		if err != nil {
+			return l, 0, err
+		}
+		out, err := decodeSerialLedger(data)
+		return out, 0, err
+	})
+	return events
+}
+
+func serialExploreCheck(l, out serialLedger, e serialExploreEvent, serial uint64) []string {
+	var bad []string
+	fail := func(format string, args ...any) { bad = append(bad, fmt.Sprintf(format, args...)) }
+	for n := range l.Hold {
+		for _, side := range []string{"L", "R"} {
+			if !l.heldOn(n, side) || out.heldOn(n, side) || out.voided(n) ||
+				out.doneOn(n, side) && strings.Contains(out.Done[n].Chip, side) {
+				continue
+			}
+			fail("hold %d %s left without a chip success on that side or a void", n, side)
+		}
+	}
+	for n, d := range l.Done {
+		o := out.Done[n]
+		if d.L != nil && (o.L == nil || !o.L.Equal(*d.L)) || d.R != nil && (o.R == nil || !o.R.Equal(*d.R)) {
+			fail("done %d changed", n)
+		}
+		for _, side := range []string{"L", "R"} {
+			if strings.Contains(d.Chip, side) && !strings.Contains(o.Chip, side) {
+				fail("chip %s on %d lost", side, n)
+			}
+		}
+	}
+	for n := range l.Void {
+		if !out.voided(n) {
+			fail("void %d undone", n)
+		}
+	}
+	for n, d := range out.Done {
+		for _, side := range []string{"L", "R"} {
+			if !out.doneOn(n, side) || l.doneOn(n, side) {
+				continue
+			}
+			if l.voided(n) {
+				fail("void %d became done on %s", n, side)
+			}
+			if e.kind == "succeed" && l.adopted(n) {
+				fail("succeed %s on the adopted %d", side, n)
+			}
+			if e.kind == "adoptSucceed" && !strings.Contains(d.Chip, side) {
+				fail("adoptSucceed %s %d without the chip mark", side, n)
+			}
+		}
+	}
+	for n := range out.Hold {
+		if l.voided(n) {
+			fail("void %d entered the hold", n)
+		}
+	}
+	if e.kind == "begin" {
+		if p, ok := l.Pending[e.side]; !(ok && p.Serial == serial) && l.adopted(serial) {
+			fail("begin handed out the adopted %d", serial)
+		}
+	}
+	if e.kind == "rework" && (l.adopted(out.Rework.New) || l.recorded(out.Rework.New)) {
+		fail("rework new serial %d is adopted or recorded", out.Rework.New)
+	}
+	for _, side := range []string{"L", "R"} {
+		p, ok := l.Pending[side]
+		if !ok || p.fresh && !p.Flashed {
+			continue
+		}
+		if q, ok := out.Pending[side]; ok && q.Serial == p.Serial {
+			continue
+		}
+		if e.kind == "succeed" && e.side == side && out.doneOn(p.Serial, side) || out.voided(p.Serial) || e.kind == "start" {
+			continue
+		}
+		fail("flashed pending %s %d left without a success on that side, a void or a new start", side, p.Serial)
+	}
+	return bad
+}
+
+// Every sequence of events up to the depth, from one ledger with serials
+// limited to 5, with duplicate states pruned.
+func TestSerialExploreAllEvents(t *testing.T) {
+	if testing.Short() {
+		t.Skip("explores every event sequence")
+	}
+	now := time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC)
+	first, err := newSerialLedger().setStart(1, serialExploreLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type node struct {
+		l    serialLedger
+		path []string
+	}
+	seen := map[string]bool{serialExploreKey(t, first): true}
+	front := []node{{first, nil}}
+	failures := 0
+	for depth := 1; depth <= serialExploreDepth && failures == 0; depth++ {
+		var next []node
+		for _, nd := range front {
+			before := serialExploreKey(t, nd.l)
+			for _, e := range serialExploreEvents(nd.l, now) {
+				out, serial, err := e.apply(nd.l)
+				path := append(slices.Clone(nd.path), fmt.Sprintf("%s %s %d", e.kind, e.side, serial))
+				var bad []string
+				if serialExploreKey(t, nd.l) != before {
+					bad = append(bad, "event changed its input")
+				}
+				if err == nil {
+					data, err := encodeSerialLedger(out)
+					if err != nil {
+						bad = append(bad, fmt.Sprintf("encode: %v", err))
+					} else if back, err := decodeSerialLedger(data); err != nil {
+						bad = append(bad, fmt.Sprintf("decode: %v", err))
+					} else if again, _ := encodeSerialLedger(back); !bytes.Equal(again, data) {
+						bad = append(bad, "round trip changed the ledger")
+					} else {
+						bad = append(bad, serialExploreCheck(nd.l, out, e, serial)...)
+					}
+				}
+				for _, msg := range bad {
+					if failures++; failures <= 15 {
+						t.Errorf("%s\n  after: %s", msg, strings.Join(path, "; "))
+					}
+				}
+				if err != nil || len(bad) > 0 {
+					continue
+				}
+				if key := serialExploreKey(t, out); !seen[key] {
+					seen[key] = true
+					next = append(next, node{out, path})
+				}
+			}
+		}
+		t.Logf("depth %d: %d new states, %d in all", depth, len(next), len(seen))
+		front = next
+	}
+}

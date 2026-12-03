@@ -1287,6 +1287,7 @@ func TestSerialLedgerDecode(t *testing.T) {
 		{"chip in the other order", `{"schema":1,"start":1,"done":{"9":{"L":` + at + `,"R":` + at + `,"chip":"RL"}}}`, errSerialLedgerConflict},
 		{"chip of an unknown side", `{"schema":1,"start":1,"done":{"9":{"L":` + at + `,"chip":"X"}}}`, errSerialLedgerConflict},
 		{"chip on a side not done", `{"schema":1,"start":1,"done":{"9":{"L":` + at + `,"chip":"R"}}}`, errSerialLedgerConflict},
+		{"chip on L with only R done", `{"schema":1,"start":1,"done":{"9":{"R":` + at + `,"chip":"L"}}}`, errSerialLedgerConflict},
 		{"empty chip written out", `{"schema":1,"start":1,"done":{"9":{"L":` + at + `,"chip":""}}}`, errSerialLedgerInvalid},
 	}
 	for _, tt := range tests {
@@ -1640,6 +1641,19 @@ func TestSerialBeginLeavesRoomForOutcomes(t *testing.T) {
 	adoptL := outcome{"adoptSucceed L", func(l serialLedger) (serialLedger, error) {
 		return l.adoptSucceed("L", maxSerialValue, serialTestNow)
 	}}
+	adoptR := outcome{"adoptSucceed R", func(l serialLedger) (serialLedger, error) {
+		return l.adoptSucceed("R", maxSerialValue, serialTestNow)
+	}}
+	pendingAndReservedBoth := func(l serialLedger) (serialLedger, error) {
+		l, err := serialBeginL(l)
+		if err != nil {
+			return l, err
+		}
+		if l, err = l.reserve("R", maxSerialValue, serialTestLimit, serialTestNow); err != nil {
+			return l, err
+		}
+		return serialReserveL(l)
+	}
 	tests := []struct {
 		name     string
 		step     func(serialLedger) (serialLedger, error)
@@ -1647,6 +1661,8 @@ func TestSerialBeginLeavesRoomForOutcomes(t *testing.T) {
 	}{
 		{"begin", serialBeginL, []outcome{unconfirmedL, unconfirmedR, succeedL, succeedR}},
 		{"reserve", serialReserveL, []outcome{unconfirmedR, succeedR, adoptL}},
+		{"reserve with both sides pending and reserved", pendingAndReservedBoth,
+			[]outcome{unconfirmedL, unconfirmedR, adoptL, adoptR, succeedL, succeedR}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1732,12 +1748,25 @@ func (c *serialRandomChecker) check(step int, kind, side string, before, out ser
 		t.Fatalf("step %d: begin %s handed out %d, already void or done", step, side, serial)
 	}
 	if kind == "reserve" {
+		if serial > maxSerialValue || before.voided(serial) || before.pendingSerial(serial) || before.doneOn(serial, side) ||
+			before.Rework != nil && (before.Rework.Old == serial || before.Rework.New == serial) {
+			t.Fatalf("step %d: reserve %s accepted %d, which is in the ledger or out of range", step, side, serial)
+		}
+		if !out.heldOn(serial, side) {
+			t.Fatalf("step %d: reserve %s %d did not hold the serial", step, side, serial)
+		}
+		if before.heldOn(serial, side) && serialMustJSON(t, out) != serialMustJSON(t, before) {
+			t.Fatalf("step %d: reserving %d on %s again changed the ledger", step, serial, side)
+		}
 		c.adopted[serial] = true
 		c.flashed[serialFlashedKey{side, serial}] = true
 		c.depth["reserve"]++
 	}
 	if kind == "adoptSucceed" {
 		key := serialFlashedKey{side, serial}
+		if !before.doneOn(serial, side) && !before.heldOn(serial, side) {
+			t.Fatalf("step %d: adoptSucceed %s %d without reserving it first", step, side, serial)
+		}
 		changed := serialMustJSON(t, out) != serialMustJSON(t, before)
 		if before.voided(serial) || before.Rework != nil && (before.Rework.Old == serial || changed && before.Rework.New == serial) {
 			t.Fatalf("step %d: adoptSucceed %s accepted %d, void or part of the rework", step, side, serial)
@@ -1821,7 +1850,28 @@ func TestSerialRandomEvents(t *testing.T) {
 		var kind string
 		startChanged := false
 		other := map[string]string{"L": "R", "R": "L"}[side]
-		switch k := rng.Intn(116); {
+		nextAny := func() uint64 {
+			n, err := l.nextSerial([]string{"L", "R"}[rng.Intn(2)], serialTestLimit)
+			if err != nil {
+				return *l.Start
+			}
+			return n
+		}
+		inLedger := func() uint64 {
+			var keys []uint64
+			for _, p := range l.Pending {
+				keys = append(keys, p.Serial)
+			}
+			if l.Rework != nil {
+				keys = append(keys, l.Rework.Old, l.Rework.New)
+			}
+			if len(keys) == 0 {
+				return *l.Start
+			}
+			slices.Sort(keys)
+			return keys[rng.Intn(len(keys))]
+		}
+		switch k := rng.Intn(140); {
 		case k < 28:
 			kind = "begin"
 			out, serial, err = l.begin(side, serialTestLimit, "flashing", now)
@@ -1866,6 +1916,12 @@ func TestSerialRandomEvents(t *testing.T) {
 				old = *l.Start - min(*l.Start, 1)
 			case 1:
 				old = pick(l, old, func(n uint64) bool { _, held := l.Hold[n]; return held })
+			case 2:
+				nextL, errL := l.nextSerial("L", serialTestLimit)
+				nextR, errR := l.nextSerial("R", serialTestLimit)
+				if errL == nil && errR == nil {
+					old = max(nextL, nextR)
+				}
 			}
 			out, serial, err = l.startRework(old, serialTestLimit)
 		case k < 88:
@@ -1885,23 +1941,36 @@ func TestSerialRandomEvents(t *testing.T) {
 		case k < 100:
 			kind = "restart"
 			out = serialRoundTrip(t, l)
-		case k < 108:
+		case k < 120:
 			kind = "reserve"
-			switch r := rng.Intn(20); {
-			case r < 11:
+			switch r := rng.Intn(30); {
+			case r < 9:
 				serial = *l.Start + uint64(rng.Intn(60))
-			case r < 14:
+			case r < 11:
 				serial = *l.Start - min(*l.Start, uint64(rng.Intn(20)))
+			case r < 15:
+				serial = pick(l, *l.Start, func(n uint64) bool { return l.doneOn(n, other) || l.heldOn(n, other) })
+			case r < 19:
+				serial = nextAny() + uint64(rng.Intn(3))
+			case r < 24:
+				serial = inLedger()
+			case r < 26:
+				serial = maxSerialValue + 1 + uint64(rng.Intn(2))
 			default:
-				serial = pick(l, *l.Start, func(n uint64) bool { return l.doneOn(n, other) || l.heldOn(n, other) || l.heldOn(n, side) })
+				serial = pick(l, *l.Start, func(n uint64) bool { return l.heldOn(n, side) })
 			}
 			out, err = l.reserve(side, serial, serialTestLimit, now)
 		default:
 			kind = "adoptSucceed"
-			if rng.Intn(5) == 0 {
+			switch r := rng.Intn(10); {
+			case r < 2:
 				serial = pick(l, *l.Start, func(n uint64) bool { return l.doneOn(n, side) })
-			} else {
+			case r < 7:
 				serial = pick(l, *l.Start+uint64(rng.Intn(60)), func(n uint64) bool { return l.heldOn(n, side) })
+			case r < 8:
+				serial = inLedger()
+			default:
+				serial = pick(l, *l.Start+uint64(rng.Intn(60)), func(n uint64) bool { return !l.heldOn(n, side) && !l.doneOn(n, side) })
 			}
 			out, err = l.adoptSucceed(side, serial, now)
 		}
@@ -1911,8 +1980,8 @@ func TestSerialRandomEvents(t *testing.T) {
 			}
 			continue
 		}
-		serialRoundTrip(t, out)
 		c.check(step, kind, side, before, out, serial, startChanged)
+		serialRoundTrip(t, out)
 		l = out
 	}
 	if len(l.Done) < 100 || len(l.Void) == 0 {

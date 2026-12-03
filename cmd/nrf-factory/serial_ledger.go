@@ -30,10 +30,11 @@ const (
 	maxSerialReasonBytes = 256
 	// Room a begin or a reserve leaves for what follows a flash on both sides,
 	// so a flash whose pending or reserve entry was saved can always record its
-	// outcome. Per side that is an unconfirmed, which grows the ledger by its
-	// reason escaped to six bytes per byte (1,536 bytes at the cap), and a
-	// succeed by under 200 bytes; or an adoptSucceed, by under 100 bytes
-	// (TestSerialSucceedGrowth, TestSerialAdoptSucceedGrowth,
+	// outcome. A side can hold a pending entry and a reserve at once, so per
+	// side that is an unconfirmed, which grows the ledger by its reason escaped
+	// to six bytes per byte (1,536 bytes at the cap), a succeed by under 200
+	// bytes and an adoptSucceed by under 100 bytes; both sides at the worst
+	// came to 2,879 bytes (TestSerialSucceedGrowth, TestSerialAdoptSucceedGrowth,
 	// TestSerialBeginLeavesRoomForOutcomes). Reserves of other boards that
 	// failed and come back later are not counted here: each comes back through
 	// another reserve saved with this same room.
@@ -362,7 +363,9 @@ func (l serialLedger) succeed(side string, serial uint64, now time.Time) (serial
 	if out.Done == nil {
 		out.Done = make(map[uint64]serialDone)
 	}
-	out.Done[serial] = withSide(out.Done[serial], side, now)
+	d := out.Done[serial]
+	*sideTime(side, &d.L, &d.R) = &now
+	out.Done[serial] = d
 	if r := out.Rework; r != nil && r.New == serial {
 		v, wasVoid := out.Void[r.Old]
 		if !slices.Contains(v.Replacements, r.New) {
@@ -384,13 +387,11 @@ func (l serialLedger) succeed(side string, serial uint64, now time.Time) (serial
 	return out, nil
 }
 
-func withSide(d serialDone, side string, at time.Time) serialDone {
+func sideTime(side string, l, r **time.Time) **time.Time {
 	if side == "L" {
-		d.L = &at
-	} else {
-		d.R = &at
+		return l
 	}
-	return d
+	return r
 }
 
 func (l serialLedger) reserve(side string, serial, limit uint64, now time.Time) (serialLedger, error) {
@@ -421,11 +422,7 @@ func (l serialLedger) reserve(side string, serial, limit uint64, now time.Time) 
 	}
 	now = serialTime(now)
 	h := out.Hold[serial]
-	if side == "L" {
-		h.L = &now
-	} else {
-		h.R = &now
-	}
+	*sideTime(side, &h.L, &h.R) = &now
 	out.Hold[serial] = h
 	return out, nil
 }
@@ -451,11 +448,7 @@ func (l serialLedger) adoptSucceed(side string, serial uint64, now time.Time) (s
 	}
 	out := l.clone()
 	h := out.Hold[serial]
-	if side == "L" {
-		h.L = nil
-	} else {
-		h.R = nil
-	}
+	*sideTime(side, &h.L, &h.R) = nil
 	if h.L == nil && h.R == nil {
 		delete(out.Hold, serial)
 	} else {
@@ -464,7 +457,9 @@ func (l serialLedger) adoptSucceed(side string, serial uint64, now time.Time) (s
 	if out.Done == nil {
 		out.Done = make(map[uint64]serialDone)
 	}
-	d := withSide(out.Done[serial], side, serialTime(now))
+	now = serialTime(now)
+	d := out.Done[serial]
+	*sideTime(side, &d.L, &d.R) = &now
 	d.Chip = addSerialChip(d.Chip, side)
 	out.Done[serial] = d
 	return out, nil
