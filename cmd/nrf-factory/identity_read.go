@@ -12,7 +12,7 @@ import (
 )
 
 // One read took 0.15 to 0.28 s (measured 2026-12-03, macOS, nRF54L15, nrfutil-device 2.19.4).
-const chipReadTimeout = 10 * time.Second
+var chipReadTimeout = 10 * time.Second
 
 var errChipUnreadable = errors.New("讀不到晶片記憶體")
 
@@ -50,6 +50,9 @@ func readChipBytes(ctx context.Context, run commandRunner, command, serial strin
 	if length <= 0 {
 		return nil, chipUnreadable(nil, "位元組數 %d 無效", length)
 	}
+	if strings.TrimLeft(serial, "0") == "" {
+		return nil, chipUnreadable(nil, "J-Link 序號 %q 無效", serial)
+	}
 	readCtx, cancel := context.WithTimeout(ctx, chipReadTimeout)
 	defer cancel()
 	args := []string{
@@ -72,23 +75,24 @@ func readChipBytes(ctx context.Context, run commandRunner, command, serial strin
 
 func parseChipRead(output []byte, serial string, address uint32, length int) ([]byte, error) {
 	var data chipReadOutput
-	found := false
+	found := 0
 	for _, line := range bytes.Split(output, []byte("\n")) {
 		var candidate chipReadOutput
 		if json.Unmarshal(bytes.TrimSpace(line), &candidate) == nil && candidate.Devices != nil {
-			data, found = candidate, true
-			break
+			data = candidate
+			found++
 		}
 	}
-	if !found {
-		return nil, chipUnreadable(nil, "輸出沒有資料: %s", output)
+	if found != 1 {
+		return nil, chipUnreadable(nil, "輸出有 %d 行資料: %s", found, output)
 	}
 	devices := *data.Devices
 	if len(devices) != 1 {
 		return nil, chipUnreadable(nil, "輸出有 %d 個裝置", len(devices))
 	}
 	device := devices[0]
-	if strings.TrimLeft(device.SerialNumber, "0") != strings.TrimLeft(serial, "0") {
+	got := strings.TrimLeft(device.SerialNumber, "0")
+	if got == "" || got != strings.TrimLeft(serial, "0") {
 		return nil, chipUnreadable(nil, "輸出的 J-Link 序號 %q 不是 %q", device.SerialNumber, serial)
 	}
 	if len(device.MemoryData) != 1 {

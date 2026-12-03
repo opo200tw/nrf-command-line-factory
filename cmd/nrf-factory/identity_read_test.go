@@ -89,7 +89,7 @@ func TestReadChipBytesArgs(t *testing.T) {
 }
 
 func TestReadChipBytesDataAfterOtherLines(t *testing.T) {
-	output := "warning: something\n{\"type\":\"task_begin\"}\n\n" + readChipTestOK + "\n{\"devices\":[]}\n"
+	output := "warning: something\n{\"type\":\"task_begin\"}\n\n" + readChipTestOK + "\n"
 	f := &fakeChipRead{output: output}
 	got, err := readChipWith(t, context.Background(), f, readChipTestSerial, 16)
 	if err != nil {
@@ -97,6 +97,40 @@ func TestReadChipBytesDataAfterOtherLines(t *testing.T) {
 	}
 	if !bytes.Equal(got, readChipTestBytes) {
 		t.Fatalf("got %v, want %v", got, readChipTestBytes)
+	}
+
+	for _, extra := range []string{`{"devices":[]}`, readChipTestOK} {
+		f := &fakeChipRead{output: output + extra + "\n"}
+		got, err := readChipWith(t, context.Background(), f, readChipTestSerial, 16)
+		if !errors.Is(err, errChipUnreadable) || got != nil {
+			t.Fatalf("second devices line %s: got (%v, %v), want errChipUnreadable", extra, got, err)
+		}
+	}
+}
+
+func TestReadChipBytesSerialMissingOrZero(t *testing.T) {
+	for _, serial := range []string{"", "0", "000000000000"} {
+		f := &fakeChipRead{output: readChipTestOK}
+		_, err := readChipWith(t, context.Background(), f, serial, 16)
+		if !errors.Is(err, errChipUnreadable) {
+			t.Fatalf("requested serial %q: err = %v, want errChipUnreadable", serial, err)
+		}
+		if len(f.args) != 0 {
+			t.Fatalf("requested serial %q: ran nrfutil %d times, want 0", serial, len(f.args))
+		}
+	}
+
+	noSerial := `{"devices":[{"memoryData":[{"startAddress":"0x1000","values":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]}],"name":"memory-read"}]}`
+	for _, output := range []string{
+		noSerial,
+		strings.Replace(readChipTestOK, "000123456789", "", 1),
+		strings.Replace(readChipTestOK, "000123456789", "000000000000", 1),
+	} {
+		f := &fakeChipRead{output: output}
+		_, err := readChipWith(t, context.Background(), f, readChipTestSerial, 16)
+		if !errors.Is(err, errChipUnreadable) {
+			t.Fatalf("output %s: err = %v, want errChipUnreadable", output, err)
+		}
 	}
 }
 
@@ -136,6 +170,12 @@ func TestReadChipBytesUnreadable(t *testing.T) {
 		{"fractional value", device(memory("0x1000", `[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,1.5]`)), nil},
 		{"exponent value", device(memory("0x1000", `[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,1e1]`)), nil},
 		{"string value", device(memory("0x1000", `[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,"16"]`)), nil},
+		{"null value", device(memory("0x1000", `[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,null]`)), nil},
+		{"value with decimal point", device(memory("0x1000", `[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,1.0]`)), nil},
+		{"value with zero exponent", device(memory("0x1000", `[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,1e0]`)), nil},
+		{"negative zero", device(memory("0x1000", `[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,-0]`)), nil},
+		{"leading zero", device(memory("0x1000", `[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,01]`)), nil},
+		{"very long number", device(memory("0x1000", `[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,`+strings.Repeat("9", 400)+`]`)), nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,6 +233,17 @@ func TestReadChipBytesTimeout(t *testing.T) {
 	defer cancel()
 	f := &fakeChipRead{output: readChipTestOK, block: true}
 	_, err := readChipWith(t, ctx, f, readChipTestSerial, 16)
+	if !errors.Is(err, errChipUnreadable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want errChipUnreadable and context.DeadlineExceeded", err)
+	}
+}
+
+func TestReadChipBytesOwnTimeout(t *testing.T) {
+	prev := chipReadTimeout
+	chipReadTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { chipReadTimeout = prev })
+	f := &fakeChipRead{output: readChipTestOK, block: true}
+	_, err := readChipWith(t, context.Background(), f, readChipTestSerial, 16)
 	if !errors.Is(err, errChipUnreadable) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want errChipUnreadable and context.DeadlineExceeded", err)
 	}
