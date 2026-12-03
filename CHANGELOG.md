@@ -5,7 +5,7 @@
 ## [Unreleased]
 
 ### Added
-- release zip（Windows 與 macOS）內附 nrfutil 的清單與聲明：`3rd/MANIFEST.json` 記錄內附 nrfutil 執行檔（launcher）的來源、版本、大小與 SHA-256，`3rd/NOTICE` 是 nrfutil 的版權與授權聲明；Release workflow 檢查兩個 zip 都含這兩個檔。程式執行時仍不驗證內附 nrfutil 的雜湊。
+- release zip（Windows 與 macOS）內附 nrfutil 的清單與聲明：`3rd/MANIFEST.json` 記錄內附 nrfutil 執行檔（launcher）的來源、版本、大小與 SHA-256，`3rd/NOTICE` 是 nrfutil 的版權與授權聲明；Release workflow 檢查兩個 zip 都含這兩個檔。程式執行時不讀這份清單；正式版啟動時比對的是建置時寫進執行檔的雜湊（見下方 Changed）。
 - `make check-3rd`：比對 `3rd/MANIFEST.json` 列出的每個檔案的 SHA-256 與大小，並確認 `3rd/` 沒有清單以外的檔案（`MANIFEST.json`、`NOTICE` 與作業系統的中繼資料檔除外）。`make package` 先跑這一步，CI 的 build-test job 與 Release workflow 也各跑一次，不符時就失敗。
 
 ### Changed
