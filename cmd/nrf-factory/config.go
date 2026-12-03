@@ -287,7 +287,7 @@ func pinNRFUtil(arg, configPath string, magics [][]byte, probe func(string) tool
 		return pinResult{}, fmt.Errorf("無法計算 SHA-256：%v", err)
 	}
 	status := probe(path)
-	if status.coreVersion == "" || !strings.Contains(strings.ToLower(status.coreVersion), "nrfutil") {
+	if !coreVersionLine.MatchString(status.coreVersion) {
 		return pinResult{}, fmt.Errorf("無法確認是 nrfutil（執行 --version 失敗或輸出不符）：%s", path)
 	}
 	if status.path != path {

@@ -81,6 +81,52 @@ echo $! >> "`+pidFile+`"
 	assertProcessesGone(t, readPIDs(t, pidFile))
 }
 
+func TestProbeFindsVersionLinesAfterLauncherNotices(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "nrfutil")
+	writeScript(t, script, `if [ "$1" = "--version" ]; then
+  echo "A new version of nrfutil is available"
+  echo ""
+  echo "nrfutil-device 2.19.4 (ae7891d 2026-06-30)"
+  printf 'nrfutil 8.2.0 (c910332 2026-04-21)\r\n'
+  exit 0
+fi
+if [ "$1" = "device" ] && [ "$2" = "--version" ]; then
+  echo "nrfutil 8.2.0 (c910332 2026-04-21)"
+  echo "nrfutil-device 2.19.4 (ae7891d 2026-06-30)"
+  exit 0
+fi
+exit 2
+`)
+
+	status := probeNRFUtil(script)
+
+	if status.coreVersion != "nrfutil 8.2.0 (c910332 2026-04-21)" || status.deviceVersion != "nrfutil-device 2.19.4 (ae7891d 2026-06-30)" {
+		t.Errorf("versions = %q, %q; want the matching lines", status.coreVersion, status.deviceVersion)
+	}
+	if !status.ready || status.message != status.coreVersion+" · "+status.deviceVersion {
+		t.Errorf("status = %+v, want ready with both version lines", status)
+	}
+}
+
+func TestProbeWithoutVersionLineKeepsExistingMessages(t *testing.T) {
+	coreScript := filepath.Join(t.TempDir(), "nrfutil")
+	writeScript(t, coreScript, `echo "A new version of nrfutil is available"
+`)
+	if status := probeNRFUtilCore(coreScript); status.coreVersion != "" || status.message != nrfutilCannotRunText || status.path != coreScript {
+		t.Errorf("core status = %+v, want the cannot-run message", status)
+	}
+
+	deviceScript := filepath.Join(t.TempDir(), "nrfutil")
+	writeScript(t, deviceScript, `if [ "$1" = "--version" ]; then echo "nrfutil 8.2.0"; exit 0; fi
+echo "A new version of nrfutil-device is available"
+`)
+	status := probeNRFUtil(deviceScript)
+	want := "缺少 nrfutil device command；請執行 nrfutil install device=" + testedDeviceVersion
+	if status.ready || status.deviceVersion != "" || status.coreVersion != "nrfutil 8.2.0" || status.message != want {
+		t.Errorf("device status = %+v, want the missing device command message", status)
+	}
+}
+
 // A candidate that never exits is stopped at the timeout together with every
 // process it started.
 func TestProbeStopsHangingCandidateAndItsChildren(t *testing.T) {
