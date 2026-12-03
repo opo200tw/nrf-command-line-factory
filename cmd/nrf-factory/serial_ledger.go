@@ -1,0 +1,626 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"time"
+)
+
+const (
+	serialsDirName     = "serials"
+	serialLedgerSchema = 1
+	serialLedgerExt    = ".json"
+	// Starts with a dot, so no project id can name the same file.
+	serialLockName = ".lock"
+	// A pair at a five-digit serial takes 64 bytes in the compact form with
+	// whole-second times (TestSerialLedgerPairSize), so this holds about 260,000
+	// pairs. Past it the ledger fails closed rather than slowing every flash.
+	maxSerialLedgerBytes = 16 << 20
+	// Room a begin leaves for its succeed, so a flash whose pending entry was
+	// saved can always record its success. A succeed adds one done entry and
+	// one void entry with their maps, under 200 bytes at the largest serial
+	// (TestSerialSucceedGrowth).
+	serialLedgerReserve = 1 << 10
+	// The page shows serials as JavaScript numbers, which are exact only up to here (design 4.3).
+	maxSerialValue = 1<<53 - 1
+)
+
+var (
+	errSerialLedgerInvalid   = errors.New("serial ledger content is not valid")
+	errSerialLedgerSchema    = errors.New("serial ledger schema is not supported")
+	errSerialLedgerConflict  = errors.New("serial ledger content contradicts itself")
+	errSerialLedgerTooLarge  = errors.New("serial ledger is too large")
+	errSerialLockHeld        = errors.New("serial ledger directory is locked by another process")
+	errSerialProjectID       = errors.New("not a valid project id for a serial ledger")
+	errSerialSide            = errors.New("side must be L or R")
+	errSerialStartUnset      = errors.New("start serial is not set")
+	errSerialOutOfRange      = errors.New("serial is out of range")
+	errSerialsExhausted      = errors.New("no serial left within the limit")
+	errSerialNotPending      = errors.New("no matching pending flash on this side")
+	errSerialPendingConflict = errors.New("this side has a pending flash of another serial")
+	errSerialPendingActive   = errors.New("a pending flash must be completed or abandoned first")
+	errSerialReworkActive    = errors.New("a rework is in progress")
+	errSerialNoRework        = errors.New("no rework in progress")
+	errSerialReworkSideDone  = errors.New("this side of the rework is already done")
+)
+
+var renameSerialLedger = replaceSerialLedger
+
+var serialTempRe = regexp.MustCompile(`^\.[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.json\.\d+\.tmp$`)
+
+type serialSideTimes struct {
+	L *time.Time `json:"L,omitempty"`
+	R *time.Time `json:"R,omitempty"`
+}
+
+type serialVoid struct {
+	At           time.Time `json:"at"`
+	Replacements []uint64  `json:"replacements,omitempty"`
+}
+
+type serialRework struct {
+	Old uint64 `json:"old"`
+	New uint64 `json:"new"`
+}
+
+type serialPending struct {
+	Serial  uint64    `json:"serial"`
+	Started time.Time `json:"started"`
+	Reason  string    `json:"reason"`
+	Flashed bool      `json:"flashed,omitempty"`
+	// Set only by the begin that created the entry and never stored, so an
+	// entry read back from disk, which a killed run may have flashed, is never
+	// taken for one that certainly was not.
+	fresh bool
+}
+
+type serialLedger struct {
+	Schema  int                        `json:"schema"`
+	Start   *uint64                    `json:"start,omitempty"`
+	Done    map[uint64]serialSideTimes `json:"done,omitempty"`
+	Void    map[uint64]serialVoid      `json:"void,omitempty"`
+	Rework  *serialRework              `json:"rework,omitempty"`
+	Pending map[string]serialPending   `json:"pending,omitempty"`
+}
+
+func newSerialLedger() serialLedger {
+	return serialLedger{Schema: serialLedgerSchema}
+}
+
+func validSerialSide(side string) bool {
+	return side == "L" || side == "R"
+}
+
+func serialTime(t time.Time) time.Time {
+	return t.UTC().Truncate(time.Second)
+}
+
+func serialLimit(limit uint64) uint64 {
+	return min(limit, maxSerialValue)
+}
+
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	return &c
+}
+
+func (l serialLedger) clone() serialLedger {
+	out := serialLedger{Schema: l.Schema, Start: clonePtr(l.Start), Rework: clonePtr(l.Rework)}
+	if l.Done != nil {
+		out.Done = make(map[uint64]serialSideTimes, len(l.Done))
+		for n, d := range l.Done {
+			out.Done[n] = serialSideTimes{L: clonePtr(d.L), R: clonePtr(d.R)}
+		}
+	}
+	if l.Void != nil {
+		out.Void = make(map[uint64]serialVoid, len(l.Void))
+		for n, v := range l.Void {
+			out.Void[n] = serialVoid{At: v.At, Replacements: slices.Clone(v.Replacements)}
+		}
+	}
+	if l.Pending != nil {
+		out.Pending = make(map[string]serialPending, len(l.Pending))
+		for side, p := range l.Pending {
+			out.Pending[side] = p
+		}
+	}
+	return out
+}
+
+func (l serialLedger) doneOn(serial uint64, side string) bool {
+	d, ok := l.Done[serial]
+	if !ok {
+		return false
+	}
+	if side == "L" {
+		return d.L != nil
+	}
+	return d.R != nil
+}
+
+func (l serialLedger) voided(serial uint64) bool {
+	_, ok := l.Void[serial]
+	return ok
+}
+
+func (l serialLedger) pendingSerial(serial uint64) bool {
+	for _, p := range l.Pending {
+		if p.Serial == serial {
+			return true
+		}
+	}
+	return false
+}
+
+func (l serialLedger) recorded(serial uint64) bool {
+	return l.doneOn(serial, "L") || l.doneOn(serial, "R")
+}
+
+func firstFreeSerial(from, limit uint64, free func(uint64) bool) (uint64, error) {
+	limit = serialLimit(limit)
+	for n := from; n <= limit; n++ {
+		if free(n) {
+			return n, nil
+		}
+	}
+	return 0, errSerialsExhausted
+}
+
+func (l serialLedger) nextSerial(side string, limit uint64) (uint64, error) {
+	if !validSerialSide(side) {
+		return 0, errSerialSide
+	}
+	if l.Start == nil {
+		return 0, errSerialStartUnset
+	}
+	return firstFreeSerial(*l.Start, limit, func(n uint64) bool {
+		return !l.doneOn(n, side) && !l.voided(n) && (l.Rework == nil || l.Rework.New != n)
+	})
+}
+
+func (l serialLedger) serialFor(side string, limit uint64) (uint64, error) {
+	if !validSerialSide(side) {
+		return 0, errSerialSide
+	}
+	if l.Start == nil {
+		return 0, errSerialStartUnset
+	}
+	if l.Rework != nil {
+		if l.doneOn(l.Rework.New, side) {
+			return 0, errSerialReworkSideDone
+		}
+		return l.Rework.New, nil
+	}
+	return l.nextSerial(side, limit)
+}
+
+func (l serialLedger) startSkipsUsed(start uint64) bool {
+	for n := range l.Done {
+		if n >= start {
+			return true
+		}
+	}
+	for n := range l.Void {
+		if n >= start {
+			return true
+		}
+	}
+	return false
+}
+
+func (l serialLedger) setStart(start, limit uint64) (serialLedger, error) {
+	if l.Rework != nil {
+		return l, errSerialReworkActive
+	}
+	if start > serialLimit(limit) {
+		return l, errSerialOutOfRange
+	}
+	out := l.clone()
+	if out.Start != nil && *out.Start == start {
+		return out, nil
+	}
+	out.Start = &start
+	out.Pending = nil
+	return out, nil
+}
+
+func (l serialLedger) begin(side string, limit uint64, reason string, now time.Time) (serialLedger, uint64, error) {
+	serial, err := l.serialFor(side, limit)
+	if err != nil {
+		return l, 0, err
+	}
+	if p, ok := l.Pending[side]; ok {
+		if p.Serial != serial {
+			return l, 0, errSerialPendingConflict
+		}
+		return l.clone(), serial, nil
+	}
+	out := l.clone()
+	if out.Pending == nil {
+		out.Pending = make(map[string]serialPending)
+	}
+	out.Pending[side] = serialPending{Serial: serial, Started: serialTime(now), Reason: reason, fresh: true}
+	return out, serial, nil
+}
+
+func (l serialLedger) matchPending(side string, serial uint64) error {
+	if !validSerialSide(side) {
+		return errSerialSide
+	}
+	p, ok := l.Pending[side]
+	if !ok || p.Serial != serial {
+		return errSerialNotPending
+	}
+	return nil
+}
+
+func (l serialLedger) abort(side string, serial uint64) (serialLedger, error) {
+	if err := l.matchPending(side, serial); err != nil {
+		return l, err
+	}
+	out := l.clone()
+	if p := out.Pending[side]; p.fresh && !p.Flashed {
+		delete(out.Pending, side)
+	}
+	return out, nil
+}
+
+func (l serialLedger) unconfirmed(side string, serial uint64, reason string) (serialLedger, error) {
+	if err := l.matchPending(side, serial); err != nil {
+		return l, err
+	}
+	out := l.clone()
+	p := out.Pending[side]
+	p.Reason = reason
+	p.Flashed = true
+	out.Pending[side] = p
+	return out, nil
+}
+
+func (l serialLedger) succeed(side string, serial uint64, now time.Time) (serialLedger, error) {
+	if err := l.matchPending(side, serial); err != nil {
+		return l, err
+	}
+	now = serialTime(now)
+	out := l.clone()
+	delete(out.Pending, side)
+	if out.Done == nil {
+		out.Done = make(map[uint64]serialSideTimes)
+	}
+	d := out.Done[serial]
+	if side == "L" {
+		d.L = &now
+	} else {
+		d.R = &now
+	}
+	out.Done[serial] = d
+	if r := out.Rework; r != nil && r.New == serial {
+		v, wasVoid := out.Void[r.Old]
+		if !slices.Contains(v.Replacements, r.New) {
+			if !wasVoid {
+				v.At = now
+			}
+			v.Replacements = append(v.Replacements, r.New)
+			if out.Void == nil {
+				out.Void = make(map[uint64]serialVoid)
+			}
+			out.Void[r.Old] = v
+			out.Pending = withoutPending(out.Pending, r.Old)
+		}
+		if out.doneOn(r.New, "L") && out.doneOn(r.New, "R") {
+			out.Rework = nil
+		}
+	}
+	return out, nil
+}
+
+func (l serialLedger) startRework(old, limit uint64) (serialLedger, uint64, error) {
+	if l.Start == nil {
+		return l, 0, errSerialStartUnset
+	}
+	if l.Rework != nil {
+		return l, 0, errSerialReworkActive
+	}
+	if len(l.Pending) > 0 {
+		return l, 0, errSerialPendingActive
+	}
+	if old > maxSerialValue {
+		return l, 0, errSerialOutOfRange
+	}
+	nextL, err := l.nextSerial("L", limit)
+	if err != nil {
+		return l, 0, err
+	}
+	nextR, err := l.nextSerial("R", limit)
+	if err != nil {
+		return l, 0, err
+	}
+	serial, err := firstFreeSerial(max(nextL, nextR), limit, func(n uint64) bool {
+		return n != old && !l.recorded(n) && !l.voided(n)
+	})
+	if err != nil {
+		return l, 0, err
+	}
+	out := l.clone()
+	out.Rework = &serialRework{Old: old, New: serial}
+	return out, serial, nil
+}
+
+// A pending entry on a void serial would contradict the ledger.
+func withoutPending(pending map[string]serialPending, serial uint64) map[string]serialPending {
+	var out map[string]serialPending
+	for side, p := range pending {
+		if p.Serial == serial {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]serialPending, len(pending))
+		}
+		out[side] = p
+	}
+	return out
+}
+
+// Once the new serial has been flashed on either side, or may have been
+// (pending), a board can carry it, so it is voided rather than handed out again.
+func (l serialLedger) cancelRework(now time.Time) (serialLedger, error) {
+	if l.Rework == nil {
+		return l, errSerialNoRework
+	}
+	out := l.clone()
+	r := *out.Rework
+	out.Rework = nil
+	if out.recorded(r.New) || out.pendingSerial(r.New) {
+		if out.Void == nil {
+			out.Void = make(map[uint64]serialVoid)
+		}
+		out.Void[r.New] = serialVoid{At: serialTime(now)}
+		out.Pending = withoutPending(out.Pending, r.New)
+	}
+	return out, nil
+}
+
+func (l serialLedger) abandonPending(side string, now time.Time) (serialLedger, error) {
+	if !validSerialSide(side) {
+		return l, errSerialSide
+	}
+	p, ok := l.Pending[side]
+	if !ok {
+		return l, errSerialNotPending
+	}
+	if l.Rework != nil && l.Rework.New == p.Serial {
+		return l.cancelRework(now)
+	}
+	out := l.clone()
+	if out.Void == nil {
+		out.Void = make(map[uint64]serialVoid)
+	}
+	out.Void[p.Serial] = serialVoid{At: serialTime(now)}
+	out.Pending = withoutPending(out.Pending, p.Serial)
+	return out, nil
+}
+
+func (l serialLedger) validate() error {
+	if l.Schema != serialLedgerSchema {
+		return errSerialLedgerSchema
+	}
+	if l.Start == nil {
+		if len(l.Done) > 0 || len(l.Void) > 0 || len(l.Pending) > 0 || l.Rework != nil {
+			return fmt.Errorf("%w: records without a start serial", errSerialLedgerConflict)
+		}
+		return nil
+	}
+	if *l.Start > maxSerialValue {
+		return fmt.Errorf("%w: start serial out of range", errSerialLedgerConflict)
+	}
+	for n, d := range l.Done {
+		if n > maxSerialValue || (d.L == nil && d.R == nil) {
+			return fmt.Errorf("%w: done entry %d", errSerialLedgerConflict, n)
+		}
+	}
+	for n, v := range l.Void {
+		if n > maxSerialValue || v.At.IsZero() || slices.ContainsFunc(v.Replacements, func(r uint64) bool { return r > maxSerialValue }) {
+			return fmt.Errorf("%w: void entry %d", errSerialLedgerConflict, n)
+		}
+	}
+	if r := l.Rework; r != nil {
+		partial := l.recorded(r.New)
+		if r.Old == r.New || r.Old > maxSerialValue || r.New > maxSerialValue || l.voided(r.New) ||
+			(l.doneOn(r.New, "L") && l.doneOn(r.New, "R")) ||
+			slices.Contains(l.Void[r.Old].Replacements, r.New) != partial {
+			return fmt.Errorf("%w: rework %d to %d", errSerialLedgerConflict, r.Old, r.New)
+		}
+	}
+	for side, p := range l.Pending {
+		if !validSerialSide(side) || p.Serial > maxSerialValue || p.Started.IsZero() ||
+			l.doneOn(p.Serial, side) || l.voided(p.Serial) {
+			return fmt.Errorf("%w: pending entry %q", errSerialLedgerConflict, side)
+		}
+	}
+	return nil
+}
+
+// Only the form encodeSerialLedger writes is accepted: re-encoding has to give
+// the input with its whitespace removed, which rejects duplicate keys, keys
+// with leading zeros and field names in another case that the decoder would
+// otherwise merge silently.
+func decodeSerialLedger(data []byte) (serialLedger, error) {
+	var head struct {
+		Schema json.RawMessage `json:"schema"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return serialLedger{}, errSerialLedgerInvalid
+	}
+	var schema int
+	if head.Schema == nil || json.Unmarshal(head.Schema, &schema) != nil || schema != serialLedgerSchema {
+		return serialLedger{}, errSerialLedgerSchema
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var l serialLedger
+	if err := decoder.Decode(&l); err != nil {
+		return serialLedger{}, errSerialLedgerInvalid
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return serialLedger{}, errSerialLedgerInvalid
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, data); err != nil {
+		return serialLedger{}, errSerialLedgerInvalid
+	}
+	canonical, err := json.Marshal(l)
+	if err != nil || !bytes.Equal(canonical, compact.Bytes()) {
+		return serialLedger{}, errSerialLedgerInvalid
+	}
+	if err := l.validate(); err != nil {
+		return serialLedger{}, err
+	}
+	return l, nil
+}
+
+func encodeSerialLedger(l serialLedger) ([]byte, error) {
+	if err := l.validate(); err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(l)
+	if err != nil {
+		return nil, err
+	}
+	data = append(data, '\n')
+	if len(data) > maxSerialLedgerBytes {
+		return nil, errSerialLedgerTooLarge
+	}
+	return data, nil
+}
+
+type serialStore struct {
+	dir  string
+	lock *os.File
+}
+
+// Holding the lock makes this process the only writer, so any temporary file
+// left in the directory belongs to a save that died.
+func openSerialStore(dir string) (*serialStore, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	lock, err := lockSerialDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if e.Type().IsRegular() && serialTempRe.MatchString(e.Name()) {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	return &serialStore{dir: dir, lock: lock}, nil
+}
+
+func (s *serialStore) close() error {
+	return s.lock.Close()
+}
+
+func (s *serialStore) path(projectID string) (string, error) {
+	if !projectIDPattern.MatchString(projectID) {
+		return "", errSerialProjectID
+	}
+	return filepath.Join(s.dir, projectID+serialLedgerExt), nil
+}
+
+// A missing file is an empty ledger with no start serial: moving the file
+// away is how an engineer resets a station (design 5.3).
+func (s *serialStore) load(projectID string) (serialLedger, error) {
+	path, err := s.path(projectID)
+	if err != nil {
+		return serialLedger{}, err
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return newSerialLedger(), nil
+	}
+	if err != nil {
+		return serialLedger{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return serialLedger{}, fmt.Errorf("%s: %w", path, errSerialLedgerInvalid)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return serialLedger{}, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxSerialLedgerBytes+1))
+	if err != nil {
+		return serialLedger{}, err
+	}
+	if len(data) > maxSerialLedgerBytes {
+		return serialLedger{}, fmt.Errorf("%s: %w", path, errSerialLedgerTooLarge)
+	}
+	l, err := decodeSerialLedger(data)
+	if err != nil {
+		return serialLedger{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return l, nil
+}
+
+func (s *serialStore) save(projectID string, l serialLedger) error {
+	return s.write(projectID, l, maxSerialLedgerBytes)
+}
+
+func (s *serialStore) saveBegun(projectID string, l serialLedger) error {
+	return s.write(projectID, l, maxSerialLedgerBytes-serialLedgerReserve)
+}
+
+func (s *serialStore) write(projectID string, l serialLedger, maxBytes int) error {
+	path, err := s.path(projectID)
+	if err != nil {
+		return err
+	}
+	data, err := encodeSerialLedger(l)
+	if err == nil && len(data) > maxBytes {
+		err = errSerialLedgerTooLarge
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	temp, err := os.CreateTemp(s.dir, "."+projectID+serialLedgerExt+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tempPath := temp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(tempPath)
+		}
+	}()
+	if _, err := temp.Write(data); err != nil {
+		temp.Close()
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if err := renameSerialLedger(tempPath, path); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
