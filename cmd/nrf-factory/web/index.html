@@ -627,6 +627,8 @@
       gap: 8px;
     }
 
+    .serial-abandon[hidden] { display: none; }
+
     @media (max-width: 850px) {
       .shell { width: min(100% - 18px, 680px); margin: 9px auto; }
       .topbar { align-items: flex-start; }
@@ -744,7 +746,8 @@
               <div><dt>R 下一號</dt><dd id="serialNextR"></dd></div>
             </dl>
             <div id="reworkBanner" class="serial-rework" hidden>
-              <p id="serialRework" hidden></p>
+              <p id="serialRework"></p>
+              <p id="reworkOldStatus"></p>
               <p id="reworkGuide"></p>
               <button id="reworkCancelButton" class="secondary" type="button">取消重工</button>
             </div>
@@ -1151,6 +1154,7 @@
     const serialConfirmTitle = document.querySelector("#serialConfirmTitle");
     const reworkBanner = document.querySelector("#reworkBanner");
     const reworkGuide = document.querySelector("#reworkGuide");
+    const reworkOldStatus = document.querySelector("#reworkOldStatus");
     const reworkCancelButton = document.querySelector("#reworkCancelButton");
     const serialAbandon = document.querySelector("#serialAbandon");
     const abandonButtons = [document.querySelector("#abandonButtonL"), document.querySelector("#abandonButtonR")];
@@ -1175,7 +1179,8 @@
     function plannedSerialSuffix() {
       const serials = currentSerials();
       const next = serials ? (selectedSide === "L" ? serials.nextL : serials.nextR) : null;
-      return next != null ? ` · 預定流水號 ${next}` : "";
+      if (next == null) return "";
+      return serials.rework ? ` · 重工新號 ${next}` : ` · 預定流水號 ${next}`;
     }
 
     function serialValue(value, missing) {
@@ -1193,9 +1198,21 @@
       return flashed ? "已執行過燒錄指令" : "沒有執行過燒錄指令";
     }
 
+    function serialConfirmStale(serials) {
+      const { kind, params, facts } = serialConfirmRequest;
+      if (serials.problem) return true;
+      if (kind === "abandon") {
+        const item = (Array.isArray(serials.pending) ? serials.pending : []).find((entry) => entry.side === params.side);
+        return !item || item.serial !== facts.serial;
+      }
+      if (kind === "reworkCancel") return !serials.rework;
+      if (kind === "reworkStart") return !!serials.rework;
+      return false;
+    }
+
     function renderSerials() {
       const serials = currentSerials();
-      if (serialConfirmRequest && (!serials || serialConfirmRequest.project !== selectedProject)) closeSerialConfirm();
+      if (serialConfirmRequest && (!serials || serialConfirmRequest.project !== selectedProject || serialConfirmStale(serials))) closeSerialConfirm();
       if (serialMessageProject !== selectedProject) serialStartMessage.hidden = true;
       serialPanel.hidden = !serials;
       applySerialButtons();
@@ -1216,11 +1233,13 @@
       document.querySelector("#serialNextR").textContent = serialValue(serials.nextR, "沒有可配的號");
 
       const rework = serials.rework;
-      serialRework.hidden = !rework;
       reworkBanner.hidden = !rework;
       serialRework.textContent = rework
-        ? `重工進行中：舊號 ${rework.old}，新號 ${rework.new}；新號 L ${rework.doneL ? "已完成" : "尚未完成"}、R ${rework.doneR ? "已完成" : "尚未完成"}`
+        ? `重工進行中：舊號 ${rework.old}，新號 ${rework.new}；新號 L ${doneText(rework.doneL)}、R ${doneText(rework.doneR)}`
         : "";
+      reworkOldStatus.textContent = !rework ? ""
+        : rework.doneL || rework.doneR ? `舊號 ${rework.old} 已作廢`
+        : `新號任一側燒錄成功後，舊號 ${rework.old} 就是作廢的號`;
       reworkGuide.textContent = rework
         ? `重工進行中只能燒這一副的板子，L、R 都燒成新號 ${rework.new}；放上別的板子會被擋下，要燒別的板子請先完成或取消這個重工。`
         : "";
@@ -1239,7 +1258,6 @@
         button.hidden = !item;
         button.textContent = item ? `放棄 ${item.side} 側這一筆（流水號 ${item.serial}）` : "";
       });
-      applySerialButtons();
     }
 
     // A state poll already in flight when the request starts can clear `busy`
@@ -1271,6 +1289,15 @@
 
     function doneText(done) {
       return done ? "已完成" : "尚未完成";
+    }
+
+    // Cancelling a rework that voids the new serial records the old serial as
+    // its source; a later rework from the void new serial is refused while that
+    // old serial is still live (serialLedger.liveReworkSource).
+    function cancelledReworkOldText(old, serial, oldVoid) {
+      return oldVoid
+        ? `舊號 ${old} 已作廢，不會恢復；之後要重工時，以 ${old} 或 ${serial} 為舊號都可以`
+        : `舊號 ${old} 沒有作廢；新號 ${serial} 作廢後，這一副的兩片板子要再用時，請以舊號 ${old} 開始重工（以 ${serial} 為舊號會被拒）`;
     }
 
     const SERIAL_ACTIONS = {
@@ -1312,11 +1339,11 @@
           } else {
             const oldDone = (done) => done ? "已完成" : "沒有完成紀錄";
             items.push(`舊號 ${facts.old} 目前：L ${oldDone(facts.oldDoneL)}、R ${oldDone(facts.oldDoneR)}；${facts.oldVoid ? "已作廢" : "沒有作廢"}`);
-            if (facts.oldHeld) items.push(`舊號 ${facts.old} 在保留清單中：某一側正在沿用這一號`);
+            if (facts.oldHeld) items.push(`舊號 ${facts.old} 在保留清單：某一側曾從晶片上讀到這一號，還沒有燒錄成功；重工後那片板子同樣燒成新號`);
           }
           items.push(facts.oldVoid
-            ? `開始重工後，這一副的 L、R 兩片板子都要重燒成新號 ${facts.new}；舊號 ${facts.old} 已作廢，重工完成後仍是作廢的號`
-            : `開始重工後，這一副的 L、R 兩片板子都要重燒成新號 ${facts.new}；重工完成後舊號 ${facts.old} 作廢（第一側燒錄成功時就作廢）`);
+            ? `開始重工後，這一副的 L、R 兩片都要重燒成新號 ${facts.new}；舊號 ${facts.old} 已作廢，重工後仍是作廢的號。重工進行中只能燒這一副的板子，也不能設定起始流水號`
+            : `開始重工後，這一副的 L、R 兩片都要重燒成新號 ${facts.new}；任一側用新號燒錄成功時，舊號 ${facts.old} 就作廢；在那之前取消重工，舊號不會作廢。重工進行中只能燒這一副的板子，也不能設定起始流水號`);
           return items;
         },
         done: (params, facts) => `已開始重工：舊號 ${params.old}，新號 ${facts.new}`,
@@ -1340,14 +1367,17 @@
             const reasons = [];
             const doneSides = ["L", "R"].filter((side) => facts[`done${side}`]);
             if (doneSides.length > 0) reasons.push(`${doneSides.join("、")} 側已用新號燒好`);
-            if (pending.length > 0) reasons.push(`${pending.map((item) => item.side).join("、")} 側有尚未確認的那一筆`);
-            items.push(`取消後新號 ${facts.new} 作廢，兩側都不能再用這一號${reasons.length > 0 ? `（${reasons.join("；")}）` : ""}；帶著新號的板子要再用，需要重新開始重工`);
+            pending.forEach((item) => {
+              reasons.push(`${item.side} 側有尚未確認的那一筆${item.flashed ? "" : "（尚未確認，板子上可能已是新號）"}`);
+            });
+            items.push(`取消後新號 ${facts.new} 作廢，兩側都不能再用這一號${reasons.length > 0 ? `（${reasons.join("；")}）` : ""}`);
+            items.push(cancelledReworkOldText(facts.old, facts.new, facts.oldVoid));
           } else {
-            items.push(`新號 ${facts.new} 兩側都沒有完成，也沒有尚未確認的那一筆：取消後新號不作廢，配號紀錄不變`);
+            items.push(`新號 ${facts.new} 兩側都沒有完成，也沒有尚未確認的那一筆：取消後只移除這個重工，新號不作廢，之後可能配給別的板子`);
+            items.push(facts.oldVoid
+              ? `舊號 ${facts.old} 已作廢，取消重工後不會恢復`
+              : `舊號 ${facts.old} 沒有作廢，取消後維持原狀`);
           }
-          items.push(facts.oldVoid
-            ? `舊號 ${facts.old} 已作廢，取消重工後不會恢復`
-            : `舊號 ${facts.old} 沒有作廢，取消後維持原狀`);
           return items;
         },
         done: (params, facts) => `已取消重工（舊號 ${facts.old}、新號 ${facts.new}）${facts.voidsNew ? `，新號 ${facts.new} 已作廢` : ""}`,
@@ -1372,15 +1402,11 @@
           }
           if (facts.cancelsRework) {
             items.push(`流水號 ${facts.serial} 是重工的新號：放棄這一筆等同取消重工並作廢新號`);
-            if (facts.reworkOld != null) {
-              items.push(facts.reworkOldVoid
-                ? `重工的舊號 ${facts.reworkOld} 已作廢，不會恢復`
-                : `重工的舊號 ${facts.reworkOld} 沒有作廢，維持原狀`);
-            }
+            if (facts.reworkOld != null) items.push(cancelledReworkOldText(facts.reworkOld, facts.serial, facts.reworkOldVoid));
           }
           return items;
         },
-        done: (params, facts) => `已放棄 ${facts.side} 側的那一筆，流水號 ${facts.serial} 已作廢`,
+        done: (params, facts) => `已放棄 ${facts.side} 側的那一筆，流水號 ${facts.serial} 已作廢${facts.cancelsRework ? "，重工已取消" : ""}`,
       },
     };
 
@@ -1420,7 +1446,7 @@
         if (!response.ok) throw new Error((result && result.error) || `HTTP ${response.status}`);
         if (result && result.status === "done" && result.state) {
           closeSerialConfirm();
-          if (action.input) action.input.value = "";
+          if (action.input && project === selectedProject) action.input.value = "";
           renderState(result.state);
           const message = action.done(params, lastFacts || {});
           showSerialMessage(message, false, project);

@@ -15,11 +15,7 @@ import {
   STATE_ROUTE,
 } from "./helpers";
 
-// Rework start, rework cancel and abandoning a pending serial: POST
-// /api/rework-start, /api/rework-cancel and /api/serial-abandon, and the confirm
-// box they share with the start serial. Mirrors SERIAL_ACTIONS and
-// sendSerialAction() in cmd/nrf-factory/web/index.html. Every serial and
-// project here is made up.
+// Every serial and project here is made up.
 
 type Side = "L" | "R";
 type SerialPending = { side: Side; serial: number; started: string; reason: string; flashed: boolean };
@@ -164,7 +160,7 @@ const ACTIONS: ActionCase[] = [
       "舊號：50",
       "會配到的新號：122",
       "舊號 50 目前：L 已完成、R 沒有完成紀錄；沒有作廢",
-      "開始重工後，這一副的 L、R 兩片板子都要重燒成新號 122；重工完成後舊號 50 作廢（第一側燒錄成功時就作廢）",
+      "開始重工後，這一副的 L、R 兩片都要重燒成新號 122；任一側用新號燒錄成功時，舊號 50 就作廢；在那之前取消重工，舊號不會作廢。重工進行中只能燒這一副的板子，也不能設定起始流水號",
     ],
     afterDone: () => ({ ...READY(), rework: { old: 50, new: 122, doneL: false, doneR: false } }),
     doneMessage: "已開始重工：舊號 50，新號 122",
@@ -183,8 +179,8 @@ const ACTIONS: ActionCase[] = [
       "舊號：50；新號：121",
       "新號 121：L 已完成、R 尚未完成",
       "新號 121 在 R 側有尚未確認的那一筆（已執行過燒錄指令），取消後會清掉",
-      "取消後新號 121 作廢，兩側都不能再用這一號（L 側已用新號燒好；R 側有尚未確認的那一筆）；帶著新號的板子要再用，需要重新開始重工",
-      "舊號 50 已作廢，取消重工後不會恢復",
+      "取消後新號 121 作廢，兩側都不能再用這一號（L 側已用新號燒好；R 側有尚未確認的那一筆）",
+      "舊號 50 已作廢，不會恢復；之後要重工時，以 50 或 121 為舊號都可以",
     ],
     afterDone: READY,
     doneMessage: "已取消重工（舊號 50、新號 121），新號 121 已作廢",
@@ -219,6 +215,7 @@ test.describe("serial rework, rework cancel and abandon", () => {
     const banner = page.locator("#reworkBanner");
     await expect(banner).toBeVisible();
     await expect(page.locator("#serialRework")).toHaveText("重工進行中：舊號 50，新號 121；新號 L 已完成、R 尚未完成");
+    await expect(page.locator("#reworkOldStatus")).toHaveText("舊號 50 已作廢");
     await expect(page.locator("#reworkGuide")).toHaveText(
       "重工進行中只能燒這一副的板子，L、R 都燒成新號 121；放上別的板子會被擋下，要燒別的板子請先完成或取消這個重工。",
     );
@@ -231,12 +228,32 @@ test.describe("serial rework, rework cancel and abandon", () => {
   test("no rework: banner hidden and start rework enabled; a rework ending on a poll enables it again", async ({ page }) => {
     const state = await gotoApp(page, oneProject({ ...READY(), rework: { old: 7, new: 0, doneL: false, doneR: true } }));
     await expect(page.locator("#serialRework")).toHaveText("重工進行中：舊號 7，新號 0；新號 L 尚未完成、R 已完成");
+    await expect(page.locator("#reworkOldStatus")).toHaveText("舊號 7 已作廢");
     await expect(page.locator("#reworkStartButton")).toBeDisabled();
 
     setSerials(state, "proj-a", READY());
     await expect(page.locator("#reworkBanner")).toBeHidden({ timeout: 8000 });
     await expect(page.locator("#reworkStartButton")).toBeEnabled();
     await expect(page.locator("#reworkCancelButton")).toBeHidden();
+  });
+
+  test("rework banner before either side is done: the old serial is voided once either side succeeds", async ({ page }) => {
+    await gotoApp(page, oneProject({ ...READY(), rework: { old: 7, new: 1022, doneL: false, doneR: false } }));
+    await expect(page.locator("#reworkOldStatus")).toHaveText("新號任一側燒錄成功後，舊號 7 就是作廢的號");
+  });
+
+  test("flash button: during a rework it names the rework new serial; without one it is unchanged", async ({ page }) => {
+    const state = await gotoApp(page, oneProject({ ...READY(), nextL: 121, nextR: undefined, rework: { old: 50, new: 121, doneL: false, doneR: true } }));
+    const flashButton = page.locator("#flashButton");
+    await expect(flashButton).toHaveText("開始燒錄 L · 重工新號 121");
+    await page.locator('.station[data-side="R"]').click();
+    await expect(flashButton).toHaveText("開始燒錄 R");
+
+    setSerials(state, "proj-a", READY());
+    await expect(page.locator("#reworkBanner")).toBeHidden({ timeout: 8000 });
+    await expect(flashButton).toHaveText("開始燒錄 R · 預定流水號 1020");
+    await page.locator('.station[data-side="L"]').click();
+    await expect(flashButton).toHaveText("開始燒錄 L · 預定流水號 1021");
   });
 
   test("start rework: Enter in the old serial input does nothing while a rework is in progress", async ({ page }) => {
@@ -262,7 +279,8 @@ test.describe("serial rework, rework cancel and abandon", () => {
     await expect(page.locator("#abandonButtonR")).toHaveText("放棄 R 側這一筆（流水號 1020）");
 
     setSerials(state, "proj-a", READY());
-    await expect(page.locator("#serialAbandon")).toBeHidden({ timeout: 8000 });
+    await expect(page.locator("#serialPendingBlock")).toBeHidden({ timeout: 8000 });
+    expect(await page.locator("#serialAbandon").evaluate((element) => getComputedStyle(element).display)).toBe("none");
   });
 
   const START_FACTS: { title: string; confirm: object; expected: string[]; shot?: string }[] = [
@@ -273,7 +291,7 @@ test.describe("serial rework, rework cancel and abandon", () => {
         "舊號：50",
         "會配到的新號：121",
         "舊號 50 目前：L 已完成、R 沒有完成紀錄；沒有作廢",
-        "開始重工後，這一副的 L、R 兩片板子都要重燒成新號 121；重工完成後舊號 50 作廢（第一側燒錄成功時就作廢）",
+        "開始重工後，這一副的 L、R 兩片都要重燒成新號 121；任一側用新號燒錄成功時，舊號 50 就作廢；在那之前取消重工，舊號不會作廢。重工進行中只能燒這一副的板子，也不能設定起始流水號",
       ],
       shot: "2-rework-start-confirm.png",
     },
@@ -284,7 +302,7 @@ test.describe("serial rework, rework cancel and abandon", () => {
         "舊號：50",
         "會配到的新號：121",
         "舊號 50 目前：L 沒有完成紀錄、R 已完成；已作廢",
-        "開始重工後，這一副的 L、R 兩片板子都要重燒成新號 121；舊號 50 已作廢，重工完成後仍是作廢的號",
+        "開始重工後，這一副的 L、R 兩片都要重燒成新號 121；舊號 50 已作廢，重工後仍是作廢的號。重工進行中只能燒這一副的板子，也不能設定起始流水號",
       ],
     },
     {
@@ -294,8 +312,8 @@ test.describe("serial rework, rework cancel and abandon", () => {
         "舊號：2003",
         "會配到的新號：1022",
         "舊號 2003 目前：L 沒有完成紀錄、R 沒有完成紀錄；沒有作廢",
-        "舊號 2003 在保留清單中：某一側正在沿用這一號",
-        "開始重工後，這一副的 L、R 兩片板子都要重燒成新號 1022；重工完成後舊號 2003 作廢（第一側燒錄成功時就作廢）",
+        "舊號 2003 在保留清單：某一側曾從晶片上讀到這一號，還沒有燒錄成功；重工後那片板子同樣燒成新號",
+        "開始重工後，這一副的 L、R 兩片都要重燒成新號 1022；任一側用新號燒錄成功時，舊號 2003 就作廢；在那之前取消重工，舊號不會作廢。重工進行中只能燒這一副的板子，也不能設定起始流水號",
       ],
     },
     {
@@ -305,7 +323,7 @@ test.describe("serial rework, rework cancel and abandon", () => {
         "舊號：0",
         "會配到的新號：1022",
         "本工站沒有流水號 0 的紀錄（兩側都沒有完成、沒有作廢，也不在保留清單），請確認板子上真的是這個號",
-        "開始重工後，這一副的 L、R 兩片板子都要重燒成新號 1022；重工完成後舊號 0 作廢（第一側燒錄成功時就作廢）",
+        "開始重工後，這一副的 L、R 兩片都要重燒成新號 1022；任一側用新號燒錄成功時，舊號 0 就作廢；在那之前取消重工，舊號不會作廢。重工進行中只能燒這一副的板子，也不能設定起始流水號",
       ],
       shot: "3-rework-start-confirm-unrecorded.png",
     },
@@ -358,8 +376,18 @@ test.describe("serial rework, rework cancel and abandon", () => {
       expected: [
         "舊號：50；新號：121",
         "新號 121：L 尚未完成、R 尚未完成",
-        "新號 121 兩側都沒有完成，也沒有尚未確認的那一筆：取消後新號不作廢，配號紀錄不變",
+        "新號 121 兩側都沒有完成，也沒有尚未確認的那一筆：取消後只移除這個重工，新號不作廢，之後可能配給別的板子",
         "舊號 50 沒有作廢，取消後維持原狀",
+      ],
+    },
+    {
+      title: "nothing done, new not voided, old already void",
+      confirm: { old: 50, new: 121, doneL: false, doneR: false, voidsNew: false, oldVoid: true, token: "t" },
+      expected: [
+        "舊號：50；新號：121",
+        "新號 121：L 尚未完成、R 尚未完成",
+        "新號 121 兩側都沒有完成，也沒有尚未確認的那一筆：取消後只移除這個重工，新號不作廢，之後可能配給別的板子",
+        "舊號 50 已作廢，取消重工後不會恢復",
       ],
     },
     {
@@ -368,8 +396,8 @@ test.describe("serial rework, rework cancel and abandon", () => {
       expected: [
         "舊號：50；新號：121",
         "新號 121：L 已完成、R 尚未完成",
-        "取消後新號 121 作廢，兩側都不能再用這一號（L 側已用新號燒好）；帶著新號的板子要再用，需要重新開始重工",
-        "舊號 50 已作廢，取消重工後不會恢復",
+        "取消後新號 121 作廢，兩側都不能再用這一號（L 側已用新號燒好）",
+        "舊號 50 已作廢，不會恢復；之後要重工時，以 50 或 121 為舊號都可以",
       ],
       shot: "4-rework-cancel-confirm.png",
     },
@@ -380,9 +408,10 @@ test.describe("serial rework, rework cancel and abandon", () => {
         "舊號：50；新號：121",
         "新號 121：L 尚未完成、R 尚未完成",
         "新號 121 在 L 側有尚未確認的那一筆（已執行過燒錄指令），取消後會清掉",
-        "取消後新號 121 作廢，兩側都不能再用這一號（L 側有尚未確認的那一筆）；帶著新號的板子要再用，需要重新開始重工",
-        "舊號 50 沒有作廢，取消後維持原狀",
+        "取消後新號 121 作廢，兩側都不能再用這一號（L 側有尚未確認的那一筆）",
+        "舊號 50 沒有作廢；新號 121 作廢後，這一副的兩片板子要再用時，請以舊號 50 開始重工（以 121 為舊號會被拒）",
       ],
+      shot: "4b-rework-cancel-confirm-old-live.png",
     },
     {
       title: "R done, new voided, old void",
@@ -390,8 +419,8 @@ test.describe("serial rework, rework cancel and abandon", () => {
       expected: [
         "舊號：50；新號：121",
         "新號 121：L 尚未完成、R 已完成",
-        "取消後新號 121 作廢，兩側都不能再用這一號（R 側已用新號燒好）；帶著新號的板子要再用，需要重新開始重工",
-        "舊號 50 已作廢，取消重工後不會恢復",
+        "取消後新號 121 作廢，兩側都不能再用這一號（R 側已用新號燒好）",
+        "舊號 50 已作廢，不會恢復；之後要重工時，以 50 或 121 為舊號都可以",
       ],
     },
     {
@@ -401,8 +430,8 @@ test.describe("serial rework, rework cancel and abandon", () => {
         "舊號：50；新號：121",
         "新號 121：L 已完成、R 尚未完成",
         "新號 121 在 R 側有尚未確認的那一筆（沒有執行過燒錄指令），取消後會清掉",
-        "取消後新號 121 作廢，兩側都不能再用這一號（L 側已用新號燒好；R 側有尚未確認的那一筆）；帶著新號的板子要再用，需要重新開始重工",
-        "舊號 50 已作廢，取消重工後不會恢復",
+        "取消後新號 121 作廢，兩側都不能再用這一號（L 側已用新號燒好；R 側有尚未確認的那一筆（尚未確認，板子上可能已是新號））",
+        "舊號 50 已作廢，不會恢復；之後要重工時，以 50 或 121 為舊號都可以",
       ],
     },
   ];
@@ -468,7 +497,7 @@ test.describe("serial rework, rework cancel and abandon", () => {
         "流水號 121 會整副作廢：L、R 兩側都不能再用這一號",
         "R 側同一號尚未確認的那一筆（沒有執行過燒錄指令）會一併清掉",
         "流水號 121 是重工的新號：放棄這一筆等同取消重工並作廢新號",
-        "重工的舊號 50 沒有作廢，維持原狀",
+        "舊號 50 沒有作廢；新號 121 作廢後，這一副的兩片板子要再用時，請以舊號 50 開始重工（以 121 為舊號會被拒）",
       ],
       shot: "6-abandon-confirm-cancels-rework.png",
     },
@@ -486,7 +515,7 @@ test.describe("serial rework, rework cancel and abandon", () => {
         "流水號 121 會整副作廢：L、R 兩側都不能再用這一號",
         "L 側的流水號 121 已完成：那片已燒好的板子上的號會變成作廢的號，之後要重工",
         "流水號 121 是重工的新號：放棄這一筆等同取消重工並作廢新號",
-        "重工的舊號 0 已作廢，不會恢復",
+        "舊號 0 已作廢，不會恢復；之後要重工時，以 0 或 121 為舊號都可以",
       ],
     },
   ];
@@ -506,6 +535,95 @@ test.describe("serial rework, rework cancel and abandon", () => {
       if (item.shot) await shot(page, item.shot);
     });
   }
+
+  test("abandon of a rework new serial: the done message says the rework was cancelled", async ({ page }) => {
+    await gotoApp(page, oneProject({ ...READY(), pending: [pendingOf("L", 121)], rework: { old: 50, new: 121, doneL: false, doneR: false } }));
+    const requests: ActionRequest[] = [];
+    const confirm = {
+      side: "L", serial: 121, flashed: true, cancelsRework: true, reworkOld: 50, reworkOldVoid: false,
+      otherPending: false, otherFlashed: false, otherDone: false, token: "tok-r",
+    };
+    await routeAction(page, "**/api/serial-abandon", [{ body: confirmBody(confirm) }, { body: doneBody(READY()) }], requests);
+
+    await page.locator("#abandonButtonL").click();
+    await page.locator("#serialConfirmButton").click();
+    await expect(message(page)).toHaveText("已放棄 L 側的那一筆，流水號 121 已作廢，重工已取消");
+    await expect(page.locator("#reworkBanner")).toBeHidden();
+    expect(formField(requests[1].body, "confirm")).toBe("tok-r");
+  });
+
+  const STALE: { title: string; route: string; base: Serials; trigger: (page: Page) => Promise<void>; first: object; changed: (serials: Serials) => Serials }[] = [
+    {
+      title: "abandon: the pending entry of that side is gone",
+      route: "**/api/serial-abandon",
+      base: { ...READY(), pending: [pendingOf("L", 1021)] },
+      trigger: (page) => page.locator("#abandonButtonL").click(),
+      first: ABANDON_FIRST,
+      changed: () => READY(),
+    },
+    {
+      title: "abandon: the pending serial of that side changed",
+      route: "**/api/serial-abandon",
+      base: { ...READY(), pending: [pendingOf("L", 1021)] },
+      trigger: (page) => page.locator("#abandonButtonL").click(),
+      first: ABANDON_FIRST,
+      changed: () => ({ ...READY(), pending: [pendingOf("L", 1022)] }),
+    },
+    {
+      title: "rework cancel: the rework is gone",
+      route: "**/api/rework-cancel",
+      base: { ...READY(), rework: REWORK },
+      trigger: (page) => page.locator("#reworkCancelButton").click(),
+      first: CANCEL_FIRST,
+      changed: () => READY(),
+    },
+    {
+      title: "rework start: a rework has started",
+      route: "**/api/rework-start",
+      base: READY(),
+      trigger: (page) => startRework(page, "50"),
+      first: START_FIRST,
+      changed: () => ({ ...READY(), rework: { old: 50, new: 121, doneL: false, doneR: false } }),
+    },
+    {
+      title: "rework start: the ledger has a problem, and the confirm stays closed after it clears",
+      route: "**/api/rework-start",
+      base: READY(),
+      trigger: (page) => startRework(page, "50"),
+      first: START_FIRST,
+      changed: () => ({ ready: false, limit: 99999, problem: "配號紀錄檔內容無效，請聯絡工程人員" }),
+    },
+  ];
+
+  for (const item of STALE) {
+    test(`a stale confirm closes on a poll: ${item.title}`, async ({ page }) => {
+      const state = await gotoApp(page, oneProject(item.base));
+      const requests: ActionRequest[] = [];
+      await routeAction(page, item.route, [{ body: confirmBody(item.first) }], requests);
+
+      await item.trigger(page);
+      await expect(confirmBox(page)).toBeVisible();
+      setSerials(state, "proj-a", item.changed(item.base));
+      await expect(confirmBox(page)).toBeHidden({ timeout: 8000 });
+      setSerials(state, "proj-a", item.base);
+      await nextStatePoll(page);
+      await expect(page.locator("#serialBody")).toBeVisible();
+      await expect(confirmBox(page)).toBeHidden();
+      expect(requests).toHaveLength(1);
+    });
+  }
+
+  test("a confirm stays open on a poll when its facts still apply", async ({ page }) => {
+    const state = await gotoApp(page, oneProject({ ...READY(), pending: [pendingOf("L", 1021)] }));
+    const requests: ActionRequest[] = [];
+    await routeAction(page, "**/api/serial-abandon", [{ body: confirmBody(ABANDON_FIRST) }], requests);
+
+    await page.locator("#abandonButtonL").click();
+    await expect(confirmBox(page)).toBeVisible();
+    setSerials(state, "proj-a", { ...READY(), nextR: 1030, pending: [pendingOf("L", 1021), pendingOf("R", 1020)] });
+    await expect(page.locator("#serialNextR")).toHaveText("1030", { timeout: 8000 });
+    await expect(confirmBox(page)).toBeVisible();
+  });
 
   for (const action of ACTIONS) {
     test(`${action.name}: confirming resends the same project and fields with the token, and done updates the panel`, async ({ page }) => {
@@ -704,6 +822,49 @@ test.describe("serial rework, rework cancel and abandon", () => {
         expect(await message(page).isHidden()).toBe(true);
       });
     }
+
+    test(`${action.name}: a done that comes back after switching project keeps the inputs and shows no message there`, async ({ page }) => {
+      await gotoApp(page, twoProjects(action.base()));
+      await tab(page, "proj-a").click();
+      const actionGate = makeGate();
+      const requests: ActionRequest[] = [];
+      const doneState = defaultState(twoProjects(action.afterDone()));
+      await page.route(action.route, async (route) => {
+        requests.push({ body: route.request().postData(), token: undefined });
+        if (requests.length === 2) await actionGate.opened;
+        const body = requests.length === 1 ? confirmBody(action.changed) : { status: "done", state: doneState };
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+      });
+      await action.trigger(page);
+      await expect(confirmBox(page)).toBeVisible();
+
+      const pollGate = makeGate();
+      let holdPoll = true;
+      await page.route(STATE_ROUTE, async (route) => {
+        if (holdPoll) {
+          holdPoll = false;
+          await pollGate.opened;
+        }
+        await route.fallback();
+      });
+      await page.waitForRequest((request) => request.url().endsWith("/api/state"), { timeout: 8000 });
+      await page.locator("#serialConfirmButton").click();
+      await expect.poll(() => requests.length).toBe(2);
+      pollGate.open();
+      await expect(tab(page, "proj-b")).toBeEnabled();
+      await tab(page, "proj-b").click();
+      await page.locator("#reworkOldInput").fill("77");
+      await page.locator("#serialStartInput").fill("88");
+      actionGate.open();
+
+      await expect(page.locator(".log-line.success", { hasText: action.doneMessage })).toHaveCount(1);
+      await expect(page.locator("#serialStartButton")).toBeEnabled();
+      await expect(page.locator("#reworkOldInput")).toHaveValue("77");
+      await expect(page.locator("#serialStartInput")).toHaveValue("88");
+      expect(await message(page).isHidden()).toBe(true);
+      await tab(page, "proj-a").click();
+      expect(await message(page).isHidden()).toBe(true);
+    });
   }
 
   test("start rework: refusals from the server are shown as sent", async ({ page }) => {
@@ -770,6 +931,8 @@ test.describe("serial rework, rework cancel and abandon", () => {
     expect(startRequests).toHaveLength(1);
     expect(reworkRequests).toHaveLength(1);
     expect(abandonRequests).toHaveLength(2);
+    expect(formField(reworkRequests[0].body, "confirm")).toBe("");
+    expect(formField(abandonRequests[0].body, "confirm")).toBe("");
     expect(formField(abandonRequests[1].body, "confirm")).toBe("tok-abandon-1");
   });
 
