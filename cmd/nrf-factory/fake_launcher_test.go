@@ -134,14 +134,14 @@ func main() {
 		version, _ := firstLine(core)
 		fmt.Printf("nrfutil %s (fake 2026-04-21)\ncommit-hash: fake\n", version)
 	case "device-version":
+		for _, line := range cfg.Preamble {
+			fmt.Println(line)
+		}
 		version, err := firstLine(filepath.Join(bin, "device-version"))
 		if err != nil {
 			fmt.Println("Error: nrfutil command \x60device\x60 not found.")
 			fmt.Println("fake launcher: install it first")
 			os.Exit(1)
-		}
-		for _, line := range cfg.Preamble {
-			fmt.Println(line)
 		}
 		fmt.Printf("nrfutil-device %s (fake 2026-06-30)\ncommit-hash: fake\n", version)
 	case "install":

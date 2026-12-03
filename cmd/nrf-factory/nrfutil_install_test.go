@@ -207,7 +207,8 @@ func TestClassifyNRFUtilVersion(t *testing.T) {
 		{"pre-release suffix", nrfutilRun{output: "nrfutil 8.2.0-rc1 (abc 2026-04-01)\n"}, coreVersionLine, false, nrfutilVersionMismatch, "nrfutil 8.2.0-rc1 (abc 2026-04-01)"},
 		{"longer last number", nrfutilRun{output: "nrfutil 8.2.01\n"}, coreVersionLine, false, nrfutilVersionMismatch, "nrfutil 8.2.01"},
 		{"version at end of line", nrfutilRun{output: "nrfutil-device 2.19.4\n"}, deviceVersionLine, true, nrfutilVersionMatch, "nrfutil-device 2.19.4"},
-		{"device missing text after the first line", nrfutilRun{output: "Warning: something\n" + nrfutilDeviceMissingText + "\n", err: exit1, exitCode: 1}, deviceVersionLine, true, nrfutilVersionCannotRun, ""},
+		{"device missing after a notice line", nrfutilRun{output: "A new version of nRF Util is available\n  " + nrfutilDeviceMissingText + " See `nrfutil list`.\n", err: exit1, exitCode: 1}, deviceVersionLine, true, nrfutilDeviceMissing, ""},
+		{"device missing text in the middle of a line", nrfutilRun{output: "Warning: " + nrfutilDeviceMissingText + "\n", err: exit1, exitCode: 1}, deviceVersionLine, true, nrfutilVersionCannotRun, ""},
 		{"device missing after blank lines", nrfutilRun{output: "\r\n  \n" + nrfutilDeviceMissingText + " See `nrfutil list`.\n", err: exit1, exitCode: 1}, deviceVersionLine, true, nrfutilDeviceMissing, ""},
 		{"empty output", nrfutilRun{}, coreVersionLine, false, nrfutilVersionCannotRun, ""},
 		{"timeout", nrfutilRun{output: "nrfutil 8.2.0\n", err: context.DeadlineExceeded, ctxErr: context.DeadlineExceeded}, coreVersionLine, false, nrfutilVersionCannotRun, ""},
@@ -813,11 +814,23 @@ func TestSyncNRFUtilTree(t *testing.T) {
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "nrfutil"), []byte("x"), 0o500); err != nil {
+	readOnly := filepath.Join(bin, "nrfutil")
+	if err := os.WriteFile(readOnly, []byte("x"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(readOnly, 0o700) })
+	if err := os.WriteFile(filepath.Join(bin, "nrfutil-device"), []byte("y"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := syncNRFUtilTree(root); err != nil {
 		t.Fatalf("sync = %v", err)
+	}
+	info, err := os.Stat(readOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o200 != 0 {
+		t.Fatalf("mode after sync = %v, want the file still read-only", info.Mode())
 	}
 	if err := syncNRFUtilTree(filepath.Join(root, "missing")); err == nil {
 		t.Fatal("sync of a missing directory succeeded")
@@ -857,6 +870,23 @@ func TestNRFUtilInstallCanceledBeforeMarkerWritesNone(t *testing.T) {
 	assertFailure(t, result, nrfutilFailAborted, nrfutilInstallAbortedText)
 	assertNoMarker(t, f)
 	if !strings.Contains(f.log.String(), nrfutilInstallResultPrefix+"已中止") {
+		t.Fatalf("log = %q", f.log.String())
+	}
+}
+
+func TestNRFUtilInstallReinstallsWhenDeviceMissingFollowsNotices(t *testing.T) {
+	f := newInstallFixture(t)
+	f.mustInstall()
+	if err := os.Remove(filepath.Join(f.home(), "bin", "device-version")); err != nil {
+		t.Fatal(err)
+	}
+	f.setLauncher(fakeLauncherConfig{Preamble: []string{"A new version of nRF Util is available", "Run nrfutil self-upgrade to update"}})
+	f.resetCalls()
+	result := f.run()
+	if !result.ready || !result.installed || f.installs() != 1 {
+		t.Fatalf("result = %+v, installs %d\nlog:\n%s", result, f.installs(), f.log.String())
+	}
+	if !strings.Contains(f.log.String(), "（"+nrfutilReasonDamaged+"）") {
 		t.Fatalf("log = %q", f.log.String())
 	}
 }

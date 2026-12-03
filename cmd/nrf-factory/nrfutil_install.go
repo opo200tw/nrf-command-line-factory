@@ -413,13 +413,16 @@ func nrfutilVersionToken(line string) string {
 	return fields[1]
 }
 
-func firstNonEmptyLine(output string) string {
+// hasLineWithPrefix accepts notices before the line, as the version parsing
+// does: missing that case would classify the station as "cannot run", which
+// never reinstalls, while a false match costs only one reinstall.
+func hasLineWithPrefix(output, prefix string) bool {
 	for _, line := range strings.FieldsFunc(output, func(r rune) bool { return r == '\n' || r == '\r' }) {
-		if line = strings.TrimSpace(line); line != "" {
-			return line
+		if strings.HasPrefix(strings.TrimSpace(line), prefix) {
+			return true
 		}
 	}
-	return ""
+	return false
 }
 
 // classifyNRFUtilVersion treats a timeout as "cannot run", never as missing:
@@ -429,7 +432,7 @@ func classifyNRFUtilVersion(run nrfutilRun, pattern *regexp.Regexp, want string,
 		return nrfutilVersionResult{}
 	}
 	if run.err != nil {
-		if device && run.exitCode > 0 && strings.HasPrefix(firstNonEmptyLine(run.output), nrfutilDeviceMissingText) {
+		if device && run.exitCode > 0 && hasLineWithPrefix(run.output, nrfutilDeviceMissingText) {
 			return nrfutilVersionResult{class: nrfutilDeviceMissing}
 		}
 		return nrfutilVersionResult{}
@@ -760,38 +763,62 @@ func (o nrfutilInstallOptions) removeWithRetry(ctx context.Context, path string)
 	}
 }
 
-// syncNRFUtilTree opens files read-only on Unix because installed executables
-// can lack the write bit; Windows needs write access to flush a file and cannot
-// flush a directory, so a directory sync error is ignored there.
 func syncNRFUtilTree(root string) error {
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+		switch {
+		case err != nil:
 			return err
+		case d.IsDir():
+			return syncNRFUtilDir(path)
+		case d.Type().IsRegular():
+			return syncNRFUtilFile(path)
 		}
-		if !d.IsDir() && !d.Type().IsRegular() {
-			return nil
-		}
-		flag := os.O_RDONLY
-		if runtime.GOOS == "windows" && !d.IsDir() {
-			flag = os.O_RDWR
-		}
-		file, err := os.OpenFile(path, flag, 0)
-		if err != nil {
-			if d.IsDir() && runtime.GOOS == "windows" {
-				return nil
-			}
-			return err
-		}
-		err = file.Sync()
-		closeErr := file.Close()
-		if d.IsDir() && runtime.GOOS == "windows" {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		return closeErr
+		return nil
 	})
+}
+
+// Windows cannot flush a directory handle, so only Unix reports the error.
+func syncNRFUtilDir(path string) error {
+	err := syncOpenedFile(path, os.O_RDONLY)
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return err
+}
+
+// Unix opens read-only because installed executables can lack the write bit.
+// Windows flushes only through a handle with write access, and installed files
+// can be read-only, so the read-only attribute is lifted for the flush and put back.
+func syncNRFUtilFile(path string) error {
+	if runtime.GOOS != "windows" {
+		return syncOpenedFile(path, os.O_RDONLY)
+	}
+	err := syncOpenedFile(path, os.O_RDWR)
+	if !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	info, statErr := os.Stat(path)
+	if statErr != nil || info.Mode().Perm()&0o200 != 0 {
+		return err
+	}
+	mode := info.Mode().Perm()
+	if err := os.Chmod(path, mode|0o200); err != nil {
+		return err
+	}
+	syncErr := syncOpenedFile(path, os.O_RDWR)
+	return errors.Join(syncErr, os.Chmod(path, mode))
+}
+
+func syncOpenedFile(path string, flag int) error {
+	file, err := os.OpenFile(path, flag, 0)
+	if err != nil {
+		return err
+	}
+	err = file.Sync()
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 // makePrivateDir restricts only directories it creates; one someone else made
