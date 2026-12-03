@@ -111,6 +111,43 @@ func serialUnrecordedFroms(l serialLedger) []uint64 {
 	return froms
 }
 
+// Derivations written from the ledger's fields, apart from nextSerial and
+// startRework, so a rule that skips too much or too little fails the explore.
+func serialExploreTaken(l serialLedger, n uint64) bool {
+	_, void := l.Void[n]
+	_, held := l.Hold[n]
+	return void || held || l.Done[n].Chip != "" || slices.Contains(serialUnrecordedFroms(l), n)
+}
+
+func serialExploreFirst(from uint64, free func(uint64) bool) (uint64, bool) {
+	for n := from; n <= serialExploreLimit; n++ {
+		if free(n) {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+func serialExploreNext(l serialLedger, side string) (uint64, bool) {
+	return serialExploreFirst(*l.Start, func(n uint64) bool {
+		d := l.Done[n]
+		done := side == "L" && d.L != nil || side == "R" && d.R != nil
+		return !done && !serialExploreTaken(l, n)
+	})
+}
+
+func serialExploreReworkNew(l serialLedger, old uint64) (uint64, bool) {
+	nextL, okL := serialExploreNext(l, "L")
+	nextR, okR := serialExploreNext(l, "R")
+	if !okL || !okR {
+		return 0, false
+	}
+	return serialExploreFirst(max(nextL, nextR), func(n uint64) bool {
+		d := l.Done[n]
+		return n != old && d.L == nil && d.R == nil && !serialExploreTaken(l, n)
+	})
+}
+
 func serialExploreCheck(l, out serialLedger, e serialExploreEvent, serial uint64) []string {
 	var bad []string
 	fail := func(format string, args ...any) { bad = append(bad, fmt.Sprintf(format, args...)) }
@@ -200,6 +237,17 @@ func serialExploreCheck(l, out serialLedger, e serialExploreEvent, serial uint64
 	}
 	if e.kind == "rework" && slices.Contains(serialUnrecordedFroms(l), out.Rework.New) {
 		fail("rework new serial %d is the unrecorded old serial of a cancelled rework", out.Rework.New)
+	}
+	if _, pending := l.Pending[e.side]; e.kind == "begin" && !pending && l.Rework == nil && l.Start != nil {
+		if want, ok := serialExploreNext(l, e.side); !ok || serial != want {
+			fail("begin %s handed out %d, want %d (found %t)", e.side, serial, want, ok)
+		}
+	}
+	if e.kind == "rework" {
+		want, ok := serialExploreReworkNew(l, out.Rework.Old)
+		if !ok || out.Rework.New != want {
+			fail("rework of %d chose new serial %d, want %d (found %t)", out.Rework.Old, out.Rework.New, want, ok)
+		}
 	}
 	for side, p := range out.Pending {
 		if slices.Contains(serialUnrecordedFroms(out), p.Serial) {
