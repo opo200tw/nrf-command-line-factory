@@ -34,6 +34,11 @@ type eraseRunner struct {
 	programN    int
 	programWait chan<- struct{}
 	onProgram   func()
+	// chip turns on `device read`; without it a read is an unexpected command.
+	chip *fakeChip
+	// reads[n] answers the n-th read in place of the chip when not nil.
+	reads []func(args []string, output io.Writer) error
+	readN int
 }
 
 func nthStep(steps []programStep, n int, fallback programStep) programStep {
@@ -66,15 +71,34 @@ func (r *eraseRunner) run(ctx context.Context, _ string, args []string, output i
 		}
 		step = nthStep(r.programs, r.programN, programStep{})
 		r.programN++
+	case "read":
+		if r.chip == nil {
+			r.mu.Unlock()
+			return errors.New("unexpected command")
+		}
+		var answer func([]string, io.Writer) error
+		if r.readN < len(r.reads) {
+			answer = r.reads[r.readN]
+		}
+		r.readN++
+		r.mu.Unlock()
+		if answer != nil {
+			return answer(args, output)
+		}
+		return r.chip.read(args, output)
 	default:
 		r.mu.Unlock()
 		return errors.New("unexpected command")
 	}
 	onProgram := r.onProgram
+	chip := r.chip
 	r.mu.Unlock()
 	_, _ = io.WriteString(output, step.output)
 	if onProgram != nil {
 		onProgram()
+	}
+	if step.err == nil && chip != nil {
+		chip.program(args)
 	}
 	return step.err
 }

@@ -50,6 +50,8 @@ type project struct {
 	side     []sideRule
 	version  []*regexp.Regexp
 	eraseAll bool
+	// The loader does not set identity yet (flash-06 PR 4-ii); tests build it directly.
+	identity *identitySpec
 }
 
 const (
