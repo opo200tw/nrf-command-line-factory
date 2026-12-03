@@ -23,6 +23,7 @@ func TestFindVersionLine(t *testing.T) {
 		{"core after a notice", coreVersionLine, notice + "\n" + core + "\n", core, true},
 		{"core after blank lines and notices", coreVersionLine, "\n\nInstalling nrfutil core...\n" + notice + "\n\n" + core + "\n", core, true},
 		{"core with CRLF", coreVersionLine, notice + "\r\n\r\n" + core + "\r\n", core, true},
+		{"core after a carriage-return progress line", coreVersionLine, "Downloading 50%\rDownloading 100%\r" + core + "\n", core, true},
 		{"core indented is trimmed", coreVersionLine, "  " + core + "  \n", core, true},
 		{"core only a notice", coreVersionLine, notice + "\n", "", false},
 		{"core empty", coreVersionLine, "", "", false},

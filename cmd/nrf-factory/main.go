@@ -1960,7 +1960,7 @@ var (
 // notices before the version line, on its first run or when a newer version
 // is available.
 func findVersionLine(output string, pattern *regexp.Regexp) (string, bool) {
-	for _, line := range strings.Split(output, "\n") {
+	for _, line := range strings.FieldsFunc(output, func(r rune) bool { return r == '\n' || r == '\r' }) {
 		line = strings.TrimSpace(line)
 		if pattern.MatchString(line) {
 			return line, true
