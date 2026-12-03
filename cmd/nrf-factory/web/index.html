@@ -601,8 +601,8 @@
           <span class="log-line">系統已啟動，等待韌體。</span>
         </div>
         <div class="console-foot">
-          <span>Loopback only · firmware removed after run · <span id="appVersion">—</span></span>
-          <span class="busy-mark">programming</span>
+          <span>Loopback only · firmware copy is temporary · <span id="appVersion">—</span></span>
+          <span id="busyMark" class="busy-mark">busy</span>
         </div>
       </section>
     </main>
@@ -639,6 +639,9 @@
     let selectedSide = "L";
     let busy = false;
     let backendBusy = false;
+    let busyKind = null;
+    const busyMark = document.querySelector("#busyMark");
+    const BUSY_MARKS = { flash: "programming", install: "installing" };
     let serverOnline = false;
     let deviceReady = false;
     const projectTabs = document.querySelector("#projectTabs");
@@ -957,6 +960,7 @@
     function setBusy(value) {
       busy = value;
       document.body.classList.toggle("busy", busy);
+      busyMark.textContent = BUSY_MARKS[busyKind] || "busy";
       firmwareInput.disabled = busy;
       resetButton.disabled = busy || !serverOnline;
       toolFile.disabled = busy;
@@ -970,7 +974,10 @@
     }
 
     function refreshFlashButton() {
-      flashButton.textContent = busy ? `正在燒錄 ${selectedSide}${elapsedSuffix("flash")}` : `開始燒錄 ${selectedSide}`;
+      flashButton.textContent = !busy ? `開始燒錄 ${selectedSide}`
+        : busyKind === "flash" ? `正在燒錄 ${selectedSide}${elapsedSuffix("flash")}`
+        : busyKind === "install" ? `正在安裝 device 命令${elapsedSuffix("install")}`
+        : "工作進行中";
       flashButton.disabled = busy || !serverOnline || !isHexFile(firmwareInput.files[0]) || inspectPending || inspectBlocked;
     }
 
@@ -1012,11 +1019,8 @@
         activeOp.timeoutNoticeShown = true;
         appendLog(`即將逾時（上限 ${formatMinutes(activeOp.limit)} 分鐘），逾時後會自動停止`);
       }
-      if (activeOp.kind === "flash") {
-        refreshFlashButton();
-      } else {
-        refreshInstallButtonText();
-      }
+      refreshFlashButton();
+      if (activeOp.kind !== "flash") refreshInstallButtonText();
     }
 
     function refreshInstallButtonText() {
@@ -1078,12 +1082,14 @@
       // the version, so its late answer must not rewrite the hint or the log.
       inspectSeq += 1;
 
+      busyKind = "flash";
       setBusy(true);
       try {
         await pingServer();
       } catch (error) {
         markOffline(offlineMessage(error, "本機服務已停止"));
         appendLog(networkHint(error), "error");
+        busyKind = null;
         setBusy(false);
         return;
       }
@@ -1091,6 +1097,7 @@
       // The ping may have forced a project switch that dropped the firmware.
       const file = firmwareInput.files[0];
       if (!file || inspectPending || inspectBlocked) {
+        busyKind = null;
         setBusy(false);
         return;
       }
@@ -1133,6 +1140,7 @@
         }
       } finally {
         stopOperation();
+        busyKind = null;
         // The backend may still be busy (another window, or a flash whose
         // stream was cut); the poll unlocks the page when it finishes.
         setBusy(backendBusy);
@@ -1193,6 +1201,7 @@
     installButton.addEventListener("click", async () => {
       if (busy) return;
       appendLog("開始安裝 nrfutil device 命令…（下載需一點時間）");
+      busyKind = "install";
       setBusy(true);
       startOperation("install", "installTimeoutSeconds");
       try {
@@ -1215,6 +1224,7 @@
         }
       } finally {
         stopOperation();
+        busyKind = null;
         setBusy(false);
       }
     });
