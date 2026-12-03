@@ -563,7 +563,7 @@
     }
 
     .pairing-form input {
-      width: 10em;
+      width: 12em;
       min-height: 40px;
       padding: 0 10px;
       border: 1px solid var(--line);
@@ -768,13 +768,13 @@
               <div><dt>未完成</dt><dd id="pairingUnfinished"></dd></div>
             </dl>
             <p id="pairingExceptionsTitle"></p>
-            <p id="pairingShownNote" class="serial-notice" hidden></p>
-            <p id="pairingTruncatedNote" class="serial-notice" hidden></p>
+            <p id="pairingExceptionsNote" class="serial-notice" hidden></p>
             <ul id="pairingExceptions" class="pairing-exceptions" hidden></ul>
             <ul id="pairingNotes" class="pairing-notes"></ul>
           </div>
           <div class="pairing-download">
             <button id="pairingDownload" class="secondary" type="button" disabled>下載 CSV</button>
+            <span class="pairing-hint">CSV 依下載當下的配號紀錄產生</span>
           </div>
           <p id="pairingDownloadMessage" role="status" hidden></p>
         </section>
@@ -1310,8 +1310,7 @@
     const pairingRangeText = document.querySelector("#pairingRange");
     const pairingDefault = document.querySelector("#pairingDefault");
     const pairingExceptionsTitle = document.querySelector("#pairingExceptionsTitle");
-    const pairingShownNote = document.querySelector("#pairingShownNote");
-    const pairingTruncatedNote = document.querySelector("#pairingTruncatedNote");
+    const pairingExceptionsNote = document.querySelector("#pairingExceptionsNote");
     const pairingExceptions = document.querySelector("#pairingExceptions");
     const pairingNotes = document.querySelector("#pairingNotes");
     const pairingDownload = document.querySelector("#pairingDownload");
@@ -1339,6 +1338,8 @@
     let pairingDownloadSeq = 0;
     let pairingDownloading = false;
     let pairingRange = null;
+
+    class PairingRejected extends Error {}
 
     function renderPairing() {
       const serials = currentSerials();
@@ -1375,6 +1376,7 @@
 
     function showPairingText(element, text, className = "") {
       element.className = className;
+      element.setAttribute("role", className === "serial-error" ? "alert" : "status");
       element.textContent = text;
       element.hidden = false;
     }
@@ -1410,11 +1412,14 @@
         throw new Error("無法辨識成對核對的回應");
       }
       pairingRange = { project, from: String(result.from), to: String(result.to) };
-      pairingRangeText.textContent = `核對範圍：${result.from} 到 ${result.to}`;
+      const pad = (n) => String(n).padStart(2, "0");
+      const now = new Date();
+      const checkedAt = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+      pairingRangeText.textContent = `核對範圍：${result.from} 到 ${result.to}（${checkedAt} 的配號紀錄）`;
 
       const def = result.default;
       if (def && def.truncated) {
-        showPairingText(pairingDefault, `沒有填範圍，使用預設範圍：從起始流水號 ${def.from} 起。預設範圍超過一次核對的上限而被截短，只核對到 ${def.to}；本工站配出的最大號是 ${def.top}，${def.to} 之後的號請自己填起、迄分段核對。`, "serial-notice");
+        showPairingText(pairingDefault, `沒有填範圍，使用預設範圍：起始流水號 ${def.from} 到本工站配出的最大號 ${def.top}。一次最多核對一百萬個號，這次只核對 ${def.from} 到 ${def.to}；${def.to + 1} 之後的號請在起、迄自行填入分段核對。`, "serial-notice");
       } else if (def) {
         showPairingText(pairingDefault, `沒有填範圍，使用預設範圍：起始流水號 ${def.from} 到本工站配出的最大號 ${def.top}`);
       } else {
@@ -1430,14 +1435,10 @@
       const total = truncated ? result.exceptionsTotal : exceptions.length;
       pairingExceptionsTitle.textContent = total === 0 ? "例外：沒有" : `例外：共 ${total} 項`;
       if (exceptions.length > PAIRING_SHOWN_MAX) {
-        showPairingText(pairingShownNote, `這裡只列出前 ${PAIRING_SHOWN_MAX} 項，其餘請下載 CSV 查看。`, "serial-notice");
+        const whole = truncated ? "上方六個數字是整個核對範圍的完整結果。" : "";
+        showPairingText(pairingExceptionsNote, `例外共 ${total} 項，這裡只列出前 ${PAIRING_SHOWN_MAX} 項；完整清單請下載 CSV。${whole}`, "serial-notice");
       } else {
-        pairingShownNote.hidden = true;
-      }
-      if (truncated) {
-        showPairingText(pairingTruncatedNote, `例外太多，伺服器只回了前 ${exceptions.length} 項，總共 ${result.exceptionsTotal} 項；完整內容請下載 CSV。上面摘要的數字是完整的。`, "serial-notice");
-      } else {
-        pairingTruncatedNote.hidden = true;
+        pairingExceptionsNote.hidden = true;
       }
       const shown = exceptions.slice(0, PAIRING_SHOWN_MAX);
       pairingExceptions.replaceChildren(...listItems(shown.map(pairingExceptionText)));
@@ -1465,15 +1466,17 @@
         let result = null;
         try {
           result = await response.json();
-        } catch (_) { /* non-JSON error body */ }
+        } catch (_) {}
         if (seq !== pairingSeq) return;
-        if (!response.ok) throw new Error((result && result.error) || `HTTP ${response.status}`);
-        if (!result) throw new Error("無法辨識成對核對的回應");
+        if (!response.ok) throw new PairingRejected((result && result.error) || `HTTP ${response.status}`);
         showPairingResult(project, result);
       } catch (error) {
         if (seq !== pairingSeq) return;
         clearPairingResult();
-        showPairingText(pairingMessage, `成對核對失敗：${reachedServer ? error.message : networkHint(error)}`, "serial-error");
+        const reason = !reachedServer ? networkHint(error)
+          : error instanceof PairingRejected ? error.message
+          : "無法辨識成對核對的回應";
+        showPairingText(pairingMessage, `成對核對失敗：${reason}`, "serial-error");
         if (!reachedServer) pollState();
       } finally {
         if (seq === pairingSeq) {
@@ -1494,7 +1497,7 @@
         return;
       }
       if (from !== "" && (!/^[0-9]+$/.test(from) || !/^[0-9]+$/.test(to))) {
-        showPairingText(pairingMessage, "起、迄必須是十進位的 0 以上整數，請重新輸入", "serial-error");
+        showPairingText(pairingMessage, "起、迄只能填 0 以上的整數，請重新輸入", "serial-error");
         return;
       }
       const strip = (value) => value.replace(/^0+(?=[0-9])/, "");
@@ -1503,8 +1506,8 @@
 
     function pairingFileName(disposition, range) {
       const match = /filename="([^"]+)"/.exec(disposition || "");
-      if (match) return match[1];
-      return `pairing-${range.project.replace(/[^A-Za-z0-9._-]/gu, "_")}-${range.from}-${range.to}.csv`;
+      const name = match ? match[1] : `pairing-${range.project}-${range.from}-${range.to}.csv`;
+      return name.replace(/[^A-Za-z0-9._-]/gu, "_");
     }
 
     function saveBlob(blob, name) {
@@ -1539,27 +1542,31 @@
           let result = null;
           try {
             result = await response.json();
-          } catch (_) { /* non-JSON error body */ }
+          } catch (_) {}
           message = `CSV 下載失敗：${(result && result.error) || `HTTP ${response.status}`}；沒有存檔`;
         } else {
           const declared = response.headers.get("Content-Length");
           let blob = null;
-          try {
-            blob = await response.blob();
-          } catch (_) {
-            message = "CSV 下載沒有完成：連線在下載途中中斷；沒有存檔，請重新下載";
+          if (declared === null) {
+            message = "CSV 下載沒有完成：伺服器沒有標示長度；沒有存檔，請重新下載";
+          } else {
+            try {
+              blob = await response.blob();
+            } catch (_) {
+              message = "CSV 下載沒有完成：連線在下載途中中斷；沒有存檔，請重新下載";
+            }
           }
-          if (blob && (declared === null || !/^[0-9]+$/.test(declared) || Number(declared) !== blob.size)) {
+          if (blob && (!/^[0-9]+$/.test(declared) || Number(declared) !== blob.size)) {
             message = "CSV 下載沒有完成：收到的長度與伺服器標示的不符；沒有存檔，請重新下載";
           } else if (blob) {
             const name = pairingFileName(response.headers.get("Content-Disposition"), range);
             saveBlob(blob, name);
-            message = `已下載 ${name}`;
+            message = `已交給瀏覽器存檔：${name}`;
             failed = false;
           }
         }
       } catch (error) {
-        message = `CSV 下載失敗：${networkHint(error)}`;
+        message = `CSV 下載失敗，沒有存檔：${networkHint(error)}`;
       } finally {
         if (seq === pairingDownloadSeq) pairingDownloading = false;
         if (current()) showPairingText(pairingDownloadMessage, message, failed ? "serial-error" : "");
