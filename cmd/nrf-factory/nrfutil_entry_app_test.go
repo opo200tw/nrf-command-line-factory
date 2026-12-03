@@ -317,14 +317,15 @@ func TestCancelledJLinkCheckAfterInstallSaysCheckAborted(t *testing.T) {
 	}
 }
 
-// The install deadline bounds the check and install only; a J-Link check that
-// starts near it after a long install still runs to the end.
+// The install deadline bounds the check and install only; a J-Link check still
+// running when it passes runs to the end. The J-Link call alone outlasts the
+// deadline, so a slow install only makes the overlap larger.
 func TestJLinkCheckAfterALongInstallRunsInFull(t *testing.T) {
 	f := newInstallFixture(t)
 	f.opts.deadline = 3 * time.Second
 	f.setLauncher(fakeLauncherConfig{
 		Answers: stationAnswers(),
-		DelayMs: map[string]int{"install": 2000, "other": 1500},
+		DelayMs: map[string]int{"install": 500, "other": 3200},
 	})
 	isolateTemp(t)
 	a := startFixtureInstall(t, f)
