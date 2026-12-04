@@ -283,8 +283,7 @@ func serialMarkFlashed(t *testing.T, l serialLedger, side string, serial uint64)
 	if err != nil {
 		t.Fatalf("mark flashed %s %d: %v", side, serial, err)
 	}
-	serialRoundTrip(t, l)
-	return l
+	return serialRoundTrip(t, l)
 }
 
 func TestSerialRetryAfterLostOutcomeKeepsPending(t *testing.T) {

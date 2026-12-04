@@ -535,9 +535,9 @@ func TestIdentityOutcomeSaveFailureKeepsLedger(t *testing.T) {
 	e.seed(serialWithStart(t, 1021))
 	var failing atomic.Bool
 	failSerialRenames(t, &failing)
-	var afterBegin []byte
+	var afterProgram []byte
 	e.chip.afterProgram = func([]byte) {
-		afterBegin = e.disk()
+		afterProgram = e.disk()
 		failing.Store(true)
 	}
 
@@ -545,8 +545,8 @@ func TestIdentityOutcomeSaveFailureKeepsLedger(t *testing.T) {
 	if last.Success || !strings.Contains(last.Message, "燒錄與讀回都相符，但配號紀錄寫不進磁碟") || !strings.Contains(last.Message, "流水號 1021 保留給 L 側") {
 		t.Fatalf("last event = %+v", last)
 	}
-	if !bytes.Equal(e.disk(), afterBegin) {
-		t.Errorf("disk changed after the failed saves:\n%s\n%s", afterBegin, e.disk())
+	if !bytes.Equal(e.disk(), afterProgram) {
+		t.Errorf("disk changed after the failed saves:\n%s\n%s", afterProgram, e.disk())
 	}
 	l := e.ledger()
 	if p := l.Pending["L"]; p.Serial != 1021 || !p.Flashed || p.Reason != serialStartedReason || l.recorded(1021) {
@@ -2258,6 +2258,30 @@ func TestIdentityMarkSaveFailureStopsBeforeProgram(t *testing.T) {
 	}
 	if l := e.diskLedger(); len(l.Pending) != 0 || serialNext(t, l, "L") != 1021 {
 		t.Errorf("ledger = %s", serialMustJSON(t, l))
+	}
+}
+
+func TestIdentityCloseDuringMarkSaveStopsBeforeProgram(t *testing.T) {
+	e := newIdentityEnv(t, false)
+	e.seed(serialWithStart(t, 1021))
+	var saves atomic.Int32
+	renameSerialLedger = func(temp, path string) error {
+		if saves.Add(1) == 2 {
+			e.app.haltNewWrites()
+		}
+		return replaceSerialLedger(temp, path)
+	}
+	t.Cleanup(func() { renameSerialLedger = replaceSerialLedger })
+
+	last, _ := e.flashDone("L")
+	if last.Success || last.Message != closeNoWriteMessage+"（流水號 1021 保留給 L 側）" {
+		t.Fatalf("last event = %+v", last)
+	}
+	if e.programs() != 0 {
+		t.Errorf("programs = %d, want none after the close", e.programs())
+	}
+	if p, ok := e.diskLedger().Pending["L"]; !ok || p.Serial != 1021 || !p.Flashed {
+		t.Errorf("pending = %+v, %v; want 1021 kept as marked", p, ok)
 	}
 }
 

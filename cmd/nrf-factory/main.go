@@ -1128,8 +1128,7 @@ type programTrace struct {
 	expect string
 	ran    bool
 	serial string
-	// onRun is called before every attempt's program step; an error ends the
-	// flash before that step runs.
+	// An error from onRun ends the flash before the program step runs.
 	onRun func() error
 }
 
@@ -1200,6 +1199,13 @@ func (a *app) programTraced(ctx context.Context, output io.Writer, firmwarePath 
 		if trace.onRun != nil {
 			if err := trace.onRun(); err != nil {
 				return err
+			}
+			// onRun saves a file, long enough for a close to arrive after
+			// the check above (runStop: a write began 112 to 126 ms after one).
+			select {
+			case <-halted:
+				return errNoWriteBeforeClose
+			default:
 			}
 		}
 		trace.ran = true
