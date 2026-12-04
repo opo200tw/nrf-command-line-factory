@@ -4,7 +4,7 @@
 
 - 對應 ticket：`tickets/security-01-loopback-hardening.md`（GitHub issue #1）、`tickets/run-03-persist-nrfutil-path.md`（GitHub issue #9）
 - 日期：2026-12-01
-- 狀態：第一批除連線金鑰外已完成（各節標明）；每次啟動的連線金鑰已合併於 PR 58，Windows 上以另一個一般帳號的實測還沒做；第二批的 D1 到 D6 已由產品負責人於 2026-12-02 決定（見文末「需要決定的事項」各節的狀態），D1、D2、D3 已合併於 PR 69，D4（不含內附雜湊）、D5 實作於 PR 74；內附雜湊（PR-I）已合併於 PR 84，Windows 實機驗證已於 2026-12-03 完成（見 tickets/security-01-loopback-hardening.md 的進度）；D6 尚未實作
+- 狀態：第一批除連線金鑰外已完成（各節標明）；每次啟動的連線金鑰已合併於 PR 58，Windows 上以另一個一般帳號的實測還沒做；第二批的 D1 到 D6 已由產品負責人於 2026-12-02 決定（見文末「需要決定的事項」各節的狀態），D1、D2、D3 已合併於 PR 69，D4（不含內附雜湊）、D5 實作於 PR 74；內附雜湊（PR-I）已合併於 PR 84，Windows 實機驗證已於 2026-12-03 完成（見 tickets/security-01-loopback-hardening.md 的進度）；D6 由產品負責人於 2026-12-04 決定不需要綁定，不做
 
 設計者寫設計時只讀了程式碼與文件，沒有改檔、沒有啟動程式，也沒有執行 nrfutil。設計依據的程式版本是 commit 9b5811e（當時的 `origin/main`）。文中標示「推測」的地方是設計者尚未查證的判斷。各節的「狀態」是之後依 main 與待合併分支的程式核對後補上的；已完成項目的實作細節可能與設計文字不同，以程式為準。
 
@@ -68,7 +68,7 @@
 
 ### H. 接錯 J-Link
 
-- 屬營運問題，不是攻擊。狀態：已決定（2026-12-02）：v1.3.0 不做（D6）。
+- 屬營運問題，不是攻擊。狀態：已決定：2026-12-02 v1.3.0 不做，2026-12-04 不需要綁定、不做（D6）。
 
 ### 不依賴的瀏覽器防護
 
@@ -192,7 +192,7 @@ S 開頭是 security-01 的驗收條件，R 開頭是 run-03 的驗收條件，�
 | S3 /api/tool 的執行條件 | D1 | 第二批，已決定（產品負責人 2026-12-02）：採建議，已合併於 PR 69 |
 | S4 私有 0700 目錄、隨機檔名、O_EXCL、檢查 | B1-6 | 已完成（PR #59；Windows 的擁有者檢查以 TEMP 的 ACL 代替） |
 | S5 NRFUTIL_PATH 與正式版工具來源 | D2、D3、D4 | 第二批，已決定（產品負責人 2026-12-02）：採建議；D2、D3 已合併於 PR 69，D4（不含內附雜湊）實作於 PR 74，內附雜湊（PR-I）已合併於 PR 84 |
-| S6 J-Link allowlist 與 identity preflight | D6 | 已決定（2026-12-02）：v1.3.0 不做 |
+| S6 J-Link allowlist 與 identity preflight | D6 | 已決定（產品負責人 2026-12-04）：不需要綁定，不做 |
 | S7 三項補充 | B1-1、B1-3、B1-2 | 監聽位址與跨站表單已完成（PR #54）；工作目錄的 `3rd/` 已完成（PR #48） |
 | S8 CSP 三項 | B1-5 | 已完成（PR #49） |
 | S9 textContent | 已勾選 | 不適用 |
@@ -217,12 +217,12 @@ S 開頭是 security-01 的驗收條件，R 開頭是 run-03 的驗收條件，�
 
 ### 第二批
 
-D1 到 D6 已由產品負責人於 2026-12-02 決定：PR-G 已合併於 PR 69；PR-H 實作於 PR 74；PR-I 採建議，已合併於 PR 84；PR-J（D6）v1.3.0 不做。
+D1 到 D6 已由產品負責人於 2026-12-02 決定：PR-G 已合併於 PR 69；PR-H 實作於 PR 74；PR-I 採建議，已合併於 PR 84；PR-J（D6）v1.3.0 不做，2026-12-04 產品負責人決定不需要綁定，不做。
 
 - PR-G `feat: developer mode gates NRFUTIL_PATH and tool upload`：D1、D2、D3。
 - PR-H `feat(config): persist the pinned nrfutil path`：D4、D5，相依 PR-G。
 - PR-I `build: embed bundled nrfutil SHA-256`：D4 的內附雜湊。原訂相依 release-03 定案；實作時直接對版控內的 `3rd/` 檔案計算雜湊，不依賴 release-03 的 manifest。
-- PR-J `feat(flash): bind the station J-Link serial`：D6，相依 PR-H（共用設定檔）。
+- PR-J `feat(flash): bind the station J-Link serial`：D6，相依 PR-H（共用設定檔）。不做，見 D6。
 
 ## 實作的關鍵檔案
 
@@ -356,7 +356,7 @@ D1 到 D6 已於 2026-12-02 決定，各項的狀態寫在各節開頭。每一�
 
 ### D6 J-Link 序號 allowlist（AC6）
 
-狀態：已決定（2026-12-02）：v1.3.0 不做。
+狀態：已決定：2026-12-02 v1.3.0 不做；2026-12-04 產品負責人決定不需要綁定，不做。以下的選項與規格保留作為當時的紀錄，沒有實作。
 
 放在哪裡：
 
