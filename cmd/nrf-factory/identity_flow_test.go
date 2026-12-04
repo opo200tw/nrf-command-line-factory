@@ -107,6 +107,11 @@ func identityShared(side string) string {
 
 func newIdentityEnv(t *testing.T, eraseAll bool) *identityEnv {
 	t.Helper()
+	return newIdentityEnvIn(t, eraseAll, t.TempDir())
+}
+
+func newIdentityEnvIn(t *testing.T, eraseAll bool, state string) *identityEnv {
+	t.Helper()
 	isolateTemp(t)
 	spec := mustDemoSpec(t)
 	chip := &fakeChip{address: spec.address, mem: bytes.Repeat([]byte{0xFF}, len(spec.template))}
@@ -118,7 +123,6 @@ func newIdentityEnv(t *testing.T, eraseAll bool) *identityEnv {
 	}, nil)
 	log := &strings.Builder{}
 	application.runLog = log
-	state := t.TempDir()
 	application.attachSerials(state, nil, io.Discard)
 	t.Cleanup(func() {
 		if application.serials.store != nil {
@@ -136,8 +140,7 @@ func (e *identityEnv) path() string {
 	return filepath.Join(e.state, serialsDirName, identityTestID+serialLedgerExt)
 }
 
-// seed stores l and makes the app read it back, as after a restart: a pending
-// entry read from disk is never taken as one that was certainly not flashed.
+// seed stores l and makes the app read it back, as after a restart.
 func (e *identityEnv) seed(l serialLedger) {
 	e.t.Helper()
 	sp := e.sp()
@@ -395,10 +398,9 @@ func TestIdentityFlashForcedStop(t *testing.T) {
 			l, _ := identityPendingFlashed(t, serialWithStart(t, 1021), "L", "讀回未完成")
 			e.seed(l)
 		}},
-		{"pre-read after an earlier attempt in this process", func(e *identityEnv) {
-			l, _ := serialBegin(t, serialWithStart(t, 1021), "L")
-			e.seed(l)
-			e.sp().markFlashed("L", 1021)
+		{"pre-read after a run killed during the program step", func(e *identityEnv) {
+			l, serial := serialBegin(t, serialWithStart(t, 1021), "L")
+			e.seed(serialMarkFlashed(t, l, "L", serial))
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -547,7 +549,7 @@ func TestIdentityOutcomeSaveFailureKeepsLedger(t *testing.T) {
 		t.Errorf("disk changed after the failed saves:\n%s\n%s", afterBegin, e.disk())
 	}
 	l := e.ledger()
-	if p := l.Pending["L"]; p.Serial != 1021 || p.Flashed || l.recorded(1021) {
+	if p := l.Pending["L"]; p.Serial != 1021 || !p.Flashed || p.Reason != serialStartedReason || l.recorded(1021) {
 		t.Errorf("memory ledger = %s", serialMustJSON(t, l))
 	}
 	if left, _ := e.counts(); left != 0 {
@@ -1579,14 +1581,11 @@ func TestSerialStartConfirmBindsFacts(t *testing.T) {
 		t.Fatal("a stale answer changed the ledger")
 	}
 
-	e.sp().markFlashed("L", 1021)
-	e.seed(serialRoundTrip(t, func() serialLedger {
-		l, _ := serialBegin(t, serialWithStart(t, 1021), "L")
-		return l
-	}()))
-	code, unflashed, body := serialStartCall(t, handler, startForm("1000", ""), http.MethodPost)
-	if code != http.StatusOK || unflashed.Status != "confirm" || !unflashed.Confirm.Pending[0].Flashed {
-		t.Fatalf("pending flashed in this process = %d %s", code, body)
+	l, serial := serialBegin(t, serialWithStart(t, 1021), "L")
+	e.seed(serialMarkFlashed(t, l, "L", serial))
+	code, marked, body := serialStartCall(t, handler, startForm("1000", ""), http.MethodPost)
+	if code != http.StatusOK || marked.Status != "confirm" || !marked.Confirm.Pending[0].Flashed {
+		t.Fatalf("pending marked before its program step = %d %s", code, body)
 	}
 	if s := e.app.currentSnapshot().Projects[0].Serials; !s.Pending[0].Flashed {
 		t.Errorf("state pending = %+v, want flashed as in the question", s.Pending[0])
@@ -1609,8 +1608,8 @@ func TestIdentityNeverAbortsAFlashedSerial(t *testing.T) {
 	if last, _ := e.flashDone("L"); last.Success || !strings.Contains(last.Message, "配號紀錄寫不進磁碟") {
 		t.Fatalf("first attempt = %+v", last)
 	}
-	if p := e.ledger().Pending["L"]; p.Serial != 1021 || p.Flashed {
-		t.Fatalf("after the failed unconfirmed the memory holds %+v, want the begin", p)
+	if p := e.ledger().Pending["L"]; p.Serial != 1021 || !p.Flashed || p.Reason != serialStartedReason {
+		t.Fatalf("after the failed unconfirmed the memory holds %+v, want the begin marked flashed", p)
 	}
 	e.runner.onProgram = nil
 
@@ -1631,21 +1630,21 @@ func TestIdentityNeverAbortsAFlashedSerial(t *testing.T) {
 	}
 }
 
-// A pending entry left from before a restart survives a failure before the
-// program step (abort returns nil but keeps it) and leaves only through a
-// success on the same side.
+// A pending entry whose program step had started before a restart survives a
+// failure before the program step (abort returns nil but keeps it) and
+// leaves only through a success on the same side.
 func TestIdentityRestartPendingLeavesOnlyBySuccess(t *testing.T) {
 	shortenJLinkSettle(t, 30*time.Millisecond, 5*time.Millisecond)
 	e := newIdentityEnv(t, false)
-	l, _ := serialBegin(t, serialWithStart(t, 1021), "L")
-	e.seed(l)
+	l, serial := serialBegin(t, serialWithStart(t, 1021), "L")
+	e.seed(serialMarkFlashed(t, l, "L", serial))
 	e.runner.lists = []string{eraseTestJLink, zeroDevices}
 
 	last, _ := e.flashDone("L")
 	if last.Success || !strings.Contains(last.Message, "流水號 1021 保留給 L 側") {
 		t.Fatalf("last event = %+v", last)
 	}
-	if p, ok := e.diskLedger().Pending["L"]; !ok || p.Serial != 1021 || p.Flashed {
+	if p, ok := e.diskLedger().Pending["L"]; !ok || p.Serial != 1021 || !p.Flashed {
 		t.Fatalf("pending = %+v, %v", p, ok)
 	}
 
@@ -2139,5 +2138,216 @@ func TestReworkLinkedThroughSourceOld(t *testing.T) {
 	}
 	if l.reworkLinked(12) || l.reworkLinked(13) {
 		t.Error("a rework of 11 reached past the live serial 12")
+	}
+}
+
+// restart stands for a process killed at the moment atKill was copied: the
+// ledger file goes back to that copy and a new app opens the same state
+// directory, with the board as the killed run's nrfutil left it.
+func (e *identityEnv) restart(atKill []byte) *identityEnv {
+	e.t.Helper()
+	if err := e.app.serials.store.close(); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.WriteFile(e.path(), atKill, 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+	next := newIdentityEnvIn(e.t, false, e.state)
+	next.chip.set(e.chip.bytes())
+	return next
+}
+
+func (e *identityEnv) statePending() []serialPendingView {
+	e.t.Helper()
+	recorder := httptest.NewRecorder()
+	e.app.handleState(recorder, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	var state snapshot
+	if err := json.Unmarshal(recorder.Body.Bytes(), &state); err != nil {
+		e.t.Fatal(err)
+	}
+	for _, p := range state.Projects {
+		if p.ID == identityTestID && p.Serials != nil {
+			return p.Serials.Pending
+		}
+	}
+	e.t.Fatalf("state has no serials for %s: %s", identityTestID, recorder.Body.String())
+	return nil
+}
+
+// killedDuringProgram flashes side and copies the ledger file while the
+// program step runs, then restarts from that copy.
+func killedDuringProgram(e *identityEnv, side string) *identityEnv {
+	e.t.Helper()
+	var atKill []byte
+	e.runner.onProgram = func() { atKill = e.disk() }
+	e.flashDone(side)
+	if atKill == nil {
+		e.t.Fatal("program step never ran")
+	}
+	return e.restart(atKill)
+}
+
+func TestIdentityKilledDuringProgramStaysFlashed(t *testing.T) {
+	first := newIdentityEnv(t, false)
+	first.seed(serialWithStart(t, 1021))
+	e := killedDuringProgram(first, "L")
+	h := e.handler()
+
+	if got := e.statePending(); len(got) != 1 || got[0].Serial != 1021 || !got[0].Flashed || got[0].Reason != serialStartedReason {
+		t.Errorf("state pending = %+v, want L 1021 flashed with the started reason", got)
+	}
+	if asked := askAbandon(t, h, "L"); asked.Serial != 1021 || !asked.Flashed {
+		t.Errorf("abandon question = %+v, want 1021 flashed", asked)
+	}
+	code, asked, body := serialStartCall(t, h, startForm("1000", ""), http.MethodPost)
+	if code != http.StatusOK || asked.Status != "confirm" ||
+		!slices.Equal(asked.Confirm.Pending, []serialStartPending{{Side: "L", Serial: 1021, Flashed: true, MayReissue: true}}) {
+		t.Errorf("start question = %d %s", code, body)
+	}
+
+	shortenJLinkSettle(t, 30*time.Millisecond, 5*time.Millisecond)
+	e.runner.lists = []string{eraseTestJLink, zeroDevices}
+	last, _ := e.flashDone("L")
+	if last.Success || !strings.Contains(last.Message, "找不到 J-Link") || !strings.HasSuffix(last.Message, "（流水號 1021 保留給 L 側）") {
+		t.Errorf("retry failing before the program step = %+v", last)
+	}
+	if p, ok := e.diskLedger().Pending["L"]; !ok || p.Serial != 1021 || !p.Flashed {
+		t.Errorf("pending after the retry = %+v, %v; want 1021 kept and flashed", p, ok)
+	}
+	if e.programs() != 0 {
+		t.Errorf("programs = %d", e.programs())
+	}
+}
+
+func TestIdentityKilledDuringReworkProgramStaysFlashed(t *testing.T) {
+	first, h := reworkEnv(t)
+	startReworkConfirmed(t, h, 2)
+	first.chip.set(first.record(2, "L"))
+	e := killedDuringProgram(first, "L")
+
+	asked := askReworkCancel(t, e.handler())
+	if asked.New != 4 || !slices.Equal(asked.Pending, []serialActionPending{{Side: "L", Flashed: true}}) || !asked.VoidsNew {
+		t.Errorf("rework cancel question = %+v, want L of 4 flashed", asked)
+	}
+}
+
+func countSerialSaves(t *testing.T, fail int32) *atomic.Int32 {
+	t.Helper()
+	var saves atomic.Int32
+	renameSerialLedger = func(temp, path string) error {
+		if saves.Add(1) == fail {
+			return errors.New("interrupted")
+		}
+		return replaceSerialLedger(temp, path)
+	}
+	t.Cleanup(func() { renameSerialLedger = replaceSerialLedger })
+	return &saves
+}
+
+func TestIdentityMarkSaveFailureStopsBeforeProgram(t *testing.T) {
+	e := newIdentityEnv(t, false)
+	e.seed(serialWithStart(t, 1021))
+	saves := countSerialSaves(t, 2)
+
+	last, _ := e.flashDone("L")
+	if last.Success || !strings.HasPrefix(last.Message, "配號紀錄寫不進磁碟，未燒錄：") || !strings.HasSuffix(last.Message, "（流水號 1021 沒有使用）") {
+		t.Fatalf("last event = %+v", last)
+	}
+	if e.programs() != 0 || saves.Load() != 3 {
+		t.Errorf("programs = %d, saves = %d; want 0 and begin, mark, abort", e.programs(), saves.Load())
+	}
+	if l := e.diskLedger(); len(l.Pending) != 0 || serialNext(t, l, "L") != 1021 {
+		t.Errorf("ledger = %s", serialMustJSON(t, l))
+	}
+}
+
+func TestIdentityMarkSavedOnceAcrossProbeRetries(t *testing.T) {
+	shortenOpenRetry(t, 2*time.Second, 2*time.Second, 10*time.Millisecond)
+	e := newIdentityEnv(t, false)
+	e.seed(serialWithStart(t, 1021))
+	e.runner.programs = []programStep{openFailure("Cannot connect to the probe/programmer"), {}}
+	saves := countSerialSaves(t, 0)
+
+	last, _ := e.flashDone("L")
+	if !last.Success || last.Message != "L 側燒錄成功，流水號 1021" {
+		t.Fatalf("last event = %+v", last)
+	}
+	if e.programs() != 2 || saves.Load() != 3 {
+		t.Errorf("programs = %d, saves = %d; want 2 and begin, mark, succeed", e.programs(), saves.Load())
+	}
+}
+
+func TestIdentityReflashLeavesOtherPendingUnmarked(t *testing.T) {
+	e := newIdentityEnv(t, false)
+	l, _ := serialFlash(t, serialWithStart(t, 1015), "L")
+	l, serial := serialBegin(t, l, "L")
+	e.seed(l)
+	e.chip.set(e.record(1015, "L"))
+	e.runner.programs = []programStep{{output: "Programming\nError: fake\n", err: errFakeProgram}}
+
+	last, _ := e.flashDone("L")
+	if last.Success || !strings.HasPrefix(last.Message, "燒錄失敗：") || !strings.Contains(last.Message, "晶片上的流水號 1015 未記為完成") {
+		t.Fatalf("last event = %+v", last)
+	}
+	if p, ok := e.diskLedger().Pending["L"]; !ok || p.Serial != serial || p.Flashed || e.programs() != 1 {
+		t.Errorf("pending = %+v, %v, programs = %d; want %d unmarked after one program step", p, ok, e.programs(), serial)
+	}
+}
+
+func TestIdentityKilledBeforeProgramStaysUnflashed(t *testing.T) {
+	shortenJLinkSettle(t, 5*time.Second, 5*time.Millisecond)
+	first := newIdentityEnv(t, false)
+	first.seed(serialWithStart(t, 1021))
+	first.runner.lists = []string{eraseTestJLink, noJLinkListing}
+	var atKill []byte
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			first.runner.mu.Lock()
+			waiting := first.runner.listN >= 3
+			first.runner.mu.Unlock()
+			if waiting {
+				atKill = first.disk()
+				first.app.abortOperations()
+				return
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}()
+	first.flashDone("L")
+	close(stop)
+	<-done
+	if atKill == nil || first.programs() != 0 {
+		t.Fatalf("copied %q, programs = %d", atKill, first.programs())
+	}
+	e := first.restart(atKill)
+	h := e.handler()
+
+	if got := e.statePending(); len(got) != 1 || got[0].Serial != 1021 || got[0].Flashed {
+		t.Errorf("state pending = %+v, want L 1021 not flashed", got)
+	}
+	if asked := askAbandon(t, h, "L"); asked.Serial != 1021 || asked.Flashed {
+		t.Errorf("abandon question = %+v, want 1021 not flashed", asked)
+	}
+	code, asked, body := serialStartCall(t, h, startForm("1000", ""), http.MethodPost)
+	if code != http.StatusOK || asked.Status != "confirm" ||
+		!slices.Equal(asked.Confirm.Pending, []serialStartPending{{Side: "L", Serial: 1021, MayReissue: true}}) {
+		t.Errorf("start question = %d %s", code, body)
+	}
+
+	shortenJLinkSettle(t, 30*time.Millisecond, 5*time.Millisecond)
+	e.runner.lists = []string{eraseTestJLink, zeroDevices}
+	last, _ := e.flashDone("L")
+	if last.Success || !strings.Contains(last.Message, "找不到 J-Link") || !strings.HasSuffix(last.Message, "（流水號 1021 沒有使用）") {
+		t.Errorf("retry failing before the program step = %+v", last)
+	}
+	if l := e.diskLedger(); len(l.Pending) != 0 || serialNext(t, l, "L") != 1021 {
+		t.Errorf("ledger after the retry = %s, want no pending", serialMustJSON(t, l))
 	}
 }

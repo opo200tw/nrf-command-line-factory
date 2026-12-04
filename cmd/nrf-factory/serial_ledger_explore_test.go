@@ -17,16 +17,8 @@ type serialExploreEvent struct {
 	apply func(serialLedger) (serialLedger, uint64, error)
 }
 
-// The fresh flag is not stored, yet it changes what abort does, so it is part
-// of a state's identity.
 func serialExploreKey(t *testing.T, l serialLedger) string {
-	key := serialMustJSON(t, l)
-	for _, side := range []string{"L", "R"} {
-		if p, ok := l.Pending[side]; ok && p.fresh {
-			key += "|fresh " + side
-		}
-	}
-	return key
+	return serialMustJSON(t, l)
 }
 
 func serialExploreEvents(l serialLedger, now time.Time) []serialExploreEvent {
@@ -256,16 +248,32 @@ func serialExploreCheck(l, out serialLedger, e serialExploreEvent, serial uint64
 	}
 	for _, side := range []string{"L", "R"} {
 		p, ok := l.Pending[side]
-		if !ok || p.fresh && !p.Flashed {
+		if !ok || !p.Flashed {
 			continue
 		}
 		if q, ok := out.Pending[side]; ok && q.Serial == p.Serial {
+			if !q.Flashed {
+				fail("flashed pending %s %d lost its flashed mark", side, p.Serial)
+			}
 			continue
 		}
 		if e.kind == "succeed" && e.side == side && out.doneOn(p.Serial, side) || out.voided(p.Serial) || e.kind == "start" {
 			continue
 		}
 		fail("flashed pending %s %d left without a success on that side, a void or a new start", side, p.Serial)
+	}
+	// Written from the fields, apart from abort: it drops exactly an entry
+	// not marked flashed.
+	if e.kind == "abort" {
+		want := l.clone()
+		if !want.Pending[e.side].Flashed {
+			delete(want.Pending, e.side)
+		}
+		got, errGot := encodeSerialLedger(out)
+		wanted, errWant := encodeSerialLedger(want)
+		if errGot != nil || errWant != nil || !bytes.Equal(got, wanted) {
+			fail("%s %s %d gave %s, want %s", e.kind, e.side, serial, got, wanted)
+		}
 	}
 	return bad
 }
@@ -286,10 +294,10 @@ func TestSerialExploreAllEvents(t *testing.T) {
 		l    serialLedger
 		path []string
 	}
-	// Without -race depth 6 reaches 118,353 states in about 8 seconds on an
+	// Without -race depth 6 reaches 104,126 states in about 8 seconds on an
 	// Apple silicon Mac; depth 7 would take several times longer. The explore
 	// runs on one goroutine, so -race finds nothing here and only slows it:
-	// depth 6 took 142 seconds and depth 5 took 29, so race builds stop at 5.
+	// depth 6 took 142 seconds and depth 5 took 34, so race builds stop at 5.
 	maxDepth := 6
 	if raceEnabled {
 		maxDepth = 5

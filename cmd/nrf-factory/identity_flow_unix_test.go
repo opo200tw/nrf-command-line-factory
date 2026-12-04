@@ -117,7 +117,7 @@ wait:
 		t.Fatal(err)
 	}
 	p, ok := l.Pending["L"]
-	if !ok || p.Serial != 1021 || l.recorded(1021) {
+	if !ok || p.Serial != 1021 || !p.Flashed || l.recorded(1021) {
 		t.Fatalf("ledger after the kill = %s", serialMustJSON(t, l))
 	}
 	if next, err := l.planned("R", serialTestLimit); err != nil || next != 1021 {
@@ -139,7 +139,7 @@ wait:
 		}
 	})
 	s := restarted.currentSnapshot().Projects[0].Serials
-	if s == nil || !s.Ready || len(s.Pending) != 1 || s.Pending[0].Side != "L" || s.Pending[0].Serial != 1021 || s.NextR == nil || *s.NextR != 1021 {
+	if s == nil || !s.Ready || len(s.Pending) != 1 || s.Pending[0].Side != "L" || s.Pending[0].Serial != 1021 || !s.Pending[0].Flashed || s.NextR == nil || *s.NextR != 1021 {
 		t.Fatalf("summary after the restart = %+v", s)
 	}
 	recorder := httptest.NewRecorder()

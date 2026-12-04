@@ -1128,7 +1128,9 @@ type programTrace struct {
 	expect string
 	ran    bool
 	serial string
-	onRun  func()
+	// onRun is called before every attempt's program step; an error ends the
+	// flash before that step runs.
+	onRun func() error
 }
 
 var errJLinkChanged = errors.New("J-Link 與燒錄前讀取時不同；請確認只接著一顆 J-Link 後重試")
@@ -1195,11 +1197,13 @@ func (a *app) programTraced(ctx context.Context, output io.Writer, firmwarePath 
 		if retrying {
 			stepOutput = &tail
 		}
+		if trace.onRun != nil {
+			if err := trace.onRun(); err != nil {
+				return err
+			}
+		}
 		trace.ran = true
 		trace.serial = serial
-		if trace.onRun != nil {
-			trace.onRun()
-		}
 		err = a.run(ctx, command, args, stepOutput)
 		halted = nil
 		showHeld := func() {

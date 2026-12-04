@@ -173,7 +173,10 @@ func TestSerialOutcomes(t *testing.T) {
 		{"read back mismatch", func(l serialLedger, n uint64) (serialLedger, error) {
 			return l.unconfirmed("L", n, "serial mismatch")
 		}, true, true, "serial mismatch", 4200},
-		{"killed during the flash", func(l serialLedger, _ uint64) (serialLedger, error) {
+		{"killed during the flash", func(l serialLedger, n uint64) (serialLedger, error) {
+			return l.unconfirmed("L", n, serialStartedReason)
+		}, true, true, serialStartedReason, 4200},
+		{"killed before the flash command", func(l serialLedger, _ uint64) (serialLedger, error) {
 			return l, nil
 		}, true, false, "flashing", 4200},
 		{"success", func(l serialLedger, n uint64) (serialLedger, error) {
@@ -226,9 +229,13 @@ func TestSerialPendingSurvivesRetryAndAbort(t *testing.T) {
 			}
 			return l
 		}, true, "read back not completed"},
-		{"read back from disk after a kill", func(l serialLedger, _ uint64) serialLedger {
+		{"read back from disk after a kill during the flash", func(l serialLedger, n uint64) serialLedger {
+			l, err := l.unconfirmed("L", n, serialStartedReason)
+			if err != nil {
+				t.Fatal(err)
+			}
 			return serialRoundTrip(t, l)
-		}, false, "flashing"},
+		}, true, serialStartedReason},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -254,9 +261,36 @@ func TestSerialPendingSurvivesRetryAndAbort(t *testing.T) {
 	}
 }
 
+func TestSerialAbortClearsEntryNeverFlashed(t *testing.T) {
+	l, serial := serialBegin(t, serialWithStart(t, 8800), "L")
+	l = serialRoundTrip(t, l)
+	l, again := serialBegin(t, l, "L")
+	if again != serial {
+		t.Fatalf("retry begin = %d, want %d", again, serial)
+	}
+	l, err := l.abort("L", serial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Pending) != 0 || serialNext(t, l, "L") != serial {
+		t.Errorf("after begin, reload, begin, abort = %s; want no pending", serialMustJSON(t, l))
+	}
+}
+
+func serialMarkFlashed(t *testing.T, l serialLedger, side string, serial uint64) serialLedger {
+	t.Helper()
+	l, err := l.unconfirmed(side, serial, serialStartedReason)
+	if err != nil {
+		t.Fatalf("mark flashed %s %d: %v", side, serial, err)
+	}
+	serialRoundTrip(t, l)
+	return l
+}
+
 func TestSerialRetryAfterLostOutcomeKeepsPending(t *testing.T) {
 	t.Run("plain", func(t *testing.T) {
 		l, serial := serialBegin(t, serialWithStart(t, 8800), "L")
+		l = serialMarkFlashed(t, l, "L", serial)
 		l, again := serialBegin(t, l, "L")
 		if again != serial {
 			t.Fatalf("retry begin = %d, want %d", again, serial)
@@ -275,6 +309,7 @@ func TestSerialRetryAfterLostOutcomeKeepsPending(t *testing.T) {
 			t.Fatal(err)
 		}
 		l, _ = serialBegin(t, l, "L")
+		l = serialMarkFlashed(t, l, "L", serial)
 		l, again := serialBegin(t, l, "L")
 		if again != serial {
 			t.Fatalf("retry begin = %d, want the rework serial %d", again, serial)
@@ -325,6 +360,7 @@ func TestSerialEventsRequireMatchingPending(t *testing.T) {
 		{"succeed with another serial", func() error { _, err := started.succeed("L", serial+1, serialTestNow); return err }},
 		{"abort without pending", func() error { _, err := base.abort("L", 10); return err }},
 		{"unconfirmed with another serial", func() error { _, err := started.unconfirmed("L", serial+1, "x"); return err }},
+		{"unconfirmed on the other side", func() error { _, err := started.unconfirmed("R", serial, "x"); return err }},
 		{"abandon without pending", func() error { _, err := started.abandonPending("R", serialTestNow); return err }},
 	}
 	for _, tt := range tests {
@@ -2185,7 +2221,7 @@ func (c *serialRandomChecker) check(step int, kind, side string, before, out ser
 
 func TestSerialRandomEvents(t *testing.T) {
 	t.Parallel()
-	rng := rand.New(rand.NewSource(20311))
+	rng := rand.New(rand.NewSource(20312))
 	l := serialWithStart(t, 100)
 	c := &serialRandomChecker{t: t, last: map[string]uint64{}, everVoided: map[uint64]bool{}, flashed: map[serialFlashedKey]bool{},
 		adopted: map[uint64]bool{}, succeeded: map[serialFlashedKey]bool{}, depth: map[string]int{}}
@@ -2207,8 +2243,6 @@ func TestSerialRandomEvents(t *testing.T) {
 		slices.Sort(keys)
 		return keys[rng.Intn(len(keys))]
 	}
-	// A caller aborts only an attempt whose flash command has not run.
-	attemptFlashed := map[string]bool{}
 	now := serialTestNow
 	for step := range 3000 {
 		now = now.Add(time.Second)
@@ -2246,9 +2280,6 @@ func TestSerialRandomEvents(t *testing.T) {
 		case k < 28:
 			kind = "begin"
 			out, serial, err = l.begin(side, serialTestLimit, "flashing", now)
-			if err == nil {
-				attemptFlashed[side] = false
-			}
 		case k < 50:
 			kind = "succeed"
 			serial = l.Pending[side].Serial
@@ -2259,23 +2290,17 @@ func TestSerialRandomEvents(t *testing.T) {
 			out, err = l.unconfirmed(side, serial, fmt.Sprintf("failure %d", step))
 			if err == nil {
 				c.flashed[serialFlashedKey{side, serial}] = true
-				attemptFlashed[side] = true
 			}
 		case k < 68:
-			if attemptFlashed[side] {
-				continue
-			}
 			kind = "abort"
 			out, err = l.abort(side, l.Pending[side].Serial)
 		case k < 76:
-			kind = "flashed, outcome not saved"
-			p, ok := l.Pending[side]
-			if !ok {
-				continue
+			kind = "started, outcome not saved"
+			serial = l.Pending[side].Serial
+			out, err = l.unconfirmed(side, serial, serialStartedReason)
+			if err == nil {
+				c.flashed[serialFlashedKey{side, serial}] = true
 			}
-			c.flashed[serialFlashedKey{side, p.Serial}] = true
-			attemptFlashed[side] = true
-			out = l
 		case k < 80:
 			kind = "abandon"
 			out, err = l.abandonPending(side, now)
