@@ -589,7 +589,7 @@ func TestSerialActionConfirmBindsFacts(t *testing.T) {
 		}
 		e.unchanged(before, "a stale answer")
 	})
-	t.Run("abandon flashed in this process", func(t *testing.T) {
+	t.Run("abandon after the program step started", func(t *testing.T) {
 		e, h := reworkEnv(t)
 		l, serial := serialBegin(t, e.ledger(), "L")
 		e.seed(l)
@@ -597,7 +597,7 @@ func TestSerialActionConfirmBindsFacts(t *testing.T) {
 		if asked.Flashed {
 			t.Fatalf("facts = %+v", asked)
 		}
-		e.sp().markFlashed("L", serial)
+		e.seed(serialMarkFlashed(t, l, "L", serial))
 		before := e.disk()
 		code, again, body := serialAction[serialAbandonConfirm](t, h, abandonPath, abandonForm(identityTestID, "L", asked.Token))
 		if code != http.StatusOK || again.Status != "confirm" || !again.Confirm.Flashed {
@@ -673,7 +673,9 @@ func TestSerialActionConfirmBindsFacts(t *testing.T) {
 		if code != http.StatusOK || again.Status != "confirm" || !again.Confirm.OtherPending || again.Confirm.OtherFlashed {
 			t.Fatalf("stale answer = %d %s", code, body)
 		}
-		e.sp().markFlashed("R", serial)
+		e.unchanged(before, "a stale answer")
+		e.seed(serialMarkFlashed(t, l, "R", serial))
+		before = e.disk()
 		code, third, body := serialAction[serialAbandonConfirm](t, h, abandonPath, abandonForm(identityTestID, "L", again.Confirm.Token))
 		if code != http.StatusOK || third.Status != "confirm" || !third.Confirm.OtherPending || !third.Confirm.OtherFlashed {
 			t.Fatalf("answer before the other side was flashed = %d %s", code, body)
@@ -695,7 +697,9 @@ func TestSerialActionConfirmBindsFacts(t *testing.T) {
 		if code != http.StatusOK || again.Status != "confirm" || !slices.Equal(again.Confirm.Pending, []serialActionPending{{Side: "R"}}) {
 			t.Fatalf("stale answer = %d %s", code, body)
 		}
-		e.sp().markFlashed("R", serial)
+		e.unchanged(before, "a stale answer")
+		e.seed(serialMarkFlashed(t, l, "R", serial))
+		before = e.disk()
 		code, third, body := serialAction[reworkCancelConfirm](t, h, reworkCancelPath, cancelForm(identityTestID, again.Confirm.Token))
 		if code != http.StatusOK || third.Status != "confirm" || !slices.Equal(third.Confirm.Pending, []serialActionPending{{Side: "R", Flashed: true}}) {
 			t.Fatalf("answer before the new serial was flashed = %d %s", code, body)

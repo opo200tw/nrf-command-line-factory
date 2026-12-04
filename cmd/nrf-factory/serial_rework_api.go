@@ -84,12 +84,6 @@ func otherSerialSide(side string) string {
 	return "L"
 }
 
-// Callers hold sp.mu.
-func (sp *serialProject) pendingFlashedLocked(l serialLedger, side string) (serialPending, bool, bool) {
-	p, ok := l.Pending[side]
-	return p, ok, ok && (p.Flashed || sp.flashed[serialUse{side, p.Serial}])
-}
-
 func pendingSides(l serialLedger) string {
 	var parts []string
 	for _, side := range []string{"L", "R"} {
@@ -102,9 +96,7 @@ func pendingSides(l serialLedger) string {
 
 // The question and the answer are compared under the same lock as the save,
 // so a token for facts that have changed since is asked again instead of
-// applied. The in-process flashed marks of a serial voided here are left in
-// place and never read again: voiding cannot be undone, and a void serial is
-// never taken or adopted again.
+// applied.
 func (sp *serialProject) confirmed(token string, plan func(l serialLedger) (serialLedger, string, error)) (serialLedger, error) {
 	return sp.apply(false, func(l serialLedger) (serialLedger, error) {
 		next, want, err := plan(l)
@@ -276,9 +268,9 @@ func (a *app) handleReworkCancel(w http.ResponseWriter, r *http.Request) {
 			var b strings.Builder
 			fmt.Fprintf(&b, "action=rework-cancel;project=%s;old=%d;new=%d;doneL=%t;doneR=%t", sp.id, f.Old, f.New, f.DoneL, f.DoneR)
 			for _, side := range []string{"L", "R"} {
-				if p, has, flashed := sp.pendingFlashedLocked(l, side); has && p.Serial == rw.New {
-					f.Pending = append(f.Pending, serialActionPending{Side: side, Flashed: flashed})
-					fmt.Fprintf(&b, ";pending=%s:%t", side, flashed)
+				if p, has := l.Pending[side]; has && p.Serial == rw.New {
+					f.Pending = append(f.Pending, serialActionPending{Side: side, Flashed: p.Flashed})
+					fmt.Fprintf(&b, ";pending=%s:%t", side, p.Flashed)
 				}
 			}
 			fmt.Fprintf(&b, ";voidsNew=%t;oldVoid=%t", f.VoidsNew, f.OldVoid)
@@ -316,11 +308,11 @@ func (a *app) handleSerialAbandon(w http.ResponseWriter, r *http.Request) {
 			case err != nil:
 				return l, "", err
 			}
-			p, _, flashed := sp.pendingFlashedLocked(l, side)
+			p := l.Pending[side]
 			other := otherSerialSide(side)
-			f := &serialAbandonConfirm{Side: side, Serial: p.Serial, Flashed: flashed, CancelsRework: l.Rework != nil && l.Rework.New == p.Serial, OtherDone: l.doneOn(p.Serial, other)}
-			if q, has, otherFlashed := sp.pendingFlashedLocked(l, other); has && q.Serial == p.Serial {
-				f.OtherPending, f.OtherFlashed = true, otherFlashed
+			f := &serialAbandonConfirm{Side: side, Serial: p.Serial, Flashed: p.Flashed, CancelsRework: l.Rework != nil && l.Rework.New == p.Serial, OtherDone: l.doneOn(p.Serial, other)}
+			if q, has := l.Pending[other]; has && q.Serial == p.Serial {
+				f.OtherPending, f.OtherFlashed = true, q.Flashed
 			}
 			var b strings.Builder
 			fmt.Fprintf(&b, "action=abandon;project=%s;side=%s;serial=%d;flashed=%t;cancelsRework=%t;otherPending=%t;otherFlashed=%t;otherDone=%t",

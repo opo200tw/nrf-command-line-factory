@@ -111,15 +111,15 @@ type serialRework struct {
 	New uint64 `json:"new"`
 }
 
+// Flashed is saved before the program step starts (an unconfirmed with
+// serialStartedReason) and the step does not run unless that save succeeded,
+// so an entry without it was never programmed, even one read back after the
+// process was killed.
 type serialPending struct {
 	Serial  uint64    `json:"serial"`
 	Started time.Time `json:"started"`
 	Reason  string    `json:"reason"`
 	Flashed bool      `json:"flashed,omitempty"`
-	// Set only by the begin that created the entry and never stored, so an
-	// entry read back from disk, which a killed run may have flashed, is never
-	// taken for one that certainly was not.
-	fresh bool
 }
 
 type serialLedger struct {
@@ -329,18 +329,13 @@ func (l serialLedger) begin(side string, limit uint64, reason string, now time.T
 		if p.Serial != serial {
 			return l, 0, errSerialPendingConflict
 		}
-		// The caller may hold this entry from before a flash whose outcome it
-		// failed to save, so it is no longer certain the serial was not flashed.
-		out := l.clone()
-		p.fresh = false
-		out.Pending[side] = p
-		return out, serial, nil
+		return l.clone(), serial, nil
 	}
 	out := l.clone()
 	if out.Pending == nil {
 		out.Pending = make(map[string]serialPending)
 	}
-	out.Pending[side] = serialPending{Serial: serial, Started: serialTime(now), Reason: serialReason(reason), fresh: true}
+	out.Pending[side] = serialPending{Serial: serial, Started: serialTime(now), Reason: serialReason(reason)}
 	return out, serial, nil
 }
 
@@ -372,7 +367,7 @@ func (l serialLedger) abort(side string, serial uint64) (serialLedger, error) {
 		return l, err
 	}
 	out := l.clone()
-	if p := out.Pending[side]; p.fresh && !p.Flashed {
+	if !out.Pending[side].Flashed {
 		delete(out.Pending, side)
 	}
 	return out, nil
