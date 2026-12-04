@@ -43,6 +43,12 @@ const (
 	// Windows for a moment after it is gone.
 	nrfutilRemoveAttempts = 10
 	nrfutilRemoveDelay    = 300 * time.Millisecond
+	// Windows 11 VM with Defender real-time protection (2026-12-04): a freshly
+	// installed nrfutil-device.exe could not be opened for writing for 38 to
+	// 111 ms after its first run ended. The limit is wider because another
+	// antivirus or a slower machine can hold it longer.
+	nrfutilSyncAttempts = 40
+	nrfutilSyncDelay    = 250 * time.Millisecond
 )
 
 const (
@@ -513,6 +519,8 @@ type nrfutilInstallOptions struct {
 	syncTree       func(string) error
 	removeAttempts int
 	removeDelay    time.Duration
+	syncAttempts   int
+	syncDelay      time.Duration
 }
 
 func defaultNRFUtilInstallOptions(command string, corePackageSHA256, devicePackageSHA256 string, flashActive func() bool, log io.Writer) nrfutilInstallOptions {
@@ -534,6 +542,8 @@ func defaultNRFUtilInstallOptions(command string, corePackageSHA256, devicePacka
 		syncTree:            syncNRFUtilTree,
 		removeAttempts:      nrfutilRemoveAttempts,
 		removeDelay:         nrfutilRemoveDelay,
+		syncAttempts:        nrfutilSyncAttempts,
+		syncDelay:           nrfutilSyncDelay,
 	}
 }
 
@@ -749,7 +759,7 @@ func (o nrfutilInstallOptions) install(ctx context.Context, home, markerPath str
 		return nrfutilFailed(nrfutilFailVersionMismatch, nrfutilVersionMismatchText(nrfutilVersions{core: core.version, device: device.version}, o.versions))
 	}
 	// A marker on disk over executables that never reached it reads as "cannot run" on every later start and never reinstalls.
-	if err := o.syncTree(home); err != nil {
+	if err := retryNRFUtil(ctx, o.syncAttempts, o.syncDelay, func() error { return o.syncTree(home) }); err != nil {
 		o.logf("%s", logSafe("無法把 "+home+" 同步到磁碟："+err.Error()))
 		return nrfutilFailed(nrfutilFailInstall, nrfutilInstallFailedText)
 	}
@@ -765,15 +775,19 @@ func (o nrfutilInstallOptions) install(ctx context.Context, home, markerPath str
 }
 
 func (o nrfutilInstallOptions) removeWithRetry(ctx context.Context, path string) error {
+	return retryNRFUtil(ctx, o.removeAttempts, o.removeDelay, func() error { return o.removeAll(path) })
+}
+
+func retryNRFUtil(ctx context.Context, attempts int, delay time.Duration, try func() error) error {
 	for attempt := 1; ; attempt++ {
-		err := o.removeAll(path)
-		if err == nil || attempt >= o.removeAttempts {
+		err := try()
+		if err == nil || attempt >= attempts {
 			return err
 		}
 		select {
 		case <-ctx.Done():
 			return err
-		case <-time.After(o.removeDelay):
+		case <-time.After(delay):
 		}
 	}
 }
