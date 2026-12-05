@@ -512,7 +512,7 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
 10. 兩個 `-no-browser` 實例同時第一次啟動；一個實例燒錄中執行 `-check`。
     - 2026-12-05 已做（同上條件）：兩個 `-no-browser` 實例（不同埠、同一個全新的狀態目錄，幾乎同時啟動），第一個安裝並約 5 秒就緒，第二個印「另一個 nRF Factory 正在檢查或安裝 nRF Util，等待它完成…」，約 6 秒就緒，只安裝一次。一個實例燒 L 進行中以同一個狀態目錄執行 `-check`（J-Link 與一片測試板，沒有裝置識別設定的專案）：約 0.9 秒結束、結束碼 0，四項 PASS 之後是略過 J-Link 連線檢查的 `[INFO]` 與「檢查通過」；進行中的燒錄不受影響，約 15 秒成功，驗證相符。
 11. macOS：從下載的 zip（帶隔離屬性）解壓，第一次啟動安裝並燒錄一次。2026-12-05 已做的部分（main c7b104d 的 zip，macOS arm64，Gatekeeper 啟用）：解壓後執行檔、`3rd` 的 nrfutil 與兩個套件檔都帶隔離屬性，從命令列以 `-no-browser` 啟動沒有被擋，從套件檔裝到 core 8.2.0 加 device 2.19.4，裝進去的 nrfutil 沒有隔離屬性，燒 R、L 各一次成功；細節記在 docs/TESTING.md。限制：隔離屬性是以 xattr 手動加在 zip 上的，不是真的下載。
-    - 從 Finder 雙擊，2026-12-05 第六批（macOS arm64，同樣手動加隔離屬性，以 open 開啟，與 Finder 雙擊同一條路）：Gatekeeper 擋下，程式沒有執行。對話框標題「未打開「nrf-factory-darwin-arm64」」，按鈕是「完成」與「丟到垃圾桶」（後者是預設鈕），沒有打開的按鈕。在系統設定的「隱私權與安全性」按「仍要打開」放行後，程式在一個 終端機視窗裡啟動並開了 Chrome 的 app 視窗，首次安裝約 1 秒完成。放行之後同一份檔案再開是否不再跳框沒有驗證。操作員的處理步驟寫在 docs/INSTALL-AND-RUN.md B.2 節「macOS Gatekeeper」。
+    - 從 Finder 雙擊，2026-12-05 第六批（macOS arm64，同樣手動加隔離屬性，以 open 開啟，與 Finder 雙擊同一條路）：Gatekeeper 擋下，程式沒有執行。對話框標題「未打開「nrf-factory-darwin-arm64」」，按鈕是「完成」與「丟到垃圾桶」（後者是預設鈕），另有說明鈕，沒有打開的按鈕。在系統設定的「隱私權與安全性」按「仍要打開」放行後，程式在一個終端機視窗裡啟動並開了 Chrome 的 app 視窗，首次安裝約 1 秒完成。放行之後同一份檔案再開是否不再跳框沒有驗證。操作員的處理步驟寫在 docs/INSTALL-AND-RUN.md B.2 節「macOS Gatekeeper」。
 12. 以 Nordic 安裝程式附的 nrfutil 執行 `-set-nrfutil`，在全新的帳號上確認它同樣遵守兩個環境變數。
     - 2026-12-05 的進展：nRF Connect for Desktop 5.4.1 的安裝程式不經詢問就會附帶安裝 VC++ 執行階段與 Nordic 的 USB 驅動程式，決定不在虛擬機安裝。安裝程式的簽章有效，裡面沒有啟動器，帶的是預先裝好的 core 8.1.1 sandbox（device 2.19.3）。改為在第二個帳號以安裝程式裡的 nrfutil.exe 執行 `-set-nrfutil`，實際測的是 11 節所列「釘選的是 core 執行檔而不是啟動器」的情形；預期不會照環境變數從套件檔裝出 8.2.0，而在版本不符時被擋下。結果待回。
 
