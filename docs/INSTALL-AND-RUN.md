@@ -23,13 +23,13 @@ nRF Factory 執行檔本身**不內嵌** Nordic / SEGGER 工具。release zip �
 |------|------|----------------|
 | nRF Util（core） | **8.2.0**（程式固定） | `-check` 的 nrfutil 一項（A.4 節） |
 | nRF Util **device** 命令 | **2.19.4**（程式固定） | `-check` 的 nrfutil device 一項 |
-| SEGGER J-Link Software | tested **V9.24a**（對應 device 2.19.1 與 2.19.4） | `-check` 的「J-Link 建議版本」一行；另見下方說明 |
+| SEGGER J-Link Software | tested **V9.24a**（對應 device 2.19.1 與 2.19.4） | `-check` 的「J-Link 建議版本」一行（沒有這一行時以本欄為準）；另見下方說明 |
 
-core 8.2.0 加 device 2.19.4 是實機燒錄通過的組合：Windows 11 測試機（ARM64 虛擬機，x64 執行檔以模擬執行）以這個組合燒錄通過，那時 core 與 device 命令是經網路安裝的，不是從套件檔安裝。macOS 開發機上燒錄通過的是 core 8.2.0 加 device 2.19.1，以及 core 9.0.0 加 device 2.19.4（2026-12-03，燒 R、L 各一次，13.7 與 13.6 秒）；core 8.2.0 加 device 2.19.4 在 macOS 上還沒有燒錄過。從套件檔安裝的 device 命令還沒有實際燒錄過，結果會記在 docs/TESTING.md。core 的版本由 nRF Util 安裝目錄決定，不是內附啟動器本身的版本。
+core 8.2.0 加 device 2.19.4 是實機燒錄通過的組合：Windows 11 測試機（ARM64 虛擬機，x64 執行檔以模擬執行）以這個組合燒錄通過，那時 core 與 device 命令是經網路安裝的，不是從套件檔安裝。macOS 開發機上燒錄通過的是 core 8.2.0 加 device 2.19.1，以及 core 9.0.0 加 device 2.19.4（2026-12-03，燒 R、L 各一次，13.7 與 13.6 秒）；core 8.2.0 加 device 2.19.4 在 macOS 上還沒有燒錄過。從套件檔安裝的 core 與 device 命令，2026-12-04 在斷開網路卡的 Windows 11 虛擬機上安裝後燒 R、L 各一次成功，條件與尚未驗證的環境記在 docs/TESTING.md。core 的版本由 nRF Util 安裝目錄決定，不是內附啟動器本身的版本。
 
 開發者模式（`-dev`）不使用專屬安裝目錄，也不比對版本，版本取決於那個 nRF Util 安裝目錄裡裝了什麼（A.2 節）。
 
-**J-Link 該裝哪一版，一律以 nrfutil 官方輸出報的 tested 版為準，不是以某台機器現裝版為準。** 這個對應關係綁在 device 命令版本上，device 升版後可能改變。工站上用 `-check` 取得（A.4 節）。工程人員在開發機上要以腳本取得時，可以直接查詢 nrfutil；在終端機直接執行的 nrfutil 使用的是共用安裝目錄（或自己設的 `NRFUTIL_HOME`），不是程式的專屬安裝目錄：
+**J-Link 該裝哪一版，一律以 nrfutil 官方輸出報的 tested 版為準，不是以某台機器現裝版為準。** 這個對應關係綁在 device 命令版本上，device 升版後可能改變。工站上用 `-check` 取得（A.4 節）；`-check` 沒有「J-Link 建議版本」一行時，以上表寫的版本為準。工程人員在開發機上要以腳本取得時，可以直接查詢 nrfutil；在終端機直接執行的 nrfutil 使用的是共用安裝目錄（或自己設的 `NRFUTIL_HOME`），不是程式的專屬安裝目錄：
 
 ```bash
 # 人類可讀：同時印出本機現裝與 tested 兩個版本
@@ -51,7 +51,7 @@ nrfutil 8.2.0 … · nrfutil-device 2.19.4 … · SEGGER J-Link V9.60 OK
 
 ### A.2 安裝 nRF Util
 
-工站不需要手動安裝 nRF Util。安裝只用內附的套件檔，程式不讓啟動器連網取得 core；在拔掉網路的工站上實際安裝並燒錄還沒有確認，結果會記在 docs/TESTING.md。正式啟動（沒有 `-dev`）時，程式每次都先檢查專屬安裝目錄，需要時從 `3rd` 裡的套件檔安裝：
+工站不需要手動安裝 nRF Util。安裝只用內附的套件檔，程式不讓啟動器連網取得 core；2026-12-04 在斷開網路卡的 Windows 11 虛擬機上實際安裝並燒錄通過，條件與尚未驗證的環境記在 docs/TESTING.md。正式啟動（沒有 `-dev`）時，程式每次都先檢查專屬安裝目錄，需要時從 `3rd` 裡的套件檔安裝：
 
 - 位置：狀態目錄（記錄檔資料夾 `logs` 的上一層，見 B.2 節「記錄檔」）下的 `nrfutil-home` 資料夾，裡面以固定版本命名的版本目錄，目前是 `core-8.2.0-device-2.19.4`。同一層另有與版本目錄同名、加上 `.ready` 的完成標記，以及程式自己的鎖檔。這些由程式維護，不要手動編輯。
 - 第一次啟動：版本目錄不存在，程式在背景從套件檔安裝 core 與 device 命令，期間畫面顯示「正在安裝 nRF Util…」（B.2 節「啟動行為」第 6 點）。裝好並確認兩個版本之後，最後才寫完成標記。寫完成標記之前，程式先把版本目錄同步到磁碟；Windows 上剛執行過的執行檔可能被防毒短暫佔用，程式會等它放開，最多約 10 秒。
@@ -79,7 +79,7 @@ nrfutil 8.2.0 … · nrfutil-device 2.19.4 … · SEGGER J-Link V9.60 OK
 ### A.3 安裝 SEGGER J-Link Software
 
 1. 下載總覽：[SEGGER J-Link downloads](https://www.segger.com/downloads/jlink/)，接受 SEGGER 授權後下載 **Software and Documentation Pack**。
-2. 版本以 A.1 節所說的 tested 版為準（工站上看 `-check` 的「J-Link 建議版本」一行）（目前 device 2.19.1 與 2.19.4 都對應 V9.24a）；較新版通常可用，異常時再切回 tested 版。
+2. 版本以 A.1 節所說的 tested 版為準（目前 device 2.19.1 與 2.19.4 都對應 V9.24a）。工站上看 `-check` 的「J-Link 建議版本」一行；沒有這一行時以 A.1 節表格寫的版本為準，裝的正好是 tested 版時就不會有這一行。較新版通常可用，異常時再切回 tested 版。
 
 | 平台 | 執行檔（程式自動偵測，不必在 PATH） |
 |------|--------------------------------------|
@@ -129,7 +129,7 @@ J-Link 必須依 A.3 節手動安裝；nRF Util 由程式安裝（A.2 節）。
 - 每一項印一行，開頭是 `[PASS]` 或 `[FAIL]`，接著是項目名稱、全形冒號與細節。
 - nrfutil 或 device 命令沒有就緒時，之後的項目不再檢查，都印成 `[FAIL]`，細節是「無法檢查（nrfutil 未就緒）」。
 - J-Link 一項失敗時，細節是「找不到 J-Link」、「找到多個 J-Link，請只保留一個：」後接各顆的序號，或以「無法列舉 J-Link:」開頭的錯誤原因。
-- device 命令就緒，而且 nrfutil 回報了 device 命令測試過的 J-Link 版本時，多印一行 `[INFO]`，內容是「J-Link 建議版本：」加上該版本（見 A.1 節的 tested 版）。
+- device 命令就緒，而且 nrfutil 回報了 device 命令測試過的 J-Link 版本時，多印一行 `[INFO]`，內容是「J-Link 建議版本：」加上該版本（見 A.1 節的 tested 版）。本機裝的 J-Link 軟體版本與這個版本相同時，nrfutil 不回報它，就沒有這一行；這不是錯誤，與 core 或 device 命令的版本組合無關，這時以 A.1 節表格寫的版本為準。
 - 找得到 J-Link 執行檔、但讀不到 J-Link 軟體版本時，J-Link 軟體一項是 `[FAIL]`，緊接著多印一行 `[INFO]`，內容是「J-Link 執行檔：」加上程式找到的執行檔完整路徑，再加「（來源：PATH）」或「（來源：安裝目錄）」，用來判斷是根本沒有安裝 J-Link 軟體，還是裝了但版本無法辨識。這一行在「J-Link 建議版本」那一行之前。
 - J-Link 連線一項緊接在 J-Link 一行之後，只印一行，沒有項目名稱與冒號，依結果是下列六種之一（五種連線結果，加上略過）：
   - `[PASS] J-Link 可連線，目標有回應`。
@@ -146,7 +146,7 @@ J-Link 必須依 A.3 節手動安裝；nRF Util 由程式安裝（A.2 節）。
 
 `-check` 檢查完就結束：不啟動服務、不開瀏覽器、不載入專案設定檔，也不檢查 `-addr`。正式模式下先有檢查與安裝（上限 3 分鐘，見上方），之後列舉最多等 30 秒。J-Link 連線一步會經 SWD 讀取目標的識別資訊：不重置、不停住目標（2026-12-02 以 nrfutil-device 2.19.1 與 2.19.4 實測）；這個命令的用途只是讀取識別資訊，所以也不寫入目標。沒接板子時預期顯示「目標沒有回應」，經 `-check` 還沒有實機確認。這一步只在恰好一顆 J-Link 時執行，只在 `-check` 做，正常啟動不做。同時指定 `-version` 時只印版本。
 
-序號為虛構例子的輸出範例（目標有回應，結束碼 0）：已經裝好的工站在 `[INFO] nrfutil 來源：` 那一行之後印 `[INFO] nRF Util 安裝目錄：` 一行，接著 nrfutil、nrfutil device、J-Link 軟體各一行 `[PASS]`，一行 `[INFO] J-Link 建議版本`（nrfutil 有回報 device 命令測試過的 J-Link 版本時才有這一行，見上面的說明；2026-12-04 在 Windows 11 虛擬機以 core 8.2.0 加 device 2.19.4 實測沒有這一行），接著 `[PASS] J-Link：000123456789` 與 `[PASS] J-Link 可連線，目標有回應`，最後「檢查通過」。沒接板子時，預期「J-Link 可連線，目標有回應」那一行換成上面的 `[INFO]` 一行，最後仍是「檢查通過」。
+序號為虛構例子的輸出範例（目標有回應，結束碼 0）：已經裝好的工站在 `[INFO] nrfutil 來源：` 那一行之後印 `[INFO] nRF Util 安裝目錄：` 一行，接著 nrfutil、nrfutil device、J-Link 軟體各一行 `[PASS]`，一行 `[INFO] J-Link 建議版本`（nrfutil 有回報 device 命令測試過的 J-Link 版本時才有這一行，見上面的說明。實測都是 device 2.19.4：2026-12-04 在 Windows 11 虛擬機裝的正是 tested 版 V9.24a，沒有這一行；2026-12-03 在 macOS 開發機裝的是較新的 V9.78，有這一行並顯示 V9.24a），接著 `[PASS] J-Link：000123456789` 與 `[PASS] J-Link 可連線，目標有回應`，最後「檢查通過」。沒接板子時，預期「J-Link 可連線，目標有回應」那一行換成上面的 `[INFO]` 一行，最後仍是「檢查通過」。
 
 ### A.5 設定工站採用的 nrfutil（-set-nrfutil）
 

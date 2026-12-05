@@ -34,7 +34,7 @@
 
 | 項目 | 版本 | 用途 |
 |------|------|------|
-| [nRF Util](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) core 與 device 命令 | core **8.2.0** · device **2.19.4**，由程式固定並從內附的套件檔安裝。這個組合在 Windows 11 測試機以經網路安裝的方式燒錄通過；從套件檔安裝的 device 命令還沒有實際燒錄過，macOS 上也還沒有以這個組合燒錄過（見 docs/INSTALL-AND-RUN.md 的 A.1 節） | 列舉與燒錄 |
+| [nRF Util](https://www.nordicsemi.com/Products/Development-tools/nRF-Util) core 與 device 命令 | core **8.2.0** · device **2.19.4**，由程式固定並從內附的套件檔安裝。這個組合在 Windows 11 測試機以經網路安裝的方式燒錄通過；從套件檔安裝的 device 命令 2026-12-04 在斷開網路卡的 Windows 11 虛擬機燒錄通過；macOS 上還沒有以這個組合燒錄過（見 docs/INSTALL-AND-RUN.md 的 A.1 節） | 列舉與燒錄 |
 | [SEGGER J-Link Software](https://www.segger.com/downloads/jlink/) | **依 nrfutil 報的 tested 版**（device 2.19.1 與 2.19.4 都對應 **V9.24a**；取法見下節，勿以某台機器現裝版為準） | probe 驅動；`JLinkExe` / `JLink` 在 `PATH` |
 | USB **剛好一顆** J-Link | — | 0 顆或多顆都會在燒錄時報錯 |
 
@@ -73,7 +73,7 @@ nrfutil 是分層的：`3rd/` 下的啟動器負責安裝與呼叫 nRF Util core
 |------|----------|----------------|------|
 | nRF Util core | 8.2.0 | `-check` 的 nrfutil 一項 | 由啟動器安裝與呼叫；負責安裝各個命令，不碰 probe |
 | nrfutil device | 2.19.4 | `-check` 的 nrfutil device 一項 | 載入 J-Link DLL、真正燒錄 |
-| J-Link（tested） | V9.24a | `-check` 的「J-Link 建議版本」一行 | device 命令**被測試對應**的 SEGGER 版 |
+| J-Link（tested） | V9.24a | `-check` 的「J-Link 建議版本」一行（沒有這一行時以本表為準） | device 命令**被測試對應**的 SEGGER 版 |
 
 **J-Link 該裝哪版：以 nrfutil 官方輸出報的 tested 版為準，不是某台機器剛好裝的版本。** 這個版本綁在 device 命令上，升 device 後可能改變。工程人員在開發機上要以腳本取得時，可以直接查詢 nrfutil（這樣執行的 nrfutil 使用共用安裝目錄或自己設的 `NRFUTIL_HOME`，不是程式的專屬安裝目錄）：
 
