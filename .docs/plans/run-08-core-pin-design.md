@@ -499,7 +499,7 @@ macOS arm64（本機隔離目錄）與 Windows Server x64（GitHub 代管 runner
 8. 安裝進行中再雙擊啟動一次 GUI 版：第二個行程等待並印說明行，之後就緒或被單一實例的檢查攔下，沒有重複安裝。
 9. `-check` 安裝進行中按 Ctrl+C，以及 GUI 版安裝進行中關閉 app 視窗：程式立刻結束、沒有留下 nrfutil 子行程，下次啟動收斂到就緒。
 10. 兩個 `-no-browser` 實例同時第一次啟動；一個實例燒錄中執行 `-check`。
-11. macOS：從下載的 zip（帶隔離屬性）解壓，第一次啟動安裝並燒錄一次。
+11. macOS：從下載的 zip（帶隔離屬性）解壓，第一次啟動安裝並燒錄一次。2026-12-05 已做的部分（main c7b104d 的 zip，macOS arm64，Gatekeeper 啟用）：解壓後執行檔、`3rd` 的 nrfutil 與兩個套件檔都帶隔離屬性，從命令列以 `-no-browser` 啟動沒有被擋，從套件檔裝到 core 8.2.0 加 device 2.19.4，裝進去的 nrfutil 沒有隔離屬性，燒 R、L 各一次成功；細節記在 docs/TESTING.md。限制：隔離屬性是以 xattr 手動加在 zip 上的，不是真的下載；從 Finder 雙擊沒有測。
 12. 以 Nordic 安裝程式附的 nrfutil 執行 `-set-nrfutil`，在全新的帳號上確認它同樣遵守兩個環境變數。
 
 ## 8. PR 拆分
