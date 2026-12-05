@@ -75,7 +75,7 @@ func newInstallFixture(t *testing.T) *installFixture {
 		removeAttempts: 3,
 		removeDelay:    time.Millisecond,
 		syncTree:       syncNRFUtilTree,
-		syncAttempts:   3,
+		syncWait:       200 * time.Millisecond,
 		syncDelay:      time.Millisecond,
 	}
 	return f
@@ -880,10 +880,12 @@ func TestNRFUtilInstallCanceledBeforeMarkerWritesNone(t *testing.T) {
 
 func TestNRFUtilInstallSyncRetriesUntilFileIsReleased(t *testing.T) {
 	f := newInstallFixture(t)
+	f.opts.syncWait = time.Minute
+	const failures = 3
 	calls := 0
 	f.opts.syncTree = func(dir string) error {
 		calls++
-		if calls < f.opts.syncAttempts {
+		if calls <= failures {
 			return errors.New("being used by another process")
 		}
 		return syncNRFUtilTree(dir)
@@ -895,11 +897,11 @@ func TestNRFUtilInstallSyncRetriesUntilFileIsReleased(t *testing.T) {
 	if !pathExists(f.marker()) {
 		t.Fatalf("completion marker %s missing", f.marker())
 	}
-	if calls != f.opts.syncAttempts {
-		t.Fatalf("sync calls = %d, want %d", calls, f.opts.syncAttempts)
+	if calls != failures+1 {
+		t.Fatalf("sync calls = %d, want %d", calls, failures+1)
 	}
 	log := f.log.String()
-	success := fmt.Sprintf("磁碟同步在第 %d 次嘗試成功", f.opts.syncAttempts)
+	success := fmt.Sprintf("磁碟同步在第 %d 次嘗試成功", failures+1)
 	if strings.Count(log, success) != 1 || strings.Count(log, "磁碟同步在第") != 1 || !strings.Contains(log, "；最後一次被擋：being used by another process") || strings.Contains(log, "無法把") {
 		t.Fatalf("log = %q", log)
 	}
@@ -932,7 +934,7 @@ func TestNRFUtilInstallSyncFirstTrySuccessLogsNoSyncLine(t *testing.T) {
 	}
 }
 
-func TestNRFUtilInstallSyncGivesUpAfterAttempts(t *testing.T) {
+func TestNRFUtilInstallSyncGivesUpAfterWait(t *testing.T) {
 	f := newInstallFixture(t)
 	calls := 0
 	f.opts.syncTree = func(string) error {
@@ -942,11 +944,11 @@ func TestNRFUtilInstallSyncGivesUpAfterAttempts(t *testing.T) {
 	result := f.run()
 	assertFailure(t, result, nrfutilFailInstall, nrfutilInstallFailedText)
 	assertNoMarker(t, f)
-	if calls != f.opts.syncAttempts {
-		t.Fatalf("sync calls = %d, want %d", calls, f.opts.syncAttempts)
+	if calls <= 1 {
+		t.Fatalf("sync calls = %d, want more than 1", calls)
 	}
 	log := f.log.String()
-	if !strings.Contains(log, fmt.Sprintf("(attempt %d)", f.opts.syncAttempts)) || strings.Count(log, "同步到磁碟") != 1 || !strings.Contains(log, fmt.Sprintf("（嘗試 %d 次，共", f.opts.syncAttempts)) {
+	if !strings.Contains(log, fmt.Sprintf("(attempt %d)", calls)) || strings.Count(log, "同步到磁碟") != 1 || !strings.Contains(log, fmt.Sprintf("（嘗試 %d 次，共", calls)) || !strings.Contains(log, nrfutilInstallResultPrefix+"失敗") || strings.Contains(log, "已中止") {
 		t.Fatalf("log = %q", log)
 	}
 }

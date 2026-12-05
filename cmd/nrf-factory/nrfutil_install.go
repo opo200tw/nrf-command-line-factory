@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,12 +44,13 @@ const (
 	// Windows for a moment after it is gone.
 	nrfutilRemoveAttempts = 10
 	nrfutilRemoveDelay    = 300 * time.Millisecond
-	// Windows 11 VM with Defender real-time protection (2026-12-04): a freshly
-	// installed nrfutil-device.exe could not be opened for writing for 38 to
-	// 111 ms after its first run ended. The limit is wider because another
-	// antivirus or a slower machine can hold it longer.
-	nrfutilSyncAttempts = 40
-	nrfutilSyncDelay    = 250 * time.Millisecond
+	// Windows 11 VM with Defender real-time protection (2026-12-05, issue 138):
+	// a freshly unpacked nrfutil-device.exe stayed locked up to 9.0 s before
+	// its first run and up to 6.6 s after it, and one install failed after
+	// more than 10 s. Attempts walk the whole directory and their own time
+	// varies, so the limit is a duration.
+	nrfutilSyncWait  = 60 * time.Second
+	nrfutilSyncDelay = 250 * time.Millisecond
 )
 
 const (
@@ -519,7 +521,7 @@ type nrfutilInstallOptions struct {
 	syncTree       func(string) error
 	removeAttempts int
 	removeDelay    time.Duration
-	syncAttempts   int
+	syncWait       time.Duration
 	syncDelay      time.Duration
 }
 
@@ -542,7 +544,7 @@ func defaultNRFUtilInstallOptions(command string, corePackageSHA256, devicePacka
 		syncTree:            syncNRFUtilTree,
 		removeAttempts:      nrfutilRemoveAttempts,
 		removeDelay:         nrfutilRemoveDelay,
-		syncAttempts:        nrfutilSyncAttempts,
+		syncWait:            nrfutilSyncWait,
 		syncDelay:           nrfutilSyncDelay,
 	}
 }
@@ -762,7 +764,8 @@ func (o nrfutilInstallOptions) install(ctx context.Context, home, markerPath str
 	syncTries := 0
 	var syncLastErr error
 	syncStart := time.Now()
-	syncErr := retryNRFUtil(ctx, o.syncAttempts, o.syncDelay, func() error {
+	syncCtx, cancelSync := context.WithTimeout(ctx, o.syncWait)
+	syncErr := retryNRFUtil(syncCtx, math.MaxInt, o.syncDelay, func() error {
 		err := o.syncTree(home)
 		syncTries++
 		if err != nil {
@@ -770,6 +773,7 @@ func (o nrfutilInstallOptions) install(ctx context.Context, home, markerPath str
 		}
 		return err
 	})
+	cancelSync()
 	syncElapsed := time.Since(syncStart).Seconds()
 	if syncErr != nil {
 		o.logf("%s", logSafe(fmt.Sprintf("無法把 %s 同步到磁碟：%s（嘗試 %d 次，共 %.1f 秒）", home, syncErr.Error(), syncTries, syncElapsed)))
