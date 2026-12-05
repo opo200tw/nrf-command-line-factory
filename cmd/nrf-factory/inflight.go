@@ -121,7 +121,7 @@ func (m *inflightMarker) release() {
 }
 
 // Logoff and shutdown end nrfutil before the program hears of it: on a Windows
-// 11 VM on 2026-12-05 the failed result came 0.6 s (logoff) and 1.8 s
+// 11 VM on 2026-12-05 the failed result came 1.8 s (logoff) and 0.6 s
 // (shutdown) before the termination signal, one run each.
 const failedMarkerHold = 10 * time.Second
 
