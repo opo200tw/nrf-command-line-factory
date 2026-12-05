@@ -217,7 +217,7 @@ test.describe("serial rework, rework cancel and abandon", () => {
     await expect(page.locator("#serialRework")).toHaveText("重工進行中：舊號 50，新號 121；新號 L 已完成、R 尚未完成");
     await expect(page.locator("#reworkOldStatus")).toHaveText("舊號 50 已作廢");
     await expect(page.locator("#reworkGuide")).toHaveText(
-      "重工進行中只能燒這一副的板子，L、R 都燒成新號 121；放上別的板子會被擋下，要燒別的板子請先完成或取消這個重工。",
+      "重工進行中只能燒這一副的板子，L、R 都燒成新號 121；請不要放上別的板子：晶片上讀得到別的流水號的板子會被擋下，空白板或讀不到紀錄的板子可能被燒成新號。要燒別的板子請先完成或取消這個重工。",
     );
     await expect(page.locator("#reworkCancelButton")).toBeEnabled();
     await expect(page.locator("#reworkCancelButton")).toHaveText("取消重工");

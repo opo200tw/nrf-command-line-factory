@@ -117,7 +117,7 @@ make package    # 先跑 make check-3rd 與 make dist，另外把各平台打包
 | `nrf-factory-windows-amd64-console.exe` | Windows 10/11 x64 主控台版：除錯與 `-check`、`-version` 等命令列用途 |
 | `nrf-factory-darwin-arm64` | macOS Apple Silicon |
 
-`make package` 會為每個平台產出 `dist/nrf-factory-<version>-<os>-<arch>.zip`（內含 `dist/` 執行檔、`3rd/` 的 nrfutil 執行檔（launcher）、該平台的 core 與 device 套件檔（目前程式還不使用）與 `3rd/MANIFEST.json`、`3rd/NOTICE`、`CHANGELOG.md`、`docs/INSTALL-AND-RUN.md`、`docs/PROJECT-PROFILES.md`、`examples/project.example.json`；Windows zip 內有 GUI 版與主控台版兩個執行檔），以及對應的 `dist/SHA256SUMS`。`make check-subsystem` 檢查 `dist/` 裡現有兩個 Windows 執行檔的 PE subsystem（GUI 版為 Windows GUI、主控台版為 Windows CUI），本身不建置，要在 `make dist` 或 `make package` 之後執行；CI 的 build-test 與 Release workflow 都會跑這一步。
+`make package` 會為每個平台產出 `dist/nrf-factory-<version>-<os>-<arch>.zip`（內含 `dist/` 執行檔、`3rd/` 的 nrfutil 執行檔（launcher）、該平台的 core 與 device 套件檔（目前程式還不使用）與 `3rd/MANIFEST.json`、`3rd/NOTICE`、`CHANGELOG.md`、`docs/INSTALL-AND-RUN.md`、`docs/PROJECT-PROFILES.md`、`examples/project.example.json`、`examples/project.identity.example.json`；Windows zip 內有 GUI 版與主控台版兩個執行檔），以及對應的 `dist/SHA256SUMS`。`make check-subsystem` 檢查 `dist/` 裡現有兩個 Windows 執行檔的 PE subsystem（GUI 版為 Windows GUI、主控台版為 Windows CUI），本身不建置，要在 `make dist` 或 `make package` 之後執行；CI 的 build-test 與 Release workflow 都會跑這一步。
 
 建置會用 `-ldflags -X` 把版本注入執行檔（`main.version` / `main.commit` / `main.date`），版本字串取自 `git describe --tags --always --dirty`；執行 `<binary> -version` 會印出目前版本。Windows GUI 版另外以 `-H windowsgui` 連結，主控台版與 macOS 版不帶這一項。程式在 Windows 上啟動時讀自己執行檔 PE 檔頭的 subsystem 判斷是不是 GUI 版，與 `make check-subsystem` 檢查的是同一個欄位，不另外以連結參數標記。
 
@@ -226,7 +226,7 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 
 ### 多專案（專案設定檔）
 
-同一個程式可以服務多個韌體專案：專案根目錄下每個專案一個資料夾與一份 `project.json`，畫面在專案超過一個時顯示專案切換列，L/R 成功計數依專案分開。專案設定檔也可以為專案加上從 `.hex` 內容判定 L/R 的規則、版本號顯示與整片抹除。專案根目錄用 `-projects` 指定，未指定時依序找執行檔旁與上一層的 `sample` 資料夾；都沒有時行為與 1.0 相同。
+同一個程式可以服務多個韌體專案：專案根目錄下每個專案一個資料夾與一份 `project.json`，畫面在專案超過一個時顯示專案切換列，L/R 成功計數依專案分開。專案設定檔也可以為專案加上從 `.hex` 內容判定 L/R 的規則、版本號顯示與整片抹除，以及裝置識別設定（`identity`）：有這項設定的專案只接受共用檔，由程式在燒錄時配號、把裝置識別紀錄併進映像再燒，燒完讀回確認。專案根目錄用 `-projects` 指定，未指定時依序找執行檔旁與上一層的 `sample` 資料夾；都沒有時行為與 1.0 相同。
 
 資料夾結構、欄位、各種判定結果的訊息、警告訊息與驗證步驟見 [docs/PROJECT-PROFILES.md](docs/PROJECT-PROFILES.md)；release zip 內也附了這份文件。
 
@@ -246,6 +246,8 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 
 燒錄中會鎖定檔案選擇、側別、專案切換與清除；不可並行第二筆。nrfutil 燒錄時不輸出進度，燒錄中的按鈕顯示已經過的秒數，等滿 30 秒與到逾時上限的八成時各在 log 提示一次。
 
+有裝置識別設定的專案由程式配號，畫面多出「流水號」與「成對核對」兩個區塊。第一次使用先在「流水號」區塊設定起始流水號，之後只選共用檔燒錄；燒錄按鈕上的「預定流水號」只是預定值，燒錄前程式先讀晶片上的裝置識別紀錄，已有這一側的號就沿用，實際用的號以燒錄軌跡為準。燒完讀回相符並寫進配號紀錄才算成功；沒有得到結果的那一號保留成尚未確認的那一筆，放回同一片重燒，或在板子報廢時放棄這一筆。要換號時用「開始重工」，L 與 R 是否成對用「核對」與「下載 CSV」檢查。各步驟、確認內容的意思、被擋下的情況與訊息見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) B.3 節的「有裝置識別設定的專案」各段與 B.4 節。
+
 ### 燒錄時程式實際做的事
 
 1. 專案設有側別或版本規則時，先解析 `.hex`：側別判定不成功或與所選側別不符就拒絕燒錄；版本只寫進燒錄軌跡，不影響燒錄。
@@ -256,6 +258,8 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
    - `verify=VERIFY_READ`
    - `reset=RESET_SYSTEM`
 5. 逾時上限 5 分鐘（含整片抹除）；上傳上限 64 MiB。
+
+專案有裝置識別設定時，第 4 步前後各多一次讀取：在任何抹除之前以 `nrfutil device read` 讀晶片上的裝置識別紀錄，決定沿用、配號或擋下；第 4 步燒的是把裝置識別紀錄併進共用檔的暫存映像；燒完以同一顆 J-Link 讀回比對，相符並寫進配號紀錄才算成功。讀取、燒錄與讀回共用同一個 5 分鐘的逾時上限。
 
 `erase` 為 `all` 的專案遇到已啟用讀取保護的晶片，會直接抹除並燒錄，不會停下來。燒錄以連不上 J-Link 與讀取保護以外的方式失敗時（包含逾時與強制停止），訊息結尾會加上「目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄；重燒若仍失敗，可能需要由工程人員執行 nrfutil device recover」。各情況的訊息、改成單一步驟的原因與尚未實機確認的項目，見 [docs/PROJECT-PROFILES.md](docs/PROJECT-PROFILES.md) 的「erase 怎麼選」。
 

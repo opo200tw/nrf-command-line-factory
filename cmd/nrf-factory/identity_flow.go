@@ -136,10 +136,12 @@ func (a *app) attachSerials(state string, stateErr error, out io.Writer) {
 		return
 	}
 	book := &serialBook{projects: make(map[string]*serialProject, len(targets))}
-	problems := make(map[string]string, len(targets))
+	problems := serialCaseCollisions(targets)
 	if stateErr != nil {
 		for _, p := range targets {
-			problems[p.id] = "無法取得狀態目錄，有裝置識別設定的專案不能燒錄：" + stateErr.Error()
+			if problems[p.id] == "" {
+				problems[p.id] = "無法取得狀態目錄，有裝置識別設定的專案不能燒錄：" + stateErr.Error()
+			}
 		}
 	} else {
 		dir := filepath.Join(state, serialsDirName)
@@ -148,7 +150,9 @@ func (a *app) attachSerials(state string, stateErr error, out io.Writer) {
 		}
 		usable := false
 		for _, p := range targets {
-			problems[p.id] = serialPathProblem(serialPathOS, dir, p.id)
+			if problems[p.id] == "" {
+				problems[p.id] = serialPathProblem(serialPathOS, dir, p.id)
+			}
 			usable = usable || problems[p.id] == ""
 		}
 		problem := ""
@@ -182,6 +186,28 @@ func (a *app) attachSerials(state string, stateErr error, out io.Writer) {
 	a.mu.Lock()
 	a.serials = book
 	a.mu.Unlock()
+}
+
+// Ledger files are named by project id, and Windows and macOS file systems
+// are usually case-insensitive, so ids differing only in case would share one
+// ledger file and the later save would overwrite the other's serials.
+func serialCaseCollisions(targets []project) map[string]string {
+	groups := make(map[string][]string, len(targets))
+	for _, p := range targets {
+		key := strings.ToLower(p.id)
+		groups[key] = append(groups[key], p.id)
+	}
+	problems := make(map[string]string, len(targets))
+	for _, ids := range groups {
+		if len(ids) < 2 {
+			continue
+		}
+		message := "專案 id " + strings.Join(ids, "、") + " 只差在大小寫，在不分大小寫的磁碟上會共用同一份配號紀錄檔，這些專案都不能燒錄；請工程人員把專案資料夾改成不只差在大小寫的名稱"
+		for _, id := range ids {
+			problems[id] = message
+		}
+	}
+	return problems
 }
 
 func (a *app) serialProject(projectID string) *serialProject {

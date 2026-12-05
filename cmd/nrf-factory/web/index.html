@@ -752,7 +752,7 @@
               <button id="reworkCancelButton" class="secondary" type="button">取消重工</button>
             </div>
             <div id="serialPendingBlock" hidden>
-              <p>尚未確認的那一筆（這一號不會配給別的板子）</p>
+              <p>尚未確認的那一筆（請把同一片放回去重燒；換別的板子燒這一側可能用到同一號）</p>
               <ul id="serialPending"></ul>
             </div>
             <div id="serialAbandon" class="serial-abandon" hidden>
@@ -1241,7 +1241,7 @@
         : rework.doneL || rework.doneR ? `舊號 ${rework.old} 已作廢`
         : `新號任一側燒錄成功後，舊號 ${rework.old} 就是作廢的號`;
       reworkGuide.textContent = rework
-        ? `重工進行中只能燒這一副的板子，L、R 都燒成新號 ${rework.new}；放上別的板子會被擋下，要燒別的板子請先完成或取消這個重工。`
+        ? `重工進行中只能燒這一副的板子，L、R 都燒成新號 ${rework.new}；請不要放上別的板子：晶片上讀得到別的流水號的板子會被擋下，空白板或讀不到紀錄的板子可能被燒成新號。要燒別的板子請先完成或取消這個重工。`
         : "";
 
       const pending = Array.isArray(serials.pending) ? serials.pending : [];

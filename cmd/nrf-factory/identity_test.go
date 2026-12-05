@@ -6,6 +6,10 @@ import (
 	"encoding/json"
 	"hash/crc32"
 	"math/rand"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -216,7 +220,20 @@ func TestParseIdentityRejects(t *testing.T) {
 		{name: "not an object", raw: json.RawMessage(`"0x000FE000"`), reason: identityInvalid},
 		{name: "unknown field", edit: func(m map[string]any) { m["extra"] = 1 }, reason: identityInvalid},
 		{name: "unknown nested field", edit: func(m map[string]any) { identitySub(m, "checksum")["reflect"] = true }, reason: identityInvalid},
-		{name: "fractional offset", edit: func(m map[string]any) { identitySub(m, "serial")["offset"] = 6.5 }, reason: identityInvalid},
+		{name: "fractional offset", edit: func(m map[string]any) { identitySub(m, "serial")["offset"] = 6.5 }, reason: identityTypeBad("serial.offset")},
+		{name: "unknown key under cover", edit: func(m map[string]any) { identitySub(identitySub(m, "checksum"), "cover")["end"] = 18 }, reason: identityInvalid},
+		{name: "address in upper case", edit: func(m map[string]any) { m["ADDRESS"] = m["address"]; delete(m, "address") }, reason: identityInvalid},
+		{name: "serial key with a folding character", edit: func(m map[string]any) { m["ſerial"] = m["serial"]; delete(m, "serial") }, reason: identityInvalid},
+		{name: "serial field in another case", edit: func(m map[string]any) { s := identitySub(m, "serial"); s["Offset"] = s["offset"]; delete(s, "offset") }, reason: identityInvalid},
+		{name: "sideField field in another case", edit: func(m map[string]any) { s := identitySub(m, "sideField"); s["LEFT"] = s["left"]; delete(s, "left") }, reason: identityInvalid},
+		{name: "checksum field in another case", edit: func(m map[string]any) { c := identitySub(m, "checksum"); c["refIn"] = c["refin"]; delete(c, "refin") }, reason: identityInvalid},
+		{name: "cover field with a folding character", edit: func(m map[string]any) {
+			c := identitySub(identitySub(m, "checksum"), "cover")
+			c["offſet"] = c["offset"]
+			delete(c, "offset")
+		}, reason: identityInvalid},
+		{name: "checksum key with the Kelvin sign", edit: func(m map[string]any) { m["checKsum"] = m["checksum"]; delete(m, "checksum") }, reason: identityInvalid},
+		{name: "sideField of the wrong type", edit: func(m map[string]any) { m["sideField"] = "01" }, reason: identityTypeBad("sideField")},
 		{name: "no side rules", noSide: true, reason: identityNeedsSide},
 
 		{name: "address missing", edit: func(m map[string]any) { delete(m, "address") }, reason: "identity 缺少 address"},
@@ -632,14 +649,78 @@ func TestCRCMatchesLongDivision(t *testing.T) {
 	}
 }
 
-func TestLoadProjectsStillSkipsIdentity(t *testing.T) {
+const identityProfileSide = `"side":{"rules":[{"type":"text","left":"SIDE=L","right":"SIDE=R"}]}`
+
+func identityProfile(name, identity string) string {
+	return `{"schema":1,"name":"` + name + `",` + identityProfileSide + `,"identity":` + identity + `}`
+}
+
+func TestLoadProjectsReadsIdentity(t *testing.T) {
 	root := t.TempDir()
-	writeProject(t, root, "demo-earbud", `{"schema":1,"name":"Demo","side":{"rules":[{"type":"text","left":"L","right":"R"}]},"identity":`+string(identityJSON(t, nil))+`}`)
+	writeProject(t, root, "demo-earbud", identityProfile("Demo", string(identityJSON(t, nil))))
+	writeProject(t, root, "null-identity", identityProfile("Null", "null"))
 	projects, warnings := loadProjects(root)
-	if len(projects) != 0 {
-		t.Fatalf("projects = %+v, want none", projects)
+	if len(warnings) != 0 || len(projects) != 2 {
+		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "含有未知的欄位") {
-		t.Fatalf("warnings = %q, want one 含有未知的欄位", warnings)
+	if got, want := projects[0].identity, mustDemoSpec(t); got == nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("identity = %+v, want %+v", got, want)
+	}
+	if projects[1].id != "null-identity" || projects[1].identity != nil {
+		t.Errorf("null identity loaded as %+v", projects[1])
+	}
+}
+
+func TestLoadProjectsIdentityExampleProfile(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "examples", "project.identity.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeProject(t, root, "example", string(data))
+	projects, warnings := loadProjects(root)
+	if len(warnings) != 0 || len(projects) != 1 || projects[0].identity == nil || len(projects[0].side) != 1 {
+		t.Fatalf("projects = %+v, warnings = %q", projects, warnings)
+	}
+	spec := projects[0].identity
+	if spec.address != 0x000FE000 || len(spec.template) != 20 || spec.serialMax() != 1<<24-1 {
+		t.Errorf("identity = %+v", spec)
+	}
+}
+
+func TestLoadProjectsSkipsInvalidIdentity(t *testing.T) {
+	withEdit := func(edit func(m map[string]any)) string { return string(identityJSON(t, edit)) }
+	cases := []struct {
+		id      string
+		content string
+		reason  string
+	}{
+		{"no-side", `{"schema":1,"name":"NoSide","identity":` + withEdit(nil) + `}`, identityNeedsSide},
+		{"not-object", identityProfile("Str", `"0x000FE000"`), identityInvalid},
+		{"dup-key", identityProfile("Dup", strings.Replace(withEdit(nil), `"address":`, `"Address":"0x000FE000","address":`, 1)), "含有重複的欄位"},
+		{"case-key", identityProfile("Case", withEdit(func(m map[string]any) {
+			s := identitySub(m, "serial")
+			s["Encoding"] = s["encoding"]
+			delete(s, "encoding")
+		})), identityInvalid},
+		{"wrong-type", identityProfile("Typed", withEdit(func(m map[string]any) { identitySub(m, "serial")["offset"] = "6" })), identityTypeBad("serial.offset")},
+		{"parse-reason", identityProfile("Template", withEdit(withTemplate(func(b []byte) { b[18] ^= 0xFF }))), identityTemplateCRCBad},
+	}
+	root := t.TempDir()
+	writeProject(t, root, "good", identityProfile("Good", withEdit(nil)))
+	for _, c := range cases {
+		writeProject(t, root, c.id, c.content)
+	}
+	projects, warnings := loadProjects(root)
+	if len(projects) != 1 || projects[0].id != "good" || projects[0].identity == nil {
+		t.Fatalf("projects = %+v", projects)
+	}
+	if len(warnings) != len(cases) {
+		t.Fatalf("got %d warnings, want %d: %q", len(warnings), len(cases), warnings)
+	}
+	for _, c := range cases {
+		if want := projectWarning(c.id, c.reason); !slices.Contains(warnings, want) {
+			t.Errorf("no warning %q in %q", want, warnings)
+		}
 	}
 }

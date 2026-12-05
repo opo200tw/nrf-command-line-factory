@@ -62,11 +62,12 @@ const (
 // top-level key is rejected: a misspelled side, or one this build does not know,
 // would otherwise load the project with no side protection.
 type projectFile struct {
-	Schema  int             `json:"schema"`
-	Name    string          `json:"name"`
-	Side    json.RawMessage `json:"side"`
-	Version json.RawMessage `json:"version"`
-	Erase   json.RawMessage `json:"erase"`
+	Schema   int             `json:"schema"`
+	Name     string          `json:"name"`
+	Side     json.RawMessage `json:"side"`
+	Version  json.RawMessage `json:"version"`
+	Erase    json.RawMessage `json:"erase"`
+	Identity json.RawMessage `json:"identity"`
 }
 
 type versionFile struct {
@@ -187,7 +188,11 @@ func loadProject(dir, id string) (project, string, bool) {
 	if !ok {
 		return project{}, projectWarning(id, "erase 只能是 ranges 或 all"), false
 	}
-	return project{id: id, name: name, side: rules, version: patterns, eraseAll: all}, "", true
+	spec, reason := parseIdentity(profile.Identity, len(rules) > 0)
+	if reason != "" {
+		return project{}, projectWarning(id, reason), false
+	}
+	return project{id: id, name: name, side: rules, version: patterns, eraseAll: all, identity: spec}, "", true
 }
 
 func parseErasePolicy(raw json.RawMessage) (all, ok bool) {
@@ -311,7 +316,7 @@ func onlyKnownProjectKeys(data []byte) (ok, duplicate bool) {
 			return false, false
 		}
 		switch key {
-		case "schema", "name", "side", "version", "erase":
+		case "schema", "name", "side", "version", "erase", "identity":
 		default:
 			return false, false
 		}
