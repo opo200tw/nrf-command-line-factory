@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -79,10 +80,22 @@ func nextStartNotices(t *testing.T, application *app) []string {
 	return scanUntilEmpty(t, application.inflightDir)
 }
 
-func checkNotice(t *testing.T, notices []string, side, firmware string) {
+const (
+	cutOffNoticeLead      = "上次有一筆燒錄沒有得到結果（"
+	failedWriteNoticeLead = "上次有一筆燒錄執行過寫入命令但沒有成功，程式隨後停止（"
+)
+
+// checkNotice wants one notice naming side and firmware: the failed-write
+// notice when failedWrite is set, otherwise the cut-off one.
+func checkNotice(t *testing.T, notices []string, side, firmware string, failedWrite bool) {
 	t.Helper()
-	if len(notices) != 1 || !strings.Contains(notices[0], side+" 側") || !strings.Contains(notices[0], firmware) {
-		t.Errorf("notices at the next start = %q, want one naming %s 側 and %s", notices, side, firmware)
+	lead, end := cutOffNoticeLead, inflightNoticeEnd
+	if failedWrite {
+		lead, end = failedWriteNoticeLead, inflightFailedEnd
+	}
+	if len(notices) != 1 || !strings.HasPrefix(notices[0], lead) || !strings.HasSuffix(notices[0], "）"+end) ||
+		!strings.Contains(notices[0], side+" 側") || !strings.Contains(notices[0], firmware) {
+		t.Errorf("notices at the next start = %q, want one starting %q, ending %q and naming %s 側 and %s", notices, lead, end, side, firmware)
 	}
 }
 
@@ -166,8 +179,41 @@ func TestFailureThenStopKeepsInflightMarker(t *testing.T) {
 			r := s.begin(t, application, s.limits)
 			r.finish(t, 0, s.output)
 			checkMarkerOutlivesHold(t, application)
-			checkNotice(t, nextStartNotices(t, application), "R", "demo-right.hex")
+			checkNotice(t, nextStartNotices(t, application), "R", "demo-right.hex", true)
 		})
+	}
+}
+
+// A marker kept by the failed-write hold names the failure at the next start,
+// not a flash cut off while it ran.
+func TestFailedWriteMarkerGetsFailedWriteNotice(t *testing.T) {
+	application := newHoldApp(t, failingProgramRunner(nil, nil))
+	application.held.period = time.Hour
+	flashToFailure(t, application)
+	application.held.keep()
+	notices := nextStartNotices(t, application)
+	if len(notices) != 1 ||
+		!strings.HasPrefix(notices[0], "上次有一筆燒錄執行過寫入命令但沒有成功，程式隨後停止（R 側、demo-right.hex、") ||
+		!strings.HasSuffix(notices[0], "）：目標的內容不確定，請重新燒錄那一片確認") {
+		t.Errorf("notices at the next start = %q, want the failed-write notice", notices)
+	}
+}
+
+func TestFailedWriteMarkerRewriteFailureIsReported(t *testing.T) {
+	application := newHoldApp(t, nil)
+	application.held.period = time.Hour
+	var console bytes.Buffer
+	application.console = &console
+	marker, err := writeInflightMarker(application.inflightDir, testInflightRecord(), os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = marker.file.Close()
+	if !application.endFailedFlash(marker, true) {
+		t.Error("marker not handed to the hold")
+	}
+	if !strings.HasPrefix(console.String(), "無法更新未確認燒錄標記，標記照常保留：") {
+		t.Errorf("console = %q, want the rewrite failure reported", console.String())
 	}
 }
 
@@ -220,7 +266,7 @@ func TestForcedStopKeepsInflightMarker(t *testing.T) {
 		t.Errorf("final seen = %v, marker gone at it = %v, body = %s; want the forced failure sent with the marker kept", recorder.finalSeen, recorder.goneWhenFinal, recorder.Body.String())
 	}
 	checkMarkerOutlivesHold(t, application)
-	checkNotice(t, nextStartNotices(t, application), "R", "demo-right.hex")
+	checkNotice(t, nextStartNotices(t, application), "R", "demo-right.hex", false)
 }
 
 func waitKept(t *testing.T, application *app) {
@@ -282,7 +328,7 @@ func TestTermThenFailureKeepsInflightMarker(t *testing.T) {
 				if aborted(application) {
 					t.Error("abortOperations called")
 				}
-				checkNotice(t, nextStartNotices(t, application), "R", "demo-right.hex")
+				checkNotice(t, nextStartNotices(t, application), "R", "demo-right.hex", false)
 			})
 		}
 	}
@@ -372,7 +418,7 @@ func TestIdentityFailureThenTermInflightMarker(t *testing.T) {
 		r := startRunStopLimits(t, e.app, nil, nil, closeGraceLimits(time.Minute))
 		r.send(t, syscall.SIGTERM)
 		r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
-		checkNotice(t, nextStartNotices(t, e.app), "L", "shared.hex")
+		checkNotice(t, nextStartNotices(t, e.app), "L", "shared.hex", true)
 	})
 
 	t.Run("stopped before the program step", func(t *testing.T) {
@@ -603,6 +649,6 @@ func TestNewFlashReleasesHeldMarker(t *testing.T) {
 		close(closed)
 		r := startRunStopLimits(t, application, closed, nil, closeGraceLimits(time.Minute))
 		r.finish(t, 0, "app 視窗已關閉，停止服務\n")
-		checkNotice(t, nextStartNotices(t, application), "L", "second.hex")
+		checkNotice(t, nextStartNotices(t, application), "L", "second.hex", true)
 	})
 }

@@ -20,6 +20,7 @@ const (
 	inflightTimeFmt   = "2006-01-02 15:04:05"
 	inflightNoticeEnd = "：程式在燒錄中被結束，目標可能已經寫完也可能沒有，請重新燒錄那一片確認"
 	inflightBareNote  = "上次有一筆燒錄沒有得到結果：程式在燒錄中被結束，請重新燒錄那一片確認"
+	inflightFailedEnd = "：目標的內容不確定，請重新燒錄那一片確認"
 )
 
 // A temporary or claim file lives for milliseconds; one this old was left by a
@@ -41,6 +42,8 @@ type inflightRecord struct {
 	Firmware string    `json:"firmware"`
 	Started  time.Time `json:"started"`
 	Done     bool      `json:"done,omitempty"`
+	// Markers from older versions lack it and keep the older notice.
+	WriteFailed bool `json:"writeFailed,omitempty"`
 }
 
 var inflightDoneContent = []byte(`{"done":true}`)
@@ -51,9 +54,10 @@ func inflightDone(data []byte) bool {
 }
 
 type inflightMarker struct {
-	file *os.File
-	path string
-	once sync.Once
+	file   *os.File
+	path   string
+	record inflightRecord
+	once   sync.Once
 }
 
 func inflightName(pid int, started time.Time) string {
@@ -110,7 +114,26 @@ func writeInflightMarker(dir string, record inflightRecord, pid int) (*inflightM
 	if err != nil {
 		return nil, err
 	}
-	return &inflightMarker{file: file, path: path}, nil
+	return &inflightMarker{file: file, path: path, record: record}, nil
+}
+
+// The rewrite goes over the old content in place without truncating: the new
+// record only adds a field, so it is longer and leaves no old bytes behind, and
+// the marker is never empty for a scan to misread.
+func (m *inflightMarker) markWriteFailed() error {
+	if m == nil {
+		return nil
+	}
+	record := m.record
+	record.WriteFailed = true
+	data, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	if _, err := m.file.WriteAt(data, 0); err != nil {
+		return err
+	}
+	return m.file.Sync()
 }
 
 func (m *inflightMarker) release() {
@@ -133,9 +156,14 @@ type markerHold struct {
 	markers map[*inflightMarker]*time.Timer
 }
 
-func (h *markerHold) hold(m *inflightMarker) {
+// hold records the failed write in the marker only while no stop has begun:
+// a failure that arrives after the stop began, a forced stop's included, may
+// have been caused by the stop, so its marker keeps the cut-off notice. The
+// check and the rewrite share the lock with keep, so a stop cannot slip
+// between them.
+func (h *markerHold) hold(m *inflightMarker) error {
 	if m == nil {
-		return
+		return nil
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -144,8 +172,9 @@ func (h *markerHold) hold(m *inflightMarker) {
 	}
 	if h.kept {
 		h.markers[m] = nil
-		return
+		return nil
 	}
+	err := m.markWriteFailed()
 	h.markers[m] = time.AfterFunc(h.period, func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -154,6 +183,7 @@ func (h *markerHold) hold(m *inflightMarker) {
 			m.release()
 		}
 	})
+	return err
 }
 
 func (h *markerHold) keep() {
@@ -248,7 +278,11 @@ func inflightNotice(data []byte) string {
 		parts = append(parts, record.Project)
 	}
 	parts = append(parts, record.Side+" 側", record.Firmware, record.Started.Local().Format(inflightTimeFmt))
-	return logSafe("上次有一筆燒錄沒有得到結果（" + strings.Join(parts, "、") + "）" + inflightNoticeEnd)
+	details := "（" + strings.Join(parts, "、") + "）"
+	if record.WriteFailed {
+		return logSafe("上次有一筆燒錄執行過寫入命令但沒有成功，程式隨後停止" + details + inflightFailedEnd)
+	}
+	return logSafe("上次有一筆燒錄沒有得到結果" + details + inflightNoticeEnd)
 }
 
 func validInflight(record inflightRecord) bool {

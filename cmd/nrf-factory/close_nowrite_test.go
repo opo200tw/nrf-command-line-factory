@@ -17,18 +17,29 @@ import (
 
 // noWriteRunner answers `device list` with list after listGate opens (nil
 // gate: at once) and fails every `device program` with programOutput; with
-// blockRetry, every program after the first runs until it is aborted.
+// blockRetry, every program after the first runs until it is aborted; with a
+// non-nil retryListStarted, every list after the first program reports on it
+// and runs until it is aborted.
 type noWriteRunner struct {
-	list          string
-	listStarted   chan struct{}
-	listGate      <-chan struct{}
-	programOutput string
-	blockRetry    bool
-	programN      atomic.Int32
-	programDone   chan struct{}
+	list             string
+	listStarted      chan struct{}
+	listGate         <-chan struct{}
+	programOutput    string
+	blockRetry       bool
+	programN         atomic.Int32
+	programDone      chan struct{}
+	retryListStarted chan struct{}
 }
 
 func (n *noWriteRunner) run(ctx context.Context, _ string, args []string, output io.Writer) error {
+	if args[1] == "list" && n.retryListStarted != nil && n.programN.Load() > 0 {
+		select {
+		case n.retryListStarted <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if args[1] == "list" {
 		select {
 		case n.listStarted <- struct{}{}:
@@ -220,6 +231,62 @@ func TestCloseAfterProbeOpenFailureKeepsRetrying(t *testing.T) {
 				t.Errorf("run log = %q, want no no-write result", f.runLog.String())
 			}
 		})
+	}
+}
+
+// The grace runs out between attempts, while no nrfutil runs, so the last
+// word says the flash was waiting to retry rather than that nrfutil may still
+// be writing.
+func TestCloseDuringRetryWaitSaysWaiting(t *testing.T) {
+	// The poll outlasts the grace, so the grace ends inside the retry wait.
+	shortenJLinkSettle(t, time.Minute, time.Minute)
+	f, r := startNoWriteFlashWith(t, &noWriteRunner{list: oneJLink, programOutput: probeFailure + "\n"}, time.Second, false)
+	waitFor(t, f.runner.programDone, "first program attempt")
+	r.send(t, syscall.SIGTERM)
+	want := "收到 " + syscall.SIGTERM.String() + "，停止服務\n" + closeRetryWaitEvent + "\n" + closeExitNotice + "\n"
+	if code := waitFor(t, r.code, "runStop to return"); code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	if got := r.out.String(); got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+	if got := f.runner.programN.Load(); got != 1 {
+		t.Errorf("program calls = %d, want 1", got)
+	}
+	if markers := inflightMarkers(t, f.application); len(markers) != 1 {
+		t.Errorf("unconfirmed-flash markers = %v, want one", markers)
+	}
+	events := decodeEvents(t, f.rec.bytes())
+	last := events[len(events)-1]
+	if last.Level != "error" || !last.Done || last.Success || last.Message != closeRetryWaitEvent {
+		t.Errorf("last event = %+v, want the retry-wait unconfirmed error", last)
+	}
+	if n := countMessage(events, closeUnconfirmedEvent); n != 0 {
+		t.Errorf("nrfutil-may-be-writing event sent %d time(s)", n)
+	}
+}
+
+// The device list between attempts belongs to the retry wait too: no write
+// runs while it does.
+func TestCloseDuringRetryListSaysWaiting(t *testing.T) {
+	shortenJLinkSettle(t, time.Minute, 10*time.Millisecond)
+	runner := &noWriteRunner{list: oneJLink, programOutput: probeFailure + "\n", retryListStarted: make(chan struct{}, 1)}
+	f, r := startNoWriteFlashWith(t, runner, time.Second, false)
+	waitFor(t, runner.retryListStarted, "device list of the retry")
+	r.send(t, syscall.SIGTERM)
+	want := "收到 " + syscall.SIGTERM.String() + "，停止服務\n" + closeRetryWaitEvent + "\n" + closeExitNotice + "\n"
+	if code := waitFor(t, r.code, "runStop to return"); code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	if got := r.out.String(); got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+	if got := f.runner.programN.Load(); got != 1 {
+		t.Errorf("program calls = %d, want 1", got)
+	}
+	events := decodeEvents(t, f.rec.bytes())
+	if last := events[len(events)-1]; last.Message != closeRetryWaitEvent {
+		t.Errorf("last event = %+v, want the retry-wait unconfirmed error", last)
 	}
 }
 
