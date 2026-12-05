@@ -130,7 +130,6 @@ type markerHold struct {
 	mu      sync.Mutex
 	period  time.Duration
 	kept    bool
-	settled bool
 	markers map[*inflightMarker]*time.Timer
 }
 
@@ -140,10 +139,6 @@ func (h *markerHold) hold(m *inflightMarker) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.settled {
-		m.release()
-		return
-	}
 	if h.markers == nil {
 		h.markers = map[*inflightMarker]*time.Timer{}
 	}
@@ -167,7 +162,7 @@ func (h *markerHold) keep() {
 	h.kept = true
 }
 
-func (h *markerHold) settle() {
+func (h *markerHold) drop() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.kept {
@@ -178,7 +173,6 @@ func (h *markerHold) settle() {
 		m.release()
 	}
 	h.markers = nil
-	h.settled = true
 }
 
 func readInflight(r io.Reader) ([]byte, error) {

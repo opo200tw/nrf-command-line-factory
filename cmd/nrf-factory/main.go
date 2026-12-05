@@ -661,6 +661,9 @@ func flashFailureMessage(ctx context.Context, err error, projectID string) strin
 // markInflight never blocks a flash: without a marker the only loss is the
 // reminder after a hard stop.
 func (a *app) markInflight(projectName, side, firmware string) *inflightMarker {
+	// A new flash means the program was still in use after a held failure, so
+	// that failure was shown and no stop cut it off.
+	a.held.drop()
 	if a.inflightDir == "" {
 		return nil
 	}
@@ -2577,15 +2580,13 @@ func runStop(a *app, gui bool, session stopSession, server stopServer, sig <-cha
 		if deadline {
 			a.haltNewWrites()
 		}
-		if s != os.Interrupt {
-			a.held.keep()
-		}
 		fmt.Fprintf(out, "收到 %s，停止服務\n", s)
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Print(err)
 		}
 	}
+	a.held.keep()
 
 	a.stopAccepting()
 	installLimit := abortGrace
@@ -2634,7 +2635,6 @@ func runStop(a *app, gui bool, session stopSession, server stopServer, sig <-cha
 		log.Printf("shutdown: %v", err)
 	}
 	cancel()
-	a.held.settle()
 	a.removeToolDir()
 	if forced {
 		// A forced stop is not a clean exit; scripts must be able to tell.
@@ -2686,10 +2686,8 @@ func waitUntilIdle(a *app, sig <-chan os.Signal, limit time.Duration, out io.Wri
 			}
 			if hasDeadline != nil && hasDeadline(s) {
 				a.haltNewWrites()
-				a.held.keep()
 				return "", true
 			}
-			a.held.keep()
 			if !noticed {
 				noticed = true
 				fmt.Fprintln(out, stopRequestNotice)

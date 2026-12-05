@@ -104,8 +104,13 @@ func checkNoMarker(t *testing.T, application *app, when string) {
 // on disk when the final event went out.
 func flashTo(t *testing.T, application *app) bool {
 	t.Helper()
+	return flashFileTo(t, application, "R", "demo-right.hex")
+}
+
+func flashFileTo(t *testing.T, application *app, side, firmware string) bool {
+	t.Helper()
 	recorder := &markerCheckingRecorder{ResponseRecorder: httptest.NewRecorder(), dir: application.inflightDir}
-	application.handleFlash(recorder, flashRequest(t, "R", "demo-right.hex", ":00000001FF\n"))
+	application.handleFlash(recorder, flashRequest(t, side, firmware, ":00000001FF\n"))
 	if !recorder.finalSeen {
 		t.Fatalf("no final event; body = %s", recorder.Body.String())
 	}
@@ -126,16 +131,50 @@ func termLimits(deadline bool) (string, stopLimits) {
 	return "without deadline", stopLimits{wait: time.Minute, grace: time.Minute, termDeadline: noTermDeadline}
 }
 
-func TestFailureThenTermKeepsInflightMarker(t *testing.T) {
+func TestFailureThenStopKeepsInflightMarker(t *testing.T) {
+	type stop struct {
+		name   string
+		limits stopLimits
+		begin  func(t *testing.T, application *app, limits stopLimits) *stopRun
+		output string
+	}
+	bySignal := func(s os.Signal) func(*testing.T, *app, stopLimits) *stopRun {
+		return func(t *testing.T, application *app, limits stopLimits) *stopRun {
+			r := startRunStopLimits(t, application, nil, nil, limits)
+			r.send(t, s)
+			return r
+		}
+	}
+	var stops []stop
 	for _, deadline := range []bool{true, false} {
 		name, limits := termLimits(deadline)
-		t.Run(name, func(t *testing.T) {
+		stops = append(stops, stop{"term " + name, limits, bySignal(syscall.SIGTERM), "收到 " + syscall.SIGTERM.String() + "，停止服務\n"})
+	}
+	stops = append(stops,
+		stop{"interrupt", closeGraceLimits(time.Minute), bySignal(os.Interrupt), "收到 " + os.Interrupt.String() + "，停止服務\n"},
+		stop{"app window closed", closeGraceLimits(time.Minute), func(t *testing.T, application *app, limits stopLimits) *stopRun {
+			closed := make(chan struct{})
+			close(closed)
+			return startRunStopLimits(t, application, closed, nil, limits)
+		}, "app 視窗已關閉，停止服務\n"},
+		stop{"serve error", closeGraceLimits(time.Minute), func(t *testing.T, application *app, limits stopLimits) *stopRun {
+			serveErr := make(chan error, 1)
+			serveErr <- errors.New("serve failed")
+			return startRunStopLimits(t, application, nil, serveErr, limits)
+		}, ""},
+	)
+	for _, s := range stops {
+		t.Run(s.name, func(t *testing.T) {
 			application := newHoldApp(t, failingProgramRunner(nil, nil))
-			application.held.period = time.Hour
+			application.held.period = 200 * time.Millisecond
 			flashToFailure(t, application)
-			r := startRunStopLimits(t, application, nil, nil, limits)
-			r.send(t, syscall.SIGTERM)
-			r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
+			r := s.begin(t, application, s.limits)
+			r.finish(t, 0, s.output)
+			// The stop can outlive the hold: Shutdown alone may take 5 s.
+			time.Sleep(3 * application.held.period)
+			if markers := inflightMarkers(t, application); len(markers) != 1 {
+				t.Errorf("markers after the stop outlived the hold = %v, want the failed one", markers)
+			}
 			checkNotice(t, nextStartNotices(t, application), "R", "demo-right.hex")
 		})
 	}
@@ -206,47 +245,33 @@ func TestTermThenFailureKeepsInflightMarker(t *testing.T) {
 	}
 }
 
-func TestFailedMarkerReleasedWithoutTerm(t *testing.T) {
+func waitHoldExpired(t *testing.T, application *app) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Second); len(inflightMarkers(t, application)) != 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("marker still there 2s after a 50ms hold")
+		}
+	}
+}
+
+func TestFailedMarkerReleased(t *testing.T) {
 	t.Run("hold expires", func(t *testing.T) {
 		application := newHoldApp(t, failingProgramRunner(nil, nil))
 		application.held.period = 50 * time.Millisecond
 		flashToFailure(t, application)
-		for deadline := time.Now().Add(2 * time.Second); len(inflightMarkers(t, application)) != 0; time.Sleep(10 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("marker still there 2s after a 50ms hold")
-			}
-		}
+		waitHoldExpired(t, application)
 		checkNoNotice(t, application)
 	})
 
-	t.Run("app window closed", func(t *testing.T) {
+	t.Run("app window closed after the hold expired", func(t *testing.T) {
 		application := newHoldApp(t, failingProgramRunner(nil, nil))
+		application.held.period = 50 * time.Millisecond
 		flashToFailure(t, application)
+		waitHoldExpired(t, application)
 		closed := make(chan struct{})
 		close(closed)
 		r := startRunStopLimits(t, application, closed, nil, closeGraceLimits(time.Minute))
 		r.finish(t, 0, "app 視窗已關閉，停止服務\n")
-		checkNoMarker(t, application, "after runStop returned")
-		checkNoNotice(t, application)
-	})
-
-	t.Run("interrupt", func(t *testing.T) {
-		application := newHoldApp(t, failingProgramRunner(nil, nil))
-		flashToFailure(t, application)
-		r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(time.Minute))
-		r.send(t, os.Interrupt)
-		r.finish(t, 0, "收到 "+os.Interrupt.String()+"，停止服務\n")
-		checkNoMarker(t, application, "after runStop returned")
-		checkNoNotice(t, application)
-	})
-
-	t.Run("serve error", func(t *testing.T) {
-		application := newHoldApp(t, failingProgramRunner(nil, nil))
-		flashToFailure(t, application)
-		serveErr := make(chan error, 1)
-		serveErr <- errors.New("serve failed")
-		r := startRunStopLimits(t, application, nil, serveErr, closeGraceLimits(time.Minute))
-		r.finish(t, 0, "")
 		checkNoMarker(t, application, "after runStop returned")
 		checkNoNotice(t, application)
 	})
@@ -328,19 +353,69 @@ func TestIdentityFailureThenTermInflightMarker(t *testing.T) {
 	})
 }
 
-func TestMarkerHoldAfterSettleReleasesAtOnce(t *testing.T) {
+func testMarkers(t *testing.T, dir string, n int) []*inflightMarker {
+	t.Helper()
+	base := testInflightRecord()
+	var markers []*inflightMarker
+	for i := 0; i < n; i++ {
+		record := base
+		record.Started = base.Started.Add(time.Duration(i))
+		marker, err := writeInflightMarker(dir, record, 4321)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(marker.release)
+		markers = append(markers, marker)
+	}
+	return markers
+}
+
+// A failure the program reports after the stop began is kept like one before.
+func TestMarkerHoldAfterKeepIsKept(t *testing.T) {
 	dir := t.TempDir()
-	marker, err := writeInflightMarker(dir, testInflightRecord(), 4321)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer marker.release()
-	h := &markerHold{period: time.Hour}
-	h.settle()
+	marker := testMarkers(t, dir, 1)[0]
+	h := &markerHold{period: time.Millisecond}
+	h.keep()
 	h.hold(marker)
-	if names := inflightFiles(t, dir); len(names) != 0 {
-		t.Errorf("marker held after settle left on disk: %v", names)
+	time.Sleep(50 * time.Millisecond)
+	h.drop()
+	if names := inflightFiles(t, dir); len(names) != 1 {
+		t.Errorf("markers on disk = %v, want the one held after keep", names)
 	}
+}
+
+func TestMarkerHoldDrop(t *testing.T) {
+	t.Run("not kept", func(t *testing.T) {
+		dir := t.TempDir()
+		markers := testMarkers(t, dir, 3)
+		h := &markerHold{period: time.Hour}
+		h.hold(markers[0])
+		h.hold(markers[1])
+		h.drop()
+		if names := inflightFiles(t, dir); len(names) != 1 {
+			t.Errorf("markers on disk after drop = %v, want only the one never held", names)
+		}
+		if len(h.markers) != 0 {
+			t.Errorf("hold still owns %d markers after drop", len(h.markers))
+		}
+		h.hold(markers[2])
+		if names := inflightFiles(t, dir); len(names) != 1 {
+			t.Errorf("markers on disk after a hold following drop = %v, want it held", names)
+		}
+	})
+
+	t.Run("kept", func(t *testing.T) {
+		dir := t.TempDir()
+		markers := testMarkers(t, dir, 2)
+		h := &markerHold{period: time.Hour}
+		h.hold(markers[0])
+		h.keep()
+		h.hold(markers[1])
+		h.drop()
+		if names := inflightFiles(t, dir); len(names) != 2 {
+			t.Errorf("markers on disk after drop = %v, want both kept", names)
+		}
+	})
 }
 
 // With a zero period every timer races keep. Right after keep a marker is
@@ -381,12 +456,10 @@ func TestMarkerHoldKeepRacesTimer(t *testing.T) {
 
 // keep may wait for a timer that holds the lock while it releases a marker;
 // a deadline stop must halt new writes before that wait.
-func TestWaitUntilIdleHaltsBeforeKeep(t *testing.T) {
+func TestRunStopHaltsBeforeKeep(t *testing.T) {
 	application := newApp("nrfutil", nil, true, "ready")
 	gen, _ := application.beginFlash()
 	r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(time.Minute))
-	r.send(t, os.Interrupt)
-	r.waitForOutput(t, stopWaitingLine)
 	application.held.mu.Lock()
 	unlocked := false
 	unlock := func() {
@@ -400,5 +473,93 @@ func TestWaitUntilIdleHaltsBeforeKeep(t *testing.T) {
 	waitHalted(t, application)
 	unlock()
 	application.clearBusy(gen)
-	r.finish(t, 0, "收到 "+os.Interrupt.String()+"，停止服務\n"+stopWaitingLine)
+	r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
+}
+
+// gatedProgramRunner answers `device list` with one J-Link and runs each
+// `device program` with the next function from programs.
+func gatedProgramRunner(t *testing.T, programs <-chan func(context.Context) error) commandRunner {
+	return func(ctx context.Context, _ string, args []string, output io.Writer) error {
+		if len(args) > 1 && args[1] == "list" {
+			_, _ = io.WriteString(output, oneJLink)
+			return nil
+		}
+		select {
+		case program := <-programs:
+			return program(ctx)
+		default:
+			t.Error("unexpected program call")
+			return errors.New("exit status 1")
+		}
+	}
+}
+
+func failProgram(context.Context) error { return errors.New("exit status 1") }
+
+// A new flash within the hold means the program was still in use after the
+// failure, so that failure was shown and no stop cut it off.
+func TestNewFlashReleasesHeldMarker(t *testing.T) {
+	t.Run("reflash succeeds while the app window closes", func(t *testing.T) {
+		programs := make(chan func(context.Context) error, 2)
+		application := newHoldApp(t, gatedProgramRunner(t, programs))
+		application.held.period = time.Hour
+		programs <- failProgram
+		if !flashFileTo(t, application, "L", "board.hex") {
+			t.Fatal("marker already gone when the failure was sent")
+		}
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		programs <- func(ctx context.Context) error {
+			started <- struct{}{}
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		recorder := &markerCheckingRecorder{ResponseRecorder: httptest.NewRecorder(), dir: application.inflightDir}
+		done := make(chan struct{})
+		go func() {
+			application.handleFlash(recorder, flashRequest(t, "L", "board.hex", ":00000001FF\n"))
+			close(done)
+		}()
+		t.Cleanup(func() {
+			application.abortOperations()
+			<-done
+		})
+		waitFor(t, started, "reflash program stage")
+		closed := make(chan struct{})
+		r := startRunStopLimits(t, application, closed, nil, closeGraceLimits(time.Minute))
+		close(closed)
+		r.waitForOutput(t, stopWaitingLine)
+		waitKept(t, application)
+		close(release)
+		r.finish(t, 0, "app 視窗已關閉，停止服務\n"+stopWaitingLine)
+		waitFor(t, done, "reflash handler to return")
+		if !recorder.finalSeen || !recorder.goneWhenFinal {
+			t.Errorf("final seen = %v, marker gone at it = %v; want the success sent with no marker", recorder.finalSeen, recorder.goneWhenFinal)
+		}
+		checkNoMarker(t, application, "after runStop returned")
+		checkNoNotice(t, application)
+	})
+
+	t.Run("reflash fails, then a stop within the hold", func(t *testing.T) {
+		programs := make(chan func(context.Context) error, 2)
+		application := newHoldApp(t, gatedProgramRunner(t, programs))
+		application.held.period = time.Hour
+		programs <- failProgram
+		if !flashFileTo(t, application, "L", "first.hex") {
+			t.Fatal("marker already gone when the first failure was sent")
+		}
+		programs <- failProgram
+		if !flashFileTo(t, application, "L", "second.hex") {
+			t.Fatal("marker already gone when the second failure was sent")
+		}
+		closed := make(chan struct{})
+		close(closed)
+		r := startRunStopLimits(t, application, closed, nil, closeGraceLimits(time.Minute))
+		r.finish(t, 0, "app 視窗已關閉，停止服務\n")
+		checkNotice(t, nextStartNotices(t, application), "L", "second.hex")
+	})
 }
