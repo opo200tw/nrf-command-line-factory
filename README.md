@@ -207,7 +207,7 @@ Windows 有兩個執行檔：
 
 #### macOS Gatekeeper
 
-本機 `go build` 的產物通常沒有 quarantine，可直接跑。若從下載／AirDrop 複製到別台 Mac，可能被擋。從 Finder 雙擊被擋時，系統跳出「未打開「nrf-factory-darwin-arm64」」的對話框，只有「完成」與預設的「丟到垃圾桶」兩個按鈕：請按「完成」，再到系統設定的「隱私權與安全性」按「仍要打開」放行，之後程式在一個 Terminal 視窗裡執行（2026-12-05 實測，見 docs/INSTALL-AND-RUN.md B.2 節「macOS Gatekeeper」）。也可以在終端機先清掉隔離屬性：
+本機 `go build` 的產物通常沒有 quarantine，可直接跑。若從下載／AirDrop 複製到別台 Mac，可能被擋。從 Finder 雙擊被擋時，系統跳出「未打開「nrf-factory-darwin-arm64」」的對話框，按鈕是「完成」、「丟到垃圾桶」（預設鈕）與說明鈕：請按「完成」，再到系統設定的「隱私權與安全性」按「仍要打開」放行，之後程式在一個終端機視窗裡執行（2026-12-05 在 macOS 26.3.1 實測；用的是 open 指令，與 Finder 雙擊走同一條 LaunchServices 路徑，不是實際雙擊；見 docs/INSTALL-AND-RUN.md B.2 節「macOS Gatekeeper」）。也可以在終端機先清掉隔離屬性：
 
 ```bash
 xattr -d com.apple.quarantine nrf-factory-darwin-arm64
