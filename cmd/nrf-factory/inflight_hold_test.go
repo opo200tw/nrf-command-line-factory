@@ -131,12 +131,28 @@ func TestFailureThenTermKeepsInflightMarker(t *testing.T) {
 		name, limits := termLimits(deadline)
 		t.Run(name, func(t *testing.T) {
 			application := newHoldApp(t, failingProgramRunner(nil, nil))
+			application.held.period = time.Hour
 			flashToFailure(t, application)
 			r := startRunStopLimits(t, application, nil, nil, limits)
 			r.send(t, syscall.SIGTERM)
 			r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
 			checkNotice(t, nextStartNotices(t, application), "R", "demo-right.hex")
 		})
+	}
+}
+
+func waitKept(t *testing.T, application *app) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		application.held.mu.Lock()
+		kept := application.held.kept
+		application.held.mu.Unlock()
+		if kept {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("hold not kept 2s after the termination signal")
+		}
 	}
 }
 
@@ -171,9 +187,8 @@ func TestTermThenFailureKeepsInflightMarker(t *testing.T) {
 					r.waitForOutput(t, stopWaitingLine)
 				}
 				r.send(t, syscall.SIGTERM)
-				if !deadline {
-					r.waitForOutput(t, "停止服務\n")
-				}
+				r.waitForOutput(t, "停止服務\n")
+				waitKept(t, application)
 				close(fail)
 				if code := waitFor(t, r.code, "runStop to return"); code != 0 {
 					t.Errorf("exit code = %d, want 0; output = %q", code, r.out.String())
@@ -225,6 +240,17 @@ func TestFailedMarkerReleasedWithoutTerm(t *testing.T) {
 		checkNoNotice(t, application)
 	})
 
+	t.Run("serve error", func(t *testing.T) {
+		application := newHoldApp(t, failingProgramRunner(nil, nil))
+		flashToFailure(t, application)
+		serveErr := make(chan error, 1)
+		serveErr <- errors.New("serve failed")
+		r := startRunStopLimits(t, application, nil, serveErr, closeGraceLimits(time.Minute))
+		r.finish(t, 0, "")
+		checkNoMarker(t, application, "after runStop returned")
+		checkNoNotice(t, application)
+	})
+
 	t.Run("failed before any write", func(t *testing.T) {
 		shortenJLinkSettle(t, 30*time.Millisecond, 5*time.Millisecond)
 		application := newHoldApp(t, func(_ context.Context, _ string, args []string, output io.Writer) error {
@@ -266,6 +292,7 @@ func TestIdentityFailureThenTermInflightMarker(t *testing.T) {
 		e := newIdentityEnv(t, false)
 		e.app.inflightDir = filepath.Join(t.TempDir(), inflightDirName)
 		releaseHeldOnCleanup(t, e.app)
+		e.app.held.period = time.Hour
 		e.seed(serialWithStart(t, 1021))
 		e.runner.programs = []programStep{{output: "Programming\nError: fake\n", err: errFakeProgram}}
 		if last, _ := e.flashDone("L"); last.Success {
@@ -299,4 +326,79 @@ func TestIdentityFailureThenTermInflightMarker(t *testing.T) {
 		r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
 		checkNoNotice(t, e.app)
 	})
+}
+
+func TestMarkerHoldAfterSettleReleasesAtOnce(t *testing.T) {
+	dir := t.TempDir()
+	marker, err := writeInflightMarker(dir, testInflightRecord(), 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer marker.release()
+	h := &markerHold{period: time.Hour}
+	h.settle()
+	h.hold(marker)
+	if names := inflightFiles(t, dir); len(names) != 0 {
+		t.Errorf("marker held after settle left on disk: %v", names)
+	}
+}
+
+// With a zero period every timer races keep. Right after keep a marker is
+// either already released or still registered with its file on disk; a
+// registered one must survive every timer that fires later.
+func TestMarkerHoldKeepRacesTimer(t *testing.T) {
+	dir := t.TempDir()
+	base := testInflightRecord()
+	var kept []*inflightMarker
+	for i := 0; i < 200; i++ {
+		record := base
+		record.Started = base.Started.Add(time.Duration(i))
+		marker, err := writeInflightMarker(dir, record, 4321)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := &markerHold{}
+		h.hold(marker)
+		h.keep()
+		h.mu.Lock()
+		_, registered := h.markers[marker]
+		h.mu.Unlock()
+		_, statErr := os.Stat(marker.path)
+		if registered != (statErr == nil) {
+			t.Fatalf("round %d: registered = %v, file err = %v", i, registered, statErr)
+		}
+		if registered {
+			kept = append(kept, marker)
+		}
+	}
+	for _, marker := range kept {
+		if _, err := os.Stat(marker.path); err != nil {
+			t.Errorf("kept marker released later: %v", err)
+		}
+		marker.release()
+	}
+}
+
+// keep may wait for a timer that holds the lock while it releases a marker;
+// a deadline stop must halt new writes before that wait.
+func TestWaitUntilIdleHaltsBeforeKeep(t *testing.T) {
+	application := newApp("nrfutil", nil, true, "ready")
+	gen, _ := application.beginFlash()
+	r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(time.Minute))
+	r.send(t, os.Interrupt)
+	r.waitForOutput(t, stopWaitingLine)
+	application.held.mu.Lock()
+	unlocked := false
+	unlock := func() {
+		if !unlocked {
+			unlocked = true
+			application.held.mu.Unlock()
+		}
+	}
+	defer unlock()
+	r.send(t, syscall.SIGTERM)
+	waitHalted(t, application)
+	unlock()
+	application.clearBusy(gen)
+	r.finish(t, 0, "收到 "+os.Interrupt.String()+"，停止服務\n"+stopWaitingLine)
 }

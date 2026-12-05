@@ -2684,10 +2684,12 @@ func waitUntilIdle(a *app, sig <-chan os.Signal, limit time.Duration, out io.Wri
 			if s == os.Interrupt {
 				return fmt.Sprintf("收到 %s", s), false
 			}
-			a.held.keep()
 			if hasDeadline != nil && hasDeadline(s) {
+				a.haltNewWrites()
+				a.held.keep()
 				return "", true
 			}
+			a.held.keep()
 			if !noticed {
 				noticed = true
 				fmt.Fprintln(out, stopRequestNotice)

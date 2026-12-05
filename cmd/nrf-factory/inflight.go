@@ -165,11 +165,6 @@ func (h *markerHold) keep() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.kept = true
-	for _, timer := range h.markers {
-		if timer != nil {
-			timer.Stop()
-		}
-	}
 }
 
 func (h *markerHold) settle() {
