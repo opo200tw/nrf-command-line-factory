@@ -759,9 +759,24 @@ func (o nrfutilInstallOptions) install(ctx context.Context, home, markerPath str
 		return nrfutilFailed(nrfutilFailVersionMismatch, nrfutilVersionMismatchText(nrfutilVersions{core: core.version, device: device.version}, o.versions))
 	}
 	// A marker on disk over executables that never reached it reads as "cannot run" on every later start and never reinstalls.
-	if err := retryNRFUtil(ctx, o.syncAttempts, o.syncDelay, func() error { return o.syncTree(home) }); err != nil {
-		o.logf("%s", logSafe("無法把 "+home+" 同步到磁碟："+err.Error()))
+	syncTries := 0
+	var syncLastErr error
+	syncStart := time.Now()
+	syncErr := retryNRFUtil(ctx, o.syncAttempts, o.syncDelay, func() error {
+		err := o.syncTree(home)
+		syncTries++
+		if err != nil {
+			syncLastErr = err
+		}
+		return err
+	})
+	syncElapsed := time.Since(syncStart).Seconds()
+	if syncErr != nil {
+		o.logf("%s", logSafe(fmt.Sprintf("無法把 %s 同步到磁碟：%s（嘗試 %d 次，共 %.1f 秒）", home, syncErr.Error(), syncTries, syncElapsed)))
 		return nrfutilFailed(nrfutilFailInstall, nrfutilInstallFailedText)
+	}
+	if syncTries > 1 {
+		o.logf("%s", logSafe(fmt.Sprintf("nRF Util 版本目錄的磁碟同步在第 %d 次嘗試成功（共 %.1f 秒）；最後一次被擋：%s", syncTries, syncElapsed, syncLastErr.Error())))
 	}
 	if ctx.Err() != nil {
 		return nrfutilFailed(nrfutilFailInstall, nrfutilInstallFailedText)
