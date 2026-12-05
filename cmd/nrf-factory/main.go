@@ -325,13 +325,18 @@ func (a *app) findProjectLocked(id string) (int, bool) {
 }
 
 // The id may be omitted only while there is a single project; otherwise the
-// request could land on the wrong project's side rules.
+// request could land on the wrong project's side rules. A project with
+// device-identity settings always needs the id, so a request that did not
+// name it cannot allocate a serial or write an identity record.
 func (a *app) lookupProject(id string) (projectCounts, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if id == "" {
 		if len(a.projects) != 1 {
 			return projectCounts{}, "請指定專案"
+		}
+		if a.projects[0].identity != nil {
+			return projectCounts{}, "請指定專案：此專案有裝置識別設定"
 		}
 		return a.projects[0], ""
 	}
