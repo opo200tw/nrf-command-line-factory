@@ -58,6 +58,7 @@ const (
 const (
 	stopRequestNotice     = "收到結束要求，仍在等待進行中的作業完成；要強制停止請按 Ctrl+C"
 	closeUnconfirmedEvent = "程式即將被系統結束，這一筆燒錄的結果未確認：nrfutil 可能仍在寫入，請重新啟動程式後重新燒錄這一片確認"
+	closeRetryWaitEvent   = "程式即將被系統結束，這一筆燒錄的結果未確認：前一次嘗試失敗、正在等待重試，請重新啟動程式後重新燒錄這一片確認"
 	closeExitNotice       = "燒錄尚未完成，程式先行結束；下次啟動時會提示重新燒錄確認"
 	closeOperationNotice  = "作業尚未完成，程式先行結束"
 	closeNoWriteMessage   = "程式即將被系統結束，這一筆沒有開始寫入，目標沒有被改動；請重新啟動程式後再燒錄"
@@ -188,6 +189,9 @@ type app struct {
 	// then on no flash may start changing the target.
 	writesHalted   chan struct{}
 	haltWritesOnce sync.Once
+	// retryWaiting spans everything between a failed program attempt and the
+	// next one, the device list and re-enumeration wait included.
+	retryWaiting atomic.Bool
 	// opCtx is the parent of every nrfutil run. abortOps cancels it, which
 	// kills the running nrfutil process tree; main does that on a forced stop.
 	opCtx    context.Context
@@ -621,7 +625,9 @@ func (a *app) endFailedFlash(marker *inflightMarker, wrote bool) bool {
 		marker.release()
 		return false
 	}
-	a.held.hold(marker)
+	if err := a.held.hold(marker); err != nil {
+		fmt.Fprintf(a.console, "無法更新未確認燒錄標記，標記照常保留：%v\n", err)
+	}
 	return true
 }
 
@@ -1125,6 +1131,7 @@ func (a *app) program(ctx context.Context, output io.Writer, firmwarePath string
 
 func (a *app) programTraced(ctx context.Context, output io.Writer, firmwarePath string, eraseAll bool, trace *programTrace) error {
 	command := a.currentCommand()
+	defer a.retryWaiting.Store(false)
 
 	// Once any device program has run, however it failed, a halt no longer
 	// stops this flash: we cannot be sure that attempt left the target
@@ -1195,6 +1202,7 @@ func (a *app) programTraced(ctx context.Context, output io.Writer, firmwarePath 
 		}
 		trace.ran = true
 		trace.serial = serial
+		a.retryWaiting.Store(false)
 		err = a.run(ctx, command, args, stepOutput)
 		halted = nil
 		showHeld := func() {
@@ -1227,6 +1235,7 @@ func (a *app) programTraced(ctx context.Context, output io.Writer, firmwarePath 
 			showHeld()
 			return &probeOpenError{err: err}
 		}
+		a.retryWaiting.Store(true)
 		timer := time.NewTimer(jlinkSettlePoll)
 		select {
 		case <-ctx.Done():
@@ -2662,10 +2671,14 @@ func finishWithinGrace(a *app, grace time.Duration, out io.Writer) bool {
 	// Known window, only narrowed by the re-check above: finishProjectFlash clears
 	// busy before it logs, releases the marker and sends the result, so a flash
 	// ending just after the re-check shows unconfirmed yet leaves no reminder.
-	if errors.Is(stream.event("error", closeUnconfirmedEvent, true, false, nil), errStreamFinished) {
+	message := closeUnconfirmedEvent
+	if a.retryWaiting.Load() {
+		message = closeRetryWaitEvent
+	}
+	if errors.Is(stream.event("error", message, true, false, nil), errStreamFinished) {
 		return true
 	}
-	fmt.Fprintln(out, closeUnconfirmedEvent)
+	fmt.Fprintln(out, message)
 	fmt.Fprintln(out, closeExitNotice)
 	return false
 }

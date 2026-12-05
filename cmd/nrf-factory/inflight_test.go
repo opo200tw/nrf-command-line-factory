@@ -71,6 +71,30 @@ func TestInflightNoticeText(t *testing.T) {
 	}
 }
 
+func TestInflightNoticeWriteFailed(t *testing.T) {
+	record := testInflightRecord()
+	stamp := record.Started.Local().Format("2006-01-02 15:04:05")
+	record.WriteFailed = true
+	data, _ := json.Marshal(record)
+	want := "上次有一筆燒錄執行過寫入命令但沒有成功，程式隨後停止（Demo Board、R 側、demo-right.hex、" + stamp + "）：目標的內容不確定，請重新燒錄那一片確認"
+	if got := inflightNotice(data); got != want {
+		t.Errorf("notice = %q, want %q", got, want)
+	}
+
+	record.Project = ""
+	data, _ = json.Marshal(record)
+	want = "上次有一筆燒錄執行過寫入命令但沒有成功，程式隨後停止（R 側、demo-right.hex、" + stamp + "）：目標的內容不確定，請重新燒錄那一片確認"
+	if got := inflightNotice(data); got != want {
+		t.Errorf("notice without project = %q, want %q", got, want)
+	}
+
+	older := `{"project":"Demo Board","side":"R","firmware":"demo-right.hex","started":"2026-03-04T05:06:07.000000008Z"}`
+	want = "上次有一筆燒錄沒有得到結果（Demo Board、R 側、demo-right.hex、" + stamp + "）：程式在燒錄中被結束，目標可能已經寫完也可能沒有，請重新燒錄那一片確認"
+	if got := inflightNotice([]byte(older)); got != want {
+		t.Errorf("notice from an older marker = %q, want %q", got, want)
+	}
+}
+
 // A file name with a newline or ESC must not forge a line in the console or
 // the run log.
 func TestInflightNoticeStripsControlCharacters(t *testing.T) {
