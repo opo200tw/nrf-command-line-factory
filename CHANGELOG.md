@@ -27,6 +27,7 @@
 - 行為改變：只載入一個專案、而它有裝置識別設定時，直接呼叫 API 的請求不帶 `project` 會被拒絕，訊息「請指定專案：此專案有裝置識別設定」，不配流水號、不寫裝置識別紀錄，配號紀錄不變；適用於 `/api/flash`、`/api/inspect`、`/api/serial-start`、`/api/serial-pairing`、`/api/rework-start`、`/api/rework-cancel` 與 `/api/serial-abandon`。沒有裝置識別設定的單一專案照舊可以不帶。畫面送出的請求一律帶 `project`，不受影響。說明見 docs/PROJECT-PROFILES.md 的「直接呼叫 API 的工具」。見 #142。
 
 ### Fixed
+- `-check` 的 J-Link 連線一項，J-Link 打得開、但 nrfutil 認不出目標時（訊息含 Unknown part number、Unknown device family 或 Failed to read DebugPort register），原本落在「J-Link 連線檢查失敗：」後接 nrfutil 的英文原文、沒有處置建議；現在歸為「J-Link 列得到但無法連線」，帶同一句處置建議，結束碼照舊是 1。實測在以另一個狀態目錄執行 `-check` 時遇到過：從外部只結束 nrfutil、它的子行程還在的那幾秒內，以及另一個用不同狀態目錄的 nRF Factory 正在燒錄時，約 10 秒後再檢查一次即可。燒錄流程不受影響。見 #145。
 - 防毒軟體佔用剛解壓的 nRF Util 檔案時，第一次安裝不再失敗：寫完成標記前把版本目錄同步到磁碟時，最多等 60 秒讓檔案放開（原本約 10 秒）。見 #138。
 - 程式已開始停止（關閉 app 視窗、Ctrl+C 或結束要求）之後才送到的燒錄、偵測或設定 nrfutil 的請求，原本得到「已有燒錄工作進行中」這類工作進行中的訊息，現在改為「程式正在結束，這一筆沒有開始；請重新啟動程式後再操作」；請求一樣被拒絕，沒有工作開始，目標不受影響。
 - 畫面的忙碌顯示改為依作業種類：另一個視窗或腳本發起的作業進行中，畫面原本顯示成燒錄（「正在燒錄 L」與「PROGRAMMING」），現在改為「工作進行中」與「BUSY」。這個畫面自己發起的偵測與上傳 nrfutil，原本也顯示成燒錄，現在顯示「工作進行中」與「BUSY」。這個畫面自己發起的燒錄照舊顯示「正在燒錄 L」或「正在燒錄 R」與「PROGRAMMING」。

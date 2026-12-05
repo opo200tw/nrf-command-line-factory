@@ -28,6 +28,11 @@ const (
 // Phrases nrfutil device device-info printed when the target was not powered (measured 2026-12-02).
 var checkTargetSilentPhrases = []string{"coresight", "low_voltage"}
 
+// Phrases nrfutil device device-info printed when the J-Link opened but could not identify the target, run from another state directory while a killed nrfutil-device's child still held the probe or another instance was flashing; all recovered within about 10 s (measured on a Windows 11 VM, #145).
+// Kept out of probeOpenFailures: a DebugPort register failure also appears mid-write, where the flash flow must not retry.
+// Checked before checkTargetSilentPhrases: the one measured unpowered output (2026-12-02) had none of these; a mix is unmeasured and treated as probe-side.
+var checkTargetUnidentifiedPhrases = []string{"unknown part number", "unknown device family", "failed to read debugport register"}
+
 func runCheck(command string, probe func(string) toolStatus, testedJLink func(string) string, run commandRunner, inflightDir string, out io.Writer) bool {
 	passed := true
 	report := func(ok bool, item, detail string) {
@@ -139,6 +144,11 @@ func checkConnectResult(err error, timedOut bool, output []byte) (bool, string) 
 		return false, checkConnectTimedOut
 	case probeOpenFailed(output) || strings.Contains(text, checkSerialNotFound):
 		return false, checkConnectFailed
+	}
+	for _, phrase := range checkTargetUnidentifiedPhrases {
+		if strings.Contains(text, phrase) {
+			return false, checkConnectFailed
+		}
 	}
 	for _, phrase := range checkTargetSilentPhrases {
 		if strings.Contains(text, phrase) {
