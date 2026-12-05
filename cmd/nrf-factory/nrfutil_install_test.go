@@ -898,8 +898,37 @@ func TestNRFUtilInstallSyncRetriesUntilFileIsReleased(t *testing.T) {
 	if calls != f.opts.syncAttempts {
 		t.Fatalf("sync calls = %d, want %d", calls, f.opts.syncAttempts)
 	}
-	if strings.Contains(f.log.String(), "同步到磁碟") {
-		t.Fatalf("log = %q", f.log.String())
+	log := f.log.String()
+	success := fmt.Sprintf("磁碟同步在第 %d 次嘗試成功", f.opts.syncAttempts)
+	if strings.Count(log, success) != 1 || strings.Count(log, "磁碟同步在第") != 1 || !strings.Contains(log, "；最後一次被擋：being used by another process") || strings.Contains(log, "無法把") {
+		t.Fatalf("log = %q", log)
+	}
+	for _, line := range strings.Split(log, "\n") {
+		if strings.Contains(line, success) {
+			if _, ok := installTraceLevel(line); ok {
+				t.Fatalf("sync line reaches the page trace: %q", line)
+			}
+		}
+	}
+}
+
+func TestNRFUtilInstallSyncFirstTrySuccessLogsNoSyncLine(t *testing.T) {
+	f := newInstallFixture(t)
+	calls := 0
+	f.opts.syncTree = func(dir string) error {
+		calls++
+		return syncNRFUtilTree(dir)
+	}
+	result := f.run()
+	if !result.ready || !result.installed {
+		t.Fatalf("result = %+v\nlog:\n%s", result, f.log.String())
+	}
+	if calls != 1 {
+		t.Fatalf("sync calls = %d, want 1", calls)
+	}
+	log := f.log.String()
+	if strings.Contains(log, "磁碟同步") || strings.Contains(log, "同步到磁碟") {
+		t.Fatalf("log = %q", log)
 	}
 }
 
@@ -917,7 +946,7 @@ func TestNRFUtilInstallSyncGivesUpAfterAttempts(t *testing.T) {
 		t.Fatalf("sync calls = %d, want %d", calls, f.opts.syncAttempts)
 	}
 	log := f.log.String()
-	if !strings.Contains(log, fmt.Sprintf("(attempt %d)", f.opts.syncAttempts)) || strings.Count(log, "同步到磁碟") != 1 {
+	if !strings.Contains(log, fmt.Sprintf("(attempt %d)", f.opts.syncAttempts)) || strings.Count(log, "同步到磁碟") != 1 || !strings.Contains(log, fmt.Sprintf("（嘗試 %d 次，共", f.opts.syncAttempts)) {
 		t.Fatalf("log = %q", log)
 	}
 }
