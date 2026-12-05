@@ -165,21 +165,62 @@ func TestFailureThenStopKeepsInflightMarker(t *testing.T) {
 			flashToFailure(t, application)
 			r := s.begin(t, application, s.limits)
 			r.finish(t, 0, s.output)
-			// The stop can outlive the hold: Shutdown alone may take 5 s.
-			application.held.mu.Lock()
-			for _, timer := range application.held.markers {
-				if timer != nil {
-					timer.Reset(0)
-				}
-			}
-			application.held.mu.Unlock()
-			time.Sleep(100 * time.Millisecond)
-			if markers := inflightMarkers(t, application); len(markers) != 1 {
-				t.Errorf("markers after the stop outlived the hold = %v, want the failed one", markers)
-			}
+			checkMarkerOutlivesHold(t, application)
 			checkNotice(t, nextStartNotices(t, application), "R", "demo-right.hex")
 		})
 	}
+}
+
+// checkMarkerOutlivesHold fires every hold timer and checks that the one
+// failed marker stays on disk.
+func checkMarkerOutlivesHold(t *testing.T, application *app) {
+	t.Helper()
+	// The stop can outlive the hold: Shutdown alone may take 5 s.
+	application.held.mu.Lock()
+	for _, timer := range application.held.markers {
+		if timer != nil {
+			timer.Reset(0)
+		}
+	}
+	application.held.mu.Unlock()
+	time.Sleep(100 * time.Millisecond)
+	if markers := inflightMarkers(t, application); len(markers) != 1 {
+		t.Errorf("markers after the stop outlived the hold = %v, want the failed one", markers)
+	}
+}
+
+// A second Ctrl+C cancels nrfutil after it began writing, so the target may be
+// partly written.
+func TestForcedStopKeepsInflightMarker(t *testing.T) {
+	started := make(chan struct{}, 1)
+	application := newHoldApp(t, failingProgramRunner(started, make(chan struct{})))
+	application.held.period = time.Hour
+	r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(time.Minute))
+	recorder := &markerCheckingRecorder{ResponseRecorder: httptest.NewRecorder(), dir: application.inflightDir}
+	done := make(chan struct{})
+	go func() {
+		application.handleFlash(recorder, flashRequest(t, "R", "demo-right.hex", ":00000001FF\n"))
+		close(done)
+	}()
+	t.Cleanup(func() {
+		application.abortOperations()
+		<-done
+	})
+	waitFor(t, started, "program stage")
+	r.send(t, os.Interrupt)
+	r.waitForOutput(t, stopWaitingLine)
+	r.send(t, os.Interrupt)
+	interrupt := "收到 " + os.Interrupt.String()
+	r.finish(t, 1, interrupt+"，停止服務\n"+stopWaitingLine+interrupt+stopForcedTail)
+	waitFor(t, done, "flash handler to return")
+	if !aborted(application) {
+		t.Error("abortOperations not called")
+	}
+	if !recorder.finalSeen || recorder.goneWhenFinal || !strings.Contains(recorder.Body.String(), "燒錄已被強制中止") {
+		t.Errorf("final seen = %v, marker gone at it = %v, body = %s; want the forced failure sent with the marker kept", recorder.finalSeen, recorder.goneWhenFinal, recorder.Body.String())
+	}
+	checkMarkerOutlivesHold(t, application)
+	checkNotice(t, nextStartNotices(t, application), "R", "demo-right.hex")
 }
 
 func waitKept(t *testing.T, application *app) {
