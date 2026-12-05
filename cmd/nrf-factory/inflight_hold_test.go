@@ -1,0 +1,302 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// failingProgramRunner answers `device list` with one J-Link and fails every
+// `device program`; with a non-nil fail it first reports on started and blocks
+// until fail is closed.
+func failingProgramRunner(started chan<- struct{}, fail <-chan struct{}) commandRunner {
+	return func(ctx context.Context, _ string, args []string, output io.Writer) error {
+		if len(args) > 1 && args[1] == "list" {
+			_, _ = io.WriteString(output, oneJLink)
+			return nil
+		}
+		if fail != nil {
+			started <- struct{}{}
+			select {
+			case <-fail:
+			case <-ctx.Done():
+			}
+		}
+		return errors.New("exit status 1")
+	}
+}
+
+// releaseHeldOnCleanup releases what the hold still owns before the temporary
+// directory goes: on Windows an open marker blocks its removal.
+func releaseHeldOnCleanup(t *testing.T, application *app) {
+	t.Helper()
+	t.Cleanup(func() {
+		h := application.held
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		for m, timer := range h.markers {
+			if timer != nil {
+				timer.Stop()
+			}
+			m.release()
+		}
+		h.markers = nil
+	})
+}
+
+func newHoldApp(t *testing.T, run commandRunner) *app {
+	t.Helper()
+	isolateTemp(t)
+	application := newApp("nrfutil", run, true, "ready")
+	application.inflightDir = filepath.Join(t.TempDir(), inflightDirName)
+	releaseHeldOnCleanup(t, application)
+	return application
+}
+
+// nextStartNotices ends the program the way a process exit does, closing every
+// held marker without releasing it, then scans as the next start would.
+func nextStartNotices(t *testing.T, application *app) []string {
+	t.Helper()
+	h := application.held
+	h.mu.Lock()
+	for m, timer := range h.markers {
+		if timer != nil {
+			timer.Stop()
+		}
+		if err := m.file.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+	h.markers = nil
+	h.mu.Unlock()
+	return scanUntilEmpty(t, application.inflightDir)
+}
+
+func checkNotice(t *testing.T, notices []string, side, firmware string) {
+	t.Helper()
+	if len(notices) != 1 || !strings.Contains(notices[0], side+" 側") || !strings.Contains(notices[0], firmware) {
+		t.Errorf("notices at the next start = %q, want one naming %s 側 and %s", notices, side, firmware)
+	}
+}
+
+func checkNoNotice(t *testing.T, application *app) {
+	t.Helper()
+	if notices := nextStartNotices(t, application); len(notices) != 0 {
+		t.Errorf("notices at the next start = %q, want none", notices)
+	}
+}
+
+func checkNoMarker(t *testing.T, application *app, when string) {
+	t.Helper()
+	if markers := inflightMarkers(t, application); len(markers) != 0 {
+		t.Errorf("markers %s = %v, want none", when, markers)
+	}
+}
+
+// flashTo runs one flash to its end and reports whether the marker was still
+// on disk when the final event went out.
+func flashTo(t *testing.T, application *app) bool {
+	t.Helper()
+	recorder := &markerCheckingRecorder{ResponseRecorder: httptest.NewRecorder(), dir: application.inflightDir}
+	application.handleFlash(recorder, flashRequest(t, "R", "demo-right.hex", ":00000001FF\n"))
+	if !recorder.finalSeen {
+		t.Fatalf("no final event; body = %s", recorder.Body.String())
+	}
+	return !recorder.goneWhenFinal
+}
+
+func flashToFailure(t *testing.T, application *app) {
+	t.Helper()
+	if !flashTo(t, application) {
+		t.Error("marker already gone when the final event was sent")
+	}
+}
+
+func termLimits(deadline bool) (string, stopLimits) {
+	if deadline {
+		return "with deadline", stopLimits{wait: time.Minute, grace: time.Minute, termDeadline: windowsTermDeadline}
+	}
+	return "without deadline", stopLimits{wait: time.Minute, grace: time.Minute, termDeadline: noTermDeadline}
+}
+
+func TestFailureThenTermKeepsInflightMarker(t *testing.T) {
+	for _, deadline := range []bool{true, false} {
+		name, limits := termLimits(deadline)
+		t.Run(name, func(t *testing.T) {
+			application := newHoldApp(t, failingProgramRunner(nil, nil))
+			flashToFailure(t, application)
+			r := startRunStopLimits(t, application, nil, nil, limits)
+			r.send(t, syscall.SIGTERM)
+			r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
+			checkNotice(t, nextStartNotices(t, application), "R", "demo-right.hex")
+		})
+	}
+}
+
+// The termination signal arrives while nrfutil still runs and nrfutil fails
+// afterwards, as when the system ends it during the wait.
+func TestTermThenFailureKeepsInflightMarker(t *testing.T) {
+	type order struct {
+		name      string
+		interrupt bool
+	}
+	for _, o := range []order{{"term first", false}, {"interrupt then term", true}} {
+		for _, deadline := range []bool{true, false} {
+			name, limits := termLimits(deadline)
+			t.Run(o.name+" "+name, func(t *testing.T) {
+				started := make(chan struct{}, 1)
+				fail := make(chan struct{})
+				application := newHoldApp(t, failingProgramRunner(started, fail))
+				r := startRunStopLimits(t, application, nil, nil, limits)
+				recorder := &markerCheckingRecorder{ResponseRecorder: httptest.NewRecorder(), dir: application.inflightDir}
+				done := make(chan struct{})
+				go func() {
+					application.handleFlash(recorder, flashRequest(t, "R", "demo-right.hex", ":00000001FF\n"))
+					close(done)
+				}()
+				t.Cleanup(func() {
+					application.abortOperations()
+					<-done
+				})
+				waitFor(t, started, "program stage")
+				if o.interrupt {
+					r.send(t, os.Interrupt)
+					r.waitForOutput(t, stopWaitingLine)
+				}
+				r.send(t, syscall.SIGTERM)
+				if !deadline {
+					r.waitForOutput(t, "停止服務\n")
+				}
+				close(fail)
+				if code := waitFor(t, r.code, "runStop to return"); code != 0 {
+					t.Errorf("exit code = %d, want 0; output = %q", code, r.out.String())
+				}
+				waitFor(t, done, "flash handler to return")
+				if !recorder.finalSeen || recorder.goneWhenFinal {
+					t.Errorf("final seen = %v, marker gone at it = %v; want the failure sent with the marker kept", recorder.finalSeen, recorder.goneWhenFinal)
+				}
+				if aborted(application) {
+					t.Error("abortOperations called")
+				}
+				checkNotice(t, nextStartNotices(t, application), "R", "demo-right.hex")
+			})
+		}
+	}
+}
+
+func TestFailedMarkerReleasedWithoutTerm(t *testing.T) {
+	t.Run("hold expires", func(t *testing.T) {
+		application := newHoldApp(t, failingProgramRunner(nil, nil))
+		application.held.period = 50 * time.Millisecond
+		flashToFailure(t, application)
+		for deadline := time.Now().Add(2 * time.Second); len(inflightMarkers(t, application)) != 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("marker still there 2s after a 50ms hold")
+			}
+		}
+		checkNoNotice(t, application)
+	})
+
+	t.Run("app window closed", func(t *testing.T) {
+		application := newHoldApp(t, failingProgramRunner(nil, nil))
+		flashToFailure(t, application)
+		closed := make(chan struct{})
+		close(closed)
+		r := startRunStopLimits(t, application, closed, nil, closeGraceLimits(time.Minute))
+		r.finish(t, 0, "app 視窗已關閉，停止服務\n")
+		checkNoMarker(t, application, "after runStop returned")
+		checkNoNotice(t, application)
+	})
+
+	t.Run("interrupt", func(t *testing.T) {
+		application := newHoldApp(t, failingProgramRunner(nil, nil))
+		flashToFailure(t, application)
+		r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(time.Minute))
+		r.send(t, os.Interrupt)
+		r.finish(t, 0, "收到 "+os.Interrupt.String()+"，停止服務\n")
+		checkNoMarker(t, application, "after runStop returned")
+		checkNoNotice(t, application)
+	})
+
+	t.Run("failed before any write", func(t *testing.T) {
+		shortenJLinkSettle(t, 30*time.Millisecond, 5*time.Millisecond)
+		application := newHoldApp(t, func(_ context.Context, _ string, args []string, output io.Writer) error {
+			if args[1] == "list" {
+				_, _ = io.WriteString(output, zeroDevices)
+				return nil
+			}
+			t.Error("program ran without a J-Link")
+			return nil
+		})
+		if flashTo(t, application) {
+			t.Error("marker still there when a failure before any write was sent")
+		}
+		r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(time.Minute))
+		r.send(t, syscall.SIGTERM)
+		r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
+		checkNoNotice(t, application)
+	})
+
+	t.Run("success", func(t *testing.T) {
+		application := newHoldApp(t, func(_ context.Context, _ string, args []string, output io.Writer) error {
+			if args[1] == "list" {
+				_, _ = io.WriteString(output, oneJLink)
+			}
+			return nil
+		})
+		if flashTo(t, application) {
+			t.Error("marker still there when the success was sent")
+		}
+		r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(time.Minute))
+		r.send(t, syscall.SIGTERM)
+		r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
+		checkNoNotice(t, application)
+	})
+}
+
+func TestIdentityFailureThenTermInflightMarker(t *testing.T) {
+	t.Run("program step failed", func(t *testing.T) {
+		e := newIdentityEnv(t, false)
+		e.app.inflightDir = filepath.Join(t.TempDir(), inflightDirName)
+		releaseHeldOnCleanup(t, e.app)
+		e.seed(serialWithStart(t, 1021))
+		e.runner.programs = []programStep{{output: "Programming\nError: fake\n", err: errFakeProgram}}
+		if last, _ := e.flashDone("L"); last.Success {
+			t.Fatalf("last event = %+v", last)
+		}
+		if markers := inflightMarkers(t, e.app); len(markers) != 1 {
+			t.Errorf("markers after the failure = %v, want one", markers)
+		}
+		r := startRunStopLimits(t, e.app, nil, nil, closeGraceLimits(time.Minute))
+		r.send(t, syscall.SIGTERM)
+		r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
+		checkNotice(t, nextStartNotices(t, e.app), "L", "shared.hex")
+	})
+
+	t.Run("stopped before the program step", func(t *testing.T) {
+		shortenJLinkSettle(t, 30*time.Millisecond, 5*time.Millisecond)
+		e := newIdentityEnv(t, false)
+		e.app.inflightDir = filepath.Join(t.TempDir(), inflightDirName)
+		releaseHeldOnCleanup(t, e.app)
+		e.seed(serialWithStart(t, 1021))
+		e.runner.lists = []string{eraseTestJLink, zeroDevices}
+		if last, _ := e.flashDone("L"); last.Success || !strings.Contains(last.Message, "找不到 J-Link") {
+			t.Fatalf("last event = %+v", last)
+		}
+		if e.programs() != 0 {
+			t.Error("program ran")
+		}
+		checkNoMarker(t, e.app, "after the failure")
+		r := startRunStopLimits(t, e.app, nil, nil, closeGraceLimits(time.Minute))
+		r.send(t, syscall.SIGTERM)
+		r.finish(t, 0, "收到 "+syscall.SIGTERM.String()+"，停止服務\n")
+		checkNoNotice(t, e.app)
+	})
+}

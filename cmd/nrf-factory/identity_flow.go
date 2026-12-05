@@ -552,7 +552,7 @@ func (a *app) assignSerial(sp *serialProject, side string, d chipDecision) (uint
 	return n, nil
 }
 
-func (a *app) runIdentityFlash(ctx context.Context, output io.Writer, target projectCounts, sp *serialProject, side string, shared []byte) identityOutcome {
+func (a *app) runIdentityFlash(ctx context.Context, output io.Writer, target projectCounts, sp *serialProject, side string, shared []byte, trace *programTrace) identityOutcome {
 	spec := target.identity
 	command := a.currentCommand()
 	jlink, err := a.waitForOneJLink(ctx, command, output, a.writesHalted)
@@ -637,7 +637,7 @@ func (a *app) runIdentityFlash(ctx context.Context, output io.Writer, target pro
 	}
 	defer os.Remove(tempPath)
 
-	trace := &programTrace{expect: jlink}
+	trace.expect = jlink
 	var markErr error
 	if d.assigns() {
 		trace.onRun = func() error {
@@ -803,7 +803,12 @@ func (a *app) flashIdentity(w http.ResponseWriter, firmware io.Reader, target pr
 	}
 	defer a.clearBusy(gen)
 	marker := a.markInflight(target.name, side, displayName)
-	defer marker.release()
+	handed := false
+	defer func() {
+		if !handed {
+			marker.release()
+		}
+	}()
 
 	stream := newEventWriter(w)
 	a.setActiveStream(stream)
@@ -815,7 +820,8 @@ func (a *app) flashIdentity(w http.ResponseWriter, firmware io.Reader, target pr
 
 	ctx, cancel := a.opContext(flashTimeout)
 	defer cancel()
-	outcome := a.runIdentityFlash(ctx, stream, target, sp, side, shared)
+	trace := &programTrace{}
+	outcome := a.runIdentityFlash(ctx, stream, target, sp, side, shared, trace)
 	_ = stream.flushPending()
 
 	state := a.finishProjectFlash(gen, target.id, side, outcome.success && outcome.credit)
@@ -847,7 +853,7 @@ func (a *app) flashIdentity(w http.ResponseWriter, firmware io.Reader, target pr
 		message += "（" + outcome.note + "）"
 	}
 	fmt.Fprintln(a.runLog, "燒錄結果："+logSafe(message))
-	marker.release()
+	handed = a.endFailedFlash(marker, trace.ran)
 	_ = stream.event("error", message, true, false, &state)
 }
 
