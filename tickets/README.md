@@ -60,7 +60,7 @@ todo 項目都已鏡射為 GitHub issues；done 項目的 issue 已關閉或沒�
 | --- | --- | --- | --- | --- | --- |
 | [flash-01](flash-01-side-detection.md) | 從韌體內容分辨 L / R 並自動計數 | P2 | todo | #11 | v1.1.0 |
 | [flash-02](flash-02-ble-identity-after-flash.md) | 燒錄不同韌體後的廣播與連線差異 | P2 | done | #12 | v1.1.0 |
-| [flash-03](flash-03-erase-and-stale-data.md) | 整片抹除的入口與殘留資料 | P1 | todo | #24 | v1.4.0 |
+| [flash-03](flash-03-erase-and-stale-data.md) | 整片抹除的入口與殘留資料 | P1 | todo | #24 | On hold |
 | [flash-04](flash-04-flash-progress-feedback.md) | 燒錄期間沒有進度回饋 | P3 | done | #25 | v1.1.0 |
 | [flash-05](flash-05-readback-protection.md) | 寫入途中 J-Link 斷電後目標進入讀取保護，錯誤訊息沒有指出處置 | P1 | todo | #52 | v1.2.0 |
 | [flash-06](flash-06-serial-allocation.md) | 程式負責流水號的配號保存與左右手比對 | P1 | done | #88 | v1.4.0 |
