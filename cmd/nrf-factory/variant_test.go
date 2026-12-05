@@ -199,9 +199,13 @@ func TestFatalReachesTheRunLogAndTheDialogOnlyInTheGUIBuild(t *testing.T) {
 }
 
 func TestGUIBuildWithoutABrowserReportsInsteadOfOpeningATab(t *testing.T) {
-	prev := browserFinder
+	prevFinder, prevOpener := browserFinder, browserOpener
 	browserFinder = func() (string, bool) { return "", false }
-	t.Cleanup(func() { browserFinder = prev })
+	browserOpener = func(string) error {
+		t.Error("GUI build handed the URL to the default browser")
+		return nil
+	}
+	t.Cleanup(func() { browserFinder, browserOpener = prevFinder, prevOpener })
 
 	var out bytes.Buffer
 	session, problem := launchWindow("http://127.0.0.1:0", false, true, &out)
@@ -211,8 +215,68 @@ func TestGUIBuildWithoutABrowserReportsInsteadOfOpeningATab(t *testing.T) {
 	if problem != guiNoBrowserMessage {
 		t.Errorf("problem = %q, want %q", problem, guiNoBrowserMessage)
 	}
-	if strings.Contains(out.String(), "一般分頁") {
+	if strings.Contains(out.String(), "預設瀏覽器") {
 		t.Errorf("GUI build reports falling back to a tab:\n%s", out.String())
+	}
+}
+
+func TestConsoleBuildWithoutABrowserDoesNotClaimATabOpened(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		openErr error
+		want    string
+	}{
+		{"handed to the system", nil, "找不到 Chrome 或 Edge，已把網址交給系統的預設瀏覽器；沒有看到分頁時，先回應系統跳出的視窗，或用上面完整的網址（含 # 之後）自行開啟；按 Ctrl+C 停止\n"},
+		{"handing off failed", errors.New("no handler"), "找不到 Chrome 或 Edge，也無法交給系統的預設瀏覽器開啟；用上面完整的網址（含 # 之後）自行開啟，按 Ctrl+C 停止\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prevFinder, prevOpener := browserFinder, browserOpener
+			browserFinder = func() (string, bool) { return "", false }
+			var opened []string
+			browserOpener = func(url string) error {
+				opened = append(opened, url)
+				return tc.openErr
+			}
+			t.Cleanup(func() { browserFinder, browserOpener = prevFinder, prevOpener })
+
+			const url = "http://127.0.0.1:0/#token=abc"
+			var out bytes.Buffer
+			session, problem := launchWindow(url, false, false, &out)
+			if session != nil || problem != "" {
+				t.Fatalf("launchWindow = %v, %q; want no session and no problem", session, problem)
+			}
+			if len(opened) != 1 || opened[0] != url {
+				t.Errorf("opened %q, want [%q]", opened, url)
+			}
+			if out.String() != tc.want {
+				t.Errorf("output %q, want %q", out.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestConsoleBuildSaysWhyTheWindowCouldNotOpen(t *testing.T) {
+	prevFinder, prevOpener := browserFinder, browserOpener
+	missing := filepath.Join(t.TempDir(), "missing-browser")
+	browserFinder = func() (string, bool) { return missing, true }
+	browserOpener = func(string) error { return nil }
+	t.Cleanup(func() { browserFinder, browserOpener = prevFinder, prevOpener })
+	t.Setenv("NRF_FACTORY_PROFILE", t.TempDir())
+
+	var out bytes.Buffer
+	session, problem := launchWindow("http://127.0.0.1:0/#token=abc", false, false, &out)
+	if session != nil || problem != "" {
+		t.Fatalf("launchWindow = %v, %q; want no session and no problem", session, problem)
+	}
+	got := out.String()
+	if strings.Contains(got, "找不到 Chrome") {
+		t.Errorf("a browser that was found is reported as missing:\n%s", got)
+	}
+	if !strings.HasPrefix(got, "無法開啟 app 視窗（") || !strings.Contains(got, "missing-browser") || !strings.Contains(got, "），已把網址交給系統的預設瀏覽器；") {
+		t.Errorf("output %q does not give the reason before the hand-off", got)
+	}
+	if strings.Contains(got, "token=") || strings.Count(got, "\n") != 1 {
+		t.Errorf("output %q repeats the URL or is not one line", got)
 	}
 }
 
