@@ -39,7 +39,7 @@
 - Microsoft 的 HandlerRoutine 文件（依據：文件）：
   - CTRL_CLOSE_EVENT 的時限是 `SPI_GETHUNGAPPTIMEOUT`，預設 5000 ms。
   - 設計時依文件認為工作管理員的「結束工作」送的也是 CTRL_CLOSE_EVENT。2026-12-02 的實測（Windows 11 虛擬機，main 41784b3 建置的主控台版）與此不符：在「處理程序」頁對程式那一列按結束工作，沒有確認對話框，程式立即結束、結束碼 1，與 taskkill /F 相同，nrfutil 繼續做完。對整個終端機群組那一列按結束工作沒有測。
-  - CTRL_LOGOFF 和 CTRL_SHUTDOWN 只有服務收得到，互動程式在登出或關機時直接被結束，收不到事件。
+  - CTRL_LOGOFF 和 CTRL_SHUTDOWN 只有服務收得到，互動程式在登出或關機時直接被結束，收不到事件。（補註：2026-12-05 在 Windows 11 虛擬機以 GUI 版實測，燒錄中登出與關機時程式都收到了結束要求，記錄檔有「收到 terminated，停止服務」，見 #131。）
 - 子行程隔離與暫存檔：
   - nrfutil 透過 `proc_windows.go` 的 `isolateCommand` 以 `CREATE_NEW_PROCESS_GROUP` 加 `CREATE_NO_WINDOW` 啟動，有自己的隱藏主控台，收不到我們主控台的事件。
   - 我們的程式被結束時，nrfutil 不會跟著結束（實測：關主控台後燒錄寫完）。
@@ -65,7 +65,7 @@
 | taskkill（不帶 /F） | 無效，系統回覆只能強制終止 | 不受影響 | 不受影響 | 不受影響 | 程式繼續跑 | 實測 |
 | taskkill /F | TerminateProcess | 寫完，結果遺失 | 留下 | 留著 | 1 | 推論，需 VM 驗證 |
 | taskkill /F /T | 依父行程結束整棵樹，包含 Chrome 和 nrfutil 的四層行程 | 寫到一半 | 留下 | 結束 | 1 | 推論。機制與 `killCommandTree` 相同，而那條實測在約 0.1 秒內殺掉整棵樹 |
-| 登出或關機 | 互動程式收不到事件，直接被結束 | nrfutil 也是互動行程，推論會被結束，目標可能寫到一半 | 留下 | 被結束 | 不明 | 文件加推論，未實測 |
+| 登出或關機 | 互動程式收不到事件，直接被結束 | nrfutil 也是互動行程，推論會被結束，目標可能寫到一半 | 留下 | 被結束 | 不明 | 文件加推論，未實測（補註：2026-12-05 在 Windows 11 虛擬機以 GUI 版實測，程式收到了結束要求，記錄檔有「收到 terminated，停止服務」，見 #131） |
 
 還有兩點：
 
