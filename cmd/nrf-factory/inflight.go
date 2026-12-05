@@ -120,6 +120,61 @@ func (m *inflightMarker) release() {
 	m.once.Do(func() { releaseInflight(m.file, m.path) })
 }
 
+// Logoff and shutdown end nrfutil before the program hears of it: on a Windows
+// 11 VM on 2026-12-05 the failed result came before the termination signal by
+// 1.8 s and 1.16 s (logoff) and 0.6 s and 0.43 s (shutdown), two runs each.
+const failedMarkerHold = 10 * time.Second
+
+// A marker held after keep has a nil timer.
+type markerHold struct {
+	mu      sync.Mutex
+	period  time.Duration
+	kept    bool
+	markers map[*inflightMarker]*time.Timer
+}
+
+func (h *markerHold) hold(m *inflightMarker) {
+	if m == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.markers == nil {
+		h.markers = map[*inflightMarker]*time.Timer{}
+	}
+	if h.kept {
+		h.markers[m] = nil
+		return
+	}
+	h.markers[m] = time.AfterFunc(h.period, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if _, ok := h.markers[m]; ok && !h.kept {
+			delete(h.markers, m)
+			m.release()
+		}
+	})
+}
+
+func (h *markerHold) keep() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.kept = true
+}
+
+func (h *markerHold) drop() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.kept {
+		return
+	}
+	for m, timer := range h.markers {
+		timer.Stop()
+		m.release()
+	}
+	h.markers = nil
+}
+
 func readInflight(r io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, maxInflightBytes+1))
 	if err != nil {

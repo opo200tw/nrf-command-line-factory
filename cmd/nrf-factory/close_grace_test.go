@@ -64,6 +64,7 @@ func newCloseGraceApp(t *testing.T, release <-chan struct{}) (*app, chan []strin
 	started := make(chan []string, 4)
 	application := newApp("nrfutil", gatedRunner(started, release), true, "ready")
 	application.inflightDir = filepath.Join(t.TempDir(), inflightDirName)
+	releaseHeldOnCleanup(t, application)
 	return application, started
 }
 

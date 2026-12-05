@@ -200,6 +200,7 @@ type app struct {
 	console      io.Writer
 	// inflightDir is empty when unconfirmed-flash markers are off, as in tests.
 	inflightDir string
+	held        *markerHold
 	notices     []string
 	flashStream *eventWriter
 	pageServed  atomic.Bool
@@ -290,6 +291,7 @@ func newApp(command string, run commandRunner, ready bool, message string) *app 
 		abortOps:     abortOps,
 		runLog:       io.Discard,
 		console:      os.Stdout,
+		held:         &markerHold{period: failedMarkerHold},
 	}
 	a.probe = func(command string) toolStatus { return preflight(a.currentEnv(), command) }
 	if run == nil {
@@ -568,7 +570,12 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	// keeps a panic between here and there from wedging busy at true forever.
 	defer a.clearBusy(gen)
 	marker := a.markInflight(target.name, side, displayName)
-	defer marker.release()
+	handed := false
+	defer func() {
+		if !handed {
+			marker.release()
+		}
+	}()
 
 	stream := newEventWriter(w)
 	a.setActiveStream(stream)
@@ -582,7 +589,8 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 	// while the timeout still places an upper bound on the operation.
 	ctx, cancel := a.opContext(flashTimeout)
 	defer cancel()
-	err = a.program(ctx, stream, tempPath, target.eraseAll)
+	trace := &programTrace{}
+	err = a.programTraced(ctx, stream, tempPath, target.eraseAll, trace)
 	_ = stream.flushPending()
 
 	success := err == nil
@@ -597,8 +605,19 @@ func (a *app) handleFlash(w http.ResponseWriter, r *http.Request) {
 
 	message := flashFailureMessage(ctx, err, target.id)
 	fmt.Fprintln(a.runLog, "燒錄結果："+logSafe(message))
-	marker.release()
+	handed = a.endFailedFlash(marker, trace.ran)
 	_ = stream.event("error", message, true, false, &state)
+}
+
+// endFailedFlash reports whether the marker went to the hold, which then owns
+// its release.
+func (a *app) endFailedFlash(marker *inflightMarker, wrote bool) bool {
+	if !wrote {
+		marker.release()
+		return false
+	}
+	a.held.hold(marker)
+	return true
 }
 
 func (a *app) announceFlash(stream *eventWriter, target projectCounts, side, displayName, versionMessage string) {
@@ -642,6 +661,9 @@ func flashFailureMessage(ctx context.Context, err error, projectID string) strin
 // markInflight never blocks a flash: without a marker the only loss is the
 // reminder after a hard stop.
 func (a *app) markInflight(projectName, side, firmware string) *inflightMarker {
+	// A new flash means the program was still in use after a held failure, so
+	// that failure was shown and no stop cut it off.
+	a.held.drop()
 	if a.inflightDir == "" {
 		return nil
 	}
@@ -2564,6 +2586,7 @@ func runStop(a *app, gui bool, session stopSession, server stopServer, sig <-cha
 			log.Print(err)
 		}
 	}
+	a.held.keep()
 
 	a.stopAccepting()
 	installLimit := abortGrace
@@ -2662,6 +2685,7 @@ func waitUntilIdle(a *app, sig <-chan os.Signal, limit time.Duration, out io.Wri
 				return fmt.Sprintf("收到 %s", s), false
 			}
 			if hasDeadline != nil && hasDeadline(s) {
+				a.haltNewWrites()
 				return "", true
 			}
 			if !noticed {

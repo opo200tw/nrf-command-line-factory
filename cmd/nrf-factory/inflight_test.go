@@ -407,14 +407,15 @@ func TestFlashRemovesInflightMarkerAfterEveryResult(t *testing.T) {
 		name    string
 		program func(ctx context.Context, application *app) error
 		result  string
+		held    bool
 	}{
-		{"success", func(context.Context, *app) error { return nil }, "燒錄結果：R 側燒錄成功"},
-		{"failure", func(context.Context, *app) error { return errors.New("exit status 1") }, "燒錄結果：燒錄失敗"},
+		{"success", func(context.Context, *app) error { return nil }, "燒錄結果：R 側燒錄成功", false},
+		{"failure", func(context.Context, *app) error { return errors.New("exit status 1") }, "燒錄結果：燒錄失敗", true},
 		{"aborted", func(ctx context.Context, application *app) error {
 			application.abortOperations()
 			<-ctx.Done()
 			return ctx.Err()
-		}, "燒錄結果：燒錄已被強制中止"},
+		}, "燒錄結果：燒錄已被強制中止", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -431,6 +432,8 @@ func TestFlashRemovesInflightMarkerAfterEveryResult(t *testing.T) {
 				return tc.program(ctx, application)
 			}, true, "ready")
 			application.inflightDir = dir
+			application.held.period = 50 * time.Millisecond
+			releaseHeldOnCleanup(t, application)
 			runLog := &markerCheckingLog{dir: dir}
 			application.runLog = runLog
 
@@ -440,8 +443,8 @@ func TestFlashRemovesInflightMarkerAfterEveryResult(t *testing.T) {
 			if !recorder.finalSeen {
 				t.Fatalf("no final event; body = %s", recorder.Body.String())
 			}
-			if !recorder.goneWhenFinal {
-				t.Error("marker still on disk when the final event was sent")
+			if recorder.goneWhenFinal == tc.held {
+				t.Errorf("marker gone when the final event was sent = %v, want %v", recorder.goneWhenFinal, !tc.held)
 			}
 			if len(markersDuringProgram) != 1 || !inflightNameRe.MatchString(markersDuringProgram[0]) {
 				t.Fatalf("markers while programming = %v", markersDuringProgram)
@@ -452,8 +455,10 @@ func TestFlashRemovesInflightMarkerAfterEveryResult(t *testing.T) {
 			if !runLog.presentAt[0] {
 				t.Error("marker removed before the result line was written")
 			}
-			if names := inflightFiles(t, dir); len(names) != 0 {
-				t.Errorf("marker left after the flash: %v", names)
+			for deadline := time.Now().Add(2 * time.Second); len(inflightFiles(t, dir)) != 0; time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("marker left 2s after the flash: %v", inflightFiles(t, dir))
+				}
 			}
 		})
 	}

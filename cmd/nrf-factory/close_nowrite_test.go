@@ -71,6 +71,7 @@ func startNoWriteFlashWith(t *testing.T, runner *noWriteRunner, grace time.Durat
 	runner.programDone = make(chan struct{}, 1)
 	application := newApp("nrfutil", runner.run, true, "ready")
 	application.inflightDir = filepath.Join(t.TempDir(), inflightDirName)
+	releaseHeldOnCleanup(t, application)
 	f := &noWriteFlash{
 		application: application,
 		runner:      runner,
