@@ -47,7 +47,7 @@
 1. 設定的 nrfutil：工程師執行一次 `-set-nrfutil <路徑>`，程式把那個檔的實際路徑與 SHA-256 記在本帳號的設定檔。每次啟動時，在第一次執行之前先比對雜湊。設定檔的雜湊只涵蓋入口這一個執行檔（啟動器）；core 與 device 命令的套件檔由正式版建置時記下的雜湊比對，安裝出來的執行檔不在每次執行時重新驗證（已知，由 #104 追蹤）。Windows 上請用主控台版 `nrf-factory-windows-amd64-console.exe` 執行 `-set-nrfutil`、`-unset-nrfutil` 與 `-check` 這些命令，GUI 版看不到輸出。
 2. 內附的 nrfutil：執行檔旁或上一層的 `3rd`。以 `make dist` 或 `make package` 建置的正式版會先比對建置時記下的 SHA-256，不符就擋下、不改用其他來源；自行以 `make build` 或 `go build` 建置的開發版不比對，內附的套件檔也不比對。
 
-不論採用的是哪一個來源，正式模式的 nRF Util 安裝目錄一律是程式的專屬安裝目錄（狀態目錄下的 `nrfutil-home` 裡、以固定版本命名的版本目錄）：設定的 nrfutil 釘選的是啟動器，core 與 device 命令仍由程式從 `3rd` 裡的套件檔裝進專屬安裝目錄。外部設的 `NRFUTIL_HOME` 會被覆寫，主控台、記錄檔與燒錄軌跡顯示「已忽略 NRFUTIL_HOME（需 -dev）」。共用安裝目錄在正式模式不讀、不寫、不刪：2026-12-05 在 Windows 11 虛擬機實測既有工站升級（共用安裝目錄裡是 core 8.2.0 加 device 2.19.4），新版裝進專屬安裝目錄並燒錄成功，共用安裝目錄前後逐檔相同，之後舊版 v1.3.0 照舊可用；共用安裝目錄是 core 9.0.0 的情形還沒有做。安裝流程、升級與清理舊版本目錄見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 A.2 節。
+不論採用的是哪一個來源，正式模式的 nRF Util 安裝目錄一律是程式的專屬安裝目錄（狀態目錄下的 `nrfutil-home` 裡、以固定版本命名的版本目錄）：設定的 nrfutil 釘選的是啟動器，core 與 device 命令仍由程式從 `3rd` 裡的套件檔裝進專屬安裝目錄。外部設的 `NRFUTIL_HOME` 會被覆寫，主控台、記錄檔與燒錄軌跡顯示「已忽略 NRFUTIL_HOME（需 -dev）」。共用安裝目錄在正式模式不讀、不寫、不刪：2026-12-05 在 Windows 11 虛擬機實測既有工站升級（共用安裝目錄裡是 core 8.2.0 加 device 2.19.4），新版裝進專屬安裝目錄並燒錄成功，共用安裝目錄前後逐檔相同，之後舊版 v1.3.0 照舊可用；共用安裝目錄是 core 9.0.0 的情形在 Windows 上還沒有做，2026-12-05 在 macOS 以替代的家目錄做過等效情境，程式照樣裝內附的版本，那份共用安裝目錄前後不變（docs/TESTING.md）。安裝流程、升級與清理舊版本目錄見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 A.2 節。
 
 PATH 上的 nrfutil 在正式模式不採用。沒有設定、也沒有內附時，畫面與主控台顯示「找不到 nrfutil，請聯絡工程人員」，燒錄與偵測都會被拒絕；這時 PATH 上若有 nrfutil，主控台與畫面的燒錄軌跡另顯示一行「PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev」。
 
@@ -207,13 +207,13 @@ Windows 有兩個執行檔：
 
 #### macOS Gatekeeper
 
-本機 `go build` 的產物通常沒有 quarantine，可直接跑。若從下載／AirDrop 複製到別台 Mac，可能被擋：
+本機 `go build` 的產物通常沒有 quarantine，可直接跑。若從下載／AirDrop 複製到別台 Mac，可能被擋。從 Finder 雙擊被擋時，系統跳出「未打開「nrf-factory-darwin-arm64」」的對話框，按鈕是「完成」、「丟到垃圾桶」（預設鈕）與說明鈕：請按「完成」，再到系統設定的「隱私權與安全性」按「仍要打開」放行，之後程式在一個終端機視窗裡執行（2026-12-05 在 macOS 26.3.1 實測；用的是 open 指令，與 Finder 雙擊走同一條 LaunchServices 路徑，不是實際雙擊；見 docs/INSTALL-AND-RUN.md B.2 節「macOS Gatekeeper」）。也可以在終端機先清掉隔離屬性：
 
 ```bash
 xattr -d com.apple.quarantine nrf-factory-darwin-arm64
 ```
 
-或在 Finder 右鍵 → 開啟。執行檔未簽章、未 notarize。
+執行檔未簽章、未 notarize。
 
 #### Windows 下載後解除封鎖
 
@@ -311,7 +311,7 @@ Unblock-File .\nrf-factory-<version>-windows-amd64.zip
 | 失敗訊息結尾是「目標已開始整片抹除，目前沒有完整的韌體，請重新燒錄；重燒若仍失敗，可能需要由工程人員執行 nrfutil device recover」 | `erase` 為 `all` 的專案，燒錄步驟以連不上 J-Link 與讀取保護以外的方式失敗（包含逾時與強制停止）；抹除與燒錄在同一個步驟內，程式把它當成抹除已經開始 | 目標上可能已經沒有完整的韌體。確認接線與供電後，用 `erase` 為 `all` 的專案重燒；仍失敗而接線與供電都正常，就請工程人員執行 recover（會清除晶片上所有內容）。見 docs/PROJECT-PROFILES.md 的「整片抹除之後的失敗」 |
 | 燒錄失敗：目標已啟用讀取保護，無法抹除或燒錄 | 晶片已啟用讀取保護，而專案的 `erase` 是 `ranges` 或沒有專案設定檔（`all` 的專案會直接抹除並燒錄，不會停下來）。燒錄或抹除途中 J-Link 掉線或斷電可能造成，量產韌體自己啟用保護時也會遇到 | 改用 `erase` 為 `all` 的專案重燒，或請工程人員以 nrfutil 執行 recover；兩種做法都會清除晶片上所有內容。見 docs/PROJECT-PROFILES.md 的「目標已啟用讀取保護」 |
 | 非 `.hex` 被拒 | 第一版只收 hex | 換成 `.hex` |
-| macOS 打不開 | Gatekeeper quarantine | 見上方 `xattr` / 右鍵開啟 |
+| macOS 打不開 | Gatekeeper quarantine | 見上方「macOS Gatekeeper」：按「完成」後到系統設定的「隱私權與安全性」按「仍要打開」，或以 `xattr` 清掉隔離屬性 |
 | Windows 被攔下或雙擊沒有反應 | 下載的 zip 帶網路來源標記（Mark-of-the-Web） | 見上方「Windows 下載後解除封鎖」 |
 | 關掉 app 視窗後服務就停了 | 這是預設行為（關窗＝停服務） | 想保留服務改用 `-no-browser`，再自行開網址 |
 | 畫面顯示連線金鑰不符 | 開的網址少了 # 之後的連線金鑰，或是程式重啟前的舊網址、書籤 | 改用程式開啟的視窗，或複製主控台這次印出的完整網址（含 # 之後）重新開啟 |

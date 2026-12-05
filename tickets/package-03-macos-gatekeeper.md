@@ -5,7 +5,7 @@
 - 狀態: done
 
 ## 背景
-目前的 macOS 執行檔沒有 Developer ID 簽章，也未 notarize。從網路下載的副本帶有 quarantine 屬性，靠 xattr 指令或右鍵開啟繞過，這個做法已寫在 README 與 docs/INSTALL-AND-RUN.md 裡。
+目前的 macOS 執行檔沒有 Developer ID 簽章，也未 notarize。從網路下載的副本帶有 quarantine 屬性，可以用 xattr 指令清掉，或在 Finder 雙擊被擋後按「完成」，再到系統設定的「隱私權與安全性」按「仍要打開」放行（之後程式在一個終端機視窗裡執行）；這兩個做法已寫在 README 與 docs/INSTALL-AND-RUN.md 裡。
 
 決策：採方向 (a)，維持未簽章。沒有 Apple Developer ID，而且 macOS 版只供開發與驗證使用，產線平台是 Windows。之後取得 Developer ID 再重開。
 
@@ -18,6 +18,9 @@
 - [x] 評估並決策以下三個方向之一：(a) 維持未簽章並在文件中說明 xattr 操作、(b) 採用 ad-hoc codesign、(c) 採用 Developer ID 簽章並送 notarize
 - 若採用簽章方案，記錄所用憑證與 codesign / notarytool 的操作步驟（未採用簽章方案，不適用）
 - [x] 更新 README 與 docs/INSTALL-AND-RUN.md 反映最終決策
+
+## 進度
+- 2026-12-05：從 Finder 雙擊被 Gatekeeper 擋下時的放行步驟已實測，寫在 docs/INSTALL-AND-RUN.md B.2 節「macOS Gatekeeper」。
 
 ## 相關
 - 檔案: README.md, docs/INSTALL-AND-RUN.md
