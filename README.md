@@ -194,7 +194,7 @@ Windows 有兩個執行檔：
 ./dist/nrf-factory-darwin-arm64 -addr 127.0.0.1:17832
 ```
 
-需已安裝 Chrome、Edge、Chromium 或 Brave 其一才會走 app 視窗；否則把網址交給系統的預設瀏覽器開一般分頁（Windows GUI 版不退回，以對話框報錯結束）。
+需已安裝 Chrome、Edge、Chromium 或 Brave 其一才會走 app 視窗；否則把網址交給系統的預設瀏覽器開啟（Windows GUI 版不退回，以對話框報錯結束）。
 
 #### 記錄檔
 

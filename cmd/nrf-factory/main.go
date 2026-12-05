@@ -2482,10 +2482,10 @@ func main() {
 }
 
 // launchWindow opens a dedicated Chrome/Edge app window whose close ends the
-// session. The console build hands the URL to the default browser instead and
-// cannot tell whether a tab opened; the GUI
-// build cannot, since without the app window nothing could stop it, so it
-// returns the problem to report instead.
+// session. Without one the console build hands the URL to the default browser
+// and cannot tell whether a tab opened. The GUI build does not fall back,
+// since without the app window nothing could stop it, so it returns the
+// problem to report instead.
 func launchWindow(url string, noBrowser, gui bool, out io.Writer) (*browserSession, string) {
 	if noBrowser {
 		if gui {
@@ -2511,12 +2511,16 @@ func launchWindow(url string, noBrowser, gui bool, out io.Writer) (*browserSessi
 		}
 		return nil, guiWindowFailedPrefix + logSafe(err.Error())
 	}
+	lead := "找不到 Chrome 或 Edge"
+	if !errors.Is(err, errNoBrowser) {
+		lead = "無法開啟 app 視窗（" + logSafe(err.Error()) + "）"
+	}
 	if err := browserOpener(url); err != nil {
 		log.Printf("open browser: %v", err)
-		fmt.Fprintln(out, "找不到 Chrome 或 Edge，也無法交給系統的預設瀏覽器開啟；用上面完整的網址（含 # 之後）自行開啟，按 Ctrl+C 停止")
+		fmt.Fprintln(out, lead+"，也無法交給系統的預設瀏覽器開啟；用上面完整的網址（含 # 之後）自行開啟，按 Ctrl+C 停止")
 		return nil, ""
 	}
-	fmt.Fprintln(out, "找不到 Chrome 或 Edge，已把網址交給系統的預設瀏覽器；沒有看到分頁時，先回應系統跳出的視窗，或用上面完整的網址（含 # 之後）自行開啟；按 Ctrl+C 停止")
+	fmt.Fprintln(out, lead+"，已把網址交給系統的預設瀏覽器；沒有看到分頁時，先回應系統跳出的視窗，或用上面完整的網址（含 # 之後）自行開啟；按 Ctrl+C 停止")
 	return nil, ""
 }
 
