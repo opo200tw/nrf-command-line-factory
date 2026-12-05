@@ -100,13 +100,8 @@ func checkNoMarker(t *testing.T, application *app, when string) {
 	}
 }
 
-// flashTo runs one flash to its end and reports whether the marker was still
-// on disk when the final event went out.
-func flashTo(t *testing.T, application *app) bool {
-	t.Helper()
-	return flashFileTo(t, application, "R", "demo-right.hex")
-}
-
+// flashFileTo runs one flash to its end and reports whether the marker was
+// still on disk when the final event went out.
 func flashFileTo(t *testing.T, application *app, side, firmware string) bool {
 	t.Helper()
 	recorder := &markerCheckingRecorder{ResponseRecorder: httptest.NewRecorder(), dir: application.inflightDir}
@@ -119,7 +114,7 @@ func flashFileTo(t *testing.T, application *app, side, firmware string) bool {
 
 func flashToFailure(t *testing.T, application *app) {
 	t.Helper()
-	if !flashTo(t, application) {
+	if !flashFileTo(t, application, "R", "demo-right.hex") {
 		t.Error("marker already gone when the final event was sent")
 	}
 }
@@ -166,12 +161,19 @@ func TestFailureThenStopKeepsInflightMarker(t *testing.T) {
 	for _, s := range stops {
 		t.Run(s.name, func(t *testing.T) {
 			application := newHoldApp(t, failingProgramRunner(nil, nil))
-			application.held.period = 200 * time.Millisecond
+			application.held.period = time.Hour
 			flashToFailure(t, application)
 			r := s.begin(t, application, s.limits)
 			r.finish(t, 0, s.output)
 			// The stop can outlive the hold: Shutdown alone may take 5 s.
-			time.Sleep(3 * application.held.period)
+			application.held.mu.Lock()
+			for _, timer := range application.held.markers {
+				if timer != nil {
+					timer.Reset(0)
+				}
+			}
+			application.held.mu.Unlock()
+			time.Sleep(100 * time.Millisecond)
 			if markers := inflightMarkers(t, application); len(markers) != 1 {
 				t.Errorf("markers after the stop outlived the hold = %v, want the failed one", markers)
 			}
@@ -286,7 +288,7 @@ func TestFailedMarkerReleased(t *testing.T) {
 			t.Error("program ran without a J-Link")
 			return nil
 		})
-		if flashTo(t, application) {
+		if flashFileTo(t, application, "R", "demo-right.hex") {
 			t.Error("marker still there when a failure before any write was sent")
 		}
 		r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(time.Minute))
@@ -302,7 +304,7 @@ func TestFailedMarkerReleased(t *testing.T) {
 			}
 			return nil
 		})
-		if flashTo(t, application) {
+		if flashFileTo(t, application, "R", "demo-right.hex") {
 			t.Error("marker still there when the success was sent")
 		}
 		r := startRunStopLimits(t, application, nil, nil, closeGraceLimits(time.Minute))
