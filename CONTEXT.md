@@ -32,7 +32,7 @@
 | 啟動器 | Nordic 的 nrfutil 執行檔（launcher）本身，負責安裝與呼叫 core；內附的 nrfutil 與設定的 nrfutil 指的都是一份啟動器 | nrfutil 本體 |
 | nRF Util 安裝目錄 | 啟動器存放 core 與各個命令的目錄；工具檢查與 `-check` 顯示的 core 版本是這裡的版本，不是啟動器本身的版本 | 核心目錄 |
 | 共用安裝目錄 | 沒有另外指定時啟動器預設使用的 nRF Util 安裝目錄，同一個帳號下所有使用 nRF Util 的程式共用 | 預設目錄、家目錄的 nrfutil |
-| 狀態目錄 | 放程式狀態的目錄，也是記錄檔資料夾的上一層；`inflight` 資料夾與 `nrfutil-home` 都在這裡 | 資料目錄、設定目錄（設定目錄是另一個放設定檔的地方） |
+| 狀態目錄 | 放程式狀態的目錄，也是記錄檔資料夾的上一層；`inflight` 資料夾、`nrfutil-home` 與放配號紀錄檔的 `serials` 資料夾都在這裡 | 資料目錄、設定目錄（設定目錄是另一個放設定檔的地方） |
 | 版本目錄 | 狀態目錄下 `nrfutil-home` 裡的子目錄，以固定的 core 與 device 版本命名；正式模式把它當成專屬安裝目錄交給啟動器 | 版本資料夾 |
 | 專屬安裝目錄 | 程式指定給啟動器、只由本程式安裝與使用的 nRF Util 安裝目錄，也就是目前固定版本的那一個版本目錄（上一層是 `nrfutil-home`），裡面是固定版本的 core 與 device 命令 | 私有目錄、本地 nrfutil |
 | 套件檔 | Nordic 發行的 nRF Util core 或 device 命令的 tarball；release zip 的 3rd 資料夾裡隨程式提供的稱為內附的套件檔 | 安裝包、離線包 |

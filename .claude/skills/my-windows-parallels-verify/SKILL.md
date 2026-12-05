@@ -37,14 +37,17 @@ Windows-side checks run against the local Parallels VM named `Windows 11`, drive
   - Not measured: copying the zip into the VM and switching the J-Link to the VM and back.
 - Timings measured 2026-12-03 for estimates (GUI round; Windows 11 build 10.0.26200 ARM64 guest on the interactive desktop, v1.3.0 release zip, bundled nrfutil (core 8.2.0 in the nRF Util install directory), nrfutil-device 2.19.4, J-Link EDU Mini):
   - The part of the GUI round that needs no flashing: about 4.5 min.
-  - GUI build start until usable: about 3.4 to 5.5 s. With an empty nRF Util install directory, the first run fetched the core first (about 9.3 s) and start until usable took 16 s.
+  - GUI build start until usable: about 3.4 to 5.5 s. With an empty nRF Util install directory, the first run fetched the core first (about 9.3 s) and start until usable took 16 s. That was the flow before #117; production mode now installs from the bundled package files into the program's dedicated install directory (timings below).
   - Flashing one board: 13.1 to 14.5 s.
   - Closing the app window until the process exits: 0.1 to 0.9 s.
   - `-check` of the console build with a board attached: 3.8 s.
-  - Installing the device command with the GUI button into an empty isolated install directory: about 14 s with internet access (main cbd8393 build); without internet access it fails after 0.5 to 0.6 s.
+  - Installing the device command with the GUI button into an empty isolated install directory: about 14 s with internet access (main cbd8393 build); without internet access it fails after 0.5 to 0.6 s. That button existed only before #117, which removed it.
   - Whole-image compare with nrfutil: 3.7 to 4.7 s when it matches; 0.9 to 1.0 s to report a mismatch on a half-written chip.
   - Wall clock per segment of the round: preparation 7 s, `-check` 17 s, black-window sampling 117 s, close app window 39 s, forced kill 95 s, Task Manager end task 39 s, close console 66 s, PATH case 36 s, cleanup 13 s; about 10 min in total.
   - Flashing with no J-Link attached reports that no J-Link was found after 6.4 to 6.9 s; `-check` with no J-Link took 603 ms in one round and 1.9 s in another (v1.3.0 console build).
+- nRF Util install timings after #117 (Windows 11 ARM64 guest, x64 emulated, J-Link software V9.24a, core 8.2.0 and device 2.19.4 from the bundled package files; full conditions in docs/TESTING.md, "實測耗時"):
+  - 2026-12-04, PR 117 build: first `-check` on a fresh state directory, install start line to result line 4.5 to 5.0 s, whole `-check` 5.2 to 6.4 s (3 online, 3 offline); a second `-check` does not reinstall, 0.8 to 1.1 s; with the J-Link attached and already installed about 2 s; app start shows the checking state after about 0.5 s and is ready after about 1.2 s.
+  - 2026-12-05, main c7b104d release zip, fresh state directory: GUI build first start, install start line to result line about 12 s (measured once; cause of the gap to `-check` not investigated), app window after about 4 s, ready after about 15 s; flashing a project with an `identity` setting 16 to 20 s; the console build reusing the installed state directory ready after about 1.3 s.
 - GUI round script traps (2026-12-03):
   - Compile any helper program the test script uses only after TEMP has been pointed at the test directory. Once the helper was compiled first and used the user's real temp directory.
   - A variable name collision in the script that reads the page made it read an entirely empty page. Discard such a result and rerun; do not count it as an observation.
