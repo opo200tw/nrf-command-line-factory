@@ -63,7 +63,7 @@ Windows-side checks run against the local Parallels VM named `Windows 11`, drive
   - After a warm VM restart (not a cold boot), `prlctl set --device-connect` for the J-Link reports success but the device stays disconnected; run `--device-disconnect` first, then `--device-connect`. After a cold boot the J-Link returns to the VM by itself.
   - After a logoff there is no user session, so `--current-user` has nothing to attach to. Use `prlctl exec` without it (SYSTEM) to watch processes, read files and issue the restart.
   - To give a project a fictional serial allocation record: set the start serial once (`/api/serial-start`) so the record file exists, stop the program, overwrite the file under the state directory's `serials` folder, and start again; the program accepts it.
-  - `-check` without the "J-Link 建議版本" (recommended J-Link version) line is not a defect: nrfutil does not return that field when the installed J-Link version equals the version the device command was tested with (V9.24a for device 2.19.4).
+  - `-check` without the "J-Link 建議版本" (recommended J-Link version) line is not a defect: nrfutil does not return that field when the installed J-Link version equals the version the device command was tested with (the VM had V9.24a installed with device 2.19.4 and the line was absent).
 - Timings measured 2026-12-04 to 12-05 for estimates (Windows 11 ARM64 guest, x64 emulated, unless noted):
   - Flashing one board in the VM: project without an `identity` setting 13.2 to 15.5 s; project with an `identity` setting 19.9 s the first time, then 15.9 to 16.5 s.
   - Erasing only the device identity record page: 0.4 to 1.3 s (platform not recorded in the notes).
