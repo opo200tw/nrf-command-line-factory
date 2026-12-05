@@ -47,7 +47,7 @@
 1. 設定的 nrfutil：工程師執行一次 `-set-nrfutil <路徑>`，程式把那個檔的實際路徑與 SHA-256 記在本帳號的設定檔。每次啟動時，在第一次執行之前先比對雜湊。設定檔的雜湊只涵蓋入口這一個執行檔（啟動器）；core 與 device 命令的套件檔由正式版建置時記下的雜湊比對，安裝出來的執行檔不在每次執行時重新驗證（已知，由 #104 追蹤）。Windows 上請用主控台版 `nrf-factory-windows-amd64-console.exe` 執行 `-set-nrfutil`、`-unset-nrfutil` 與 `-check` 這些命令，GUI 版看不到輸出。
 2. 內附的 nrfutil：執行檔旁或上一層的 `3rd`。以 `make dist` 或 `make package` 建置的正式版會先比對建置時記下的 SHA-256，不符就擋下、不改用其他來源；自行以 `make build` 或 `go build` 建置的開發版不比對，內附的套件檔也不比對。
 
-不論採用的是哪一個來源，正式模式的 nRF Util 安裝目錄一律是程式的專屬安裝目錄（狀態目錄下的 `nrfutil-home` 裡、以固定版本命名的版本目錄）：設定的 nrfutil 釘選的是啟動器，core 與 device 命令仍由程式從 `3rd` 裡的套件檔裝進專屬安裝目錄。外部設的 `NRFUTIL_HOME` 會被覆寫，主控台、記錄檔與燒錄軌跡顯示「已忽略 NRFUTIL_HOME（需 -dev）」。共用安裝目錄在正式模式不讀、不寫、不刪：2026-12-05 在 Windows 11 虛擬機實測既有工站升級（共用安裝目錄裡是 core 8.2.0 加 device 2.19.4），新版裝進專屬安裝目錄並燒錄成功，共用安裝目錄前後逐檔相同，之後舊版 v1.3.0 照舊可用；共用安裝目錄是 core 9.0.0 的情形在 Windows 上還沒有做，2026-12-05 在 macOS 以替代的家目錄做過等效情境，程式照樣裝內附的版本，那份共用安裝目錄前後不變（docs/TESTING.md）。安裝流程、升級與清理舊版本目錄見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 A.2 節。
+不論採用的是哪一個來源，正式模式的 nRF Util 安裝目錄一律是程式的專屬安裝目錄（狀態目錄下的 `nrfutil-home` 裡、以固定版本命名的版本目錄）：設定的 nrfutil 釘選的是啟動器，core 與 device 命令仍由程式從 `3rd` 裡的套件檔裝進專屬安裝目錄。外部設的 `NRFUTIL_HOME` 會被覆寫，主控台、記錄檔與燒錄軌跡顯示「已忽略 NRFUTIL_HOME（需 -dev）」。共用安裝目錄在正式模式不讀、不寫、不刪：2026-12-05 在 Windows 11 虛擬機實測既有工站升級（共用安裝目錄裡是 core 8.2.0 加 device 2.19.4），新版裝進專屬安裝目錄並燒錄成功，共用安裝目錄前後逐檔相同，之後舊版 v1.3.0 照舊可用；Windows 上只測了共用安裝目錄與內附同版的情形；共用安裝目錄是 core 9.0.0 的情形 2026-12-05 在 macOS 以替代的家目錄做過等效情境，程式照樣裝內附的版本，那份共用安裝目錄前後不變，產品負責人同日接受以此涵蓋其他版本（docs/TESTING.md）。安裝流程、升級與清理舊版本目錄見 [docs/INSTALL-AND-RUN.md](docs/INSTALL-AND-RUN.md) 的 A.2 節。
 
 PATH 上的 nrfutil 在正式模式不採用。沒有設定、也沒有內附時，畫面與主控台顯示「找不到 nrfutil，請聯絡工程人員」，燒錄與偵測都會被拒絕；這時 PATH 上若有 nrfutil，主控台與畫面的燒錄軌跡另顯示一行「PATH 上有 nrfutil，但正式模式不採用；請以 -set-nrfutil 設定，或加 -dev」。
 
