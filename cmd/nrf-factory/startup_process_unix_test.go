@@ -24,7 +24,12 @@ type exitedApp struct {
 
 func runAppToExit(t *testing.T, env []string, limit time.Duration, args ...string) (*exec.Cmd, <-chan exitedApp) {
 	t.Helper()
-	cmd := exec.Command(buildApp(t), args...)
+	return runBinaryToExit(t, buildApp(t), env, limit, args...)
+}
+
+func runBinaryToExit(t *testing.T, binary string, env []string, limit time.Duration, args ...string) (*exec.Cmd, <-chan exitedApp) {
+	t.Helper()
+	cmd := exec.Command(binary, args...)
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(appTestEnv(t), env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -120,6 +125,7 @@ esac
 
 	_, result := runAppToExit(t, []string{
 		"NRFUTIL_PATH=" + script,
+		"NRFUTIL_HOME=" + t.TempDir(),
 		"PATH=" + fakeDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"TMPDIR=" + t.TempDir(),
 	}, 20*time.Second, "-dev", "-no-browser", "-addr", addr)
@@ -229,6 +235,7 @@ func TestCheckModeDoesNotServeOrOpenBrowser(t *testing.T) {
 			want: []string{
 				"[INFO] 開發者模式：非生產設定",
 				"[INFO] nrfutil 來源：NRFUTIL_PATH",
+				"[INFO] 開發者模式不比對 nRF Util 版本：實際為 core 8.0.0、device 2.8.0，固定版本為 " + pinnedNRFUtilVersions().label(),
 				"[PASS] nrfutil：{script} · nrfutil 8.0.0",
 				"[PASS] nrfutil device：nrfutil-device 2.8.0",
 				"[PASS] J-Link 軟體：V9.24a",
@@ -245,8 +252,9 @@ func TestCheckModeDoesNotServeOrOpenBrowser(t *testing.T) {
 			want: []string{
 				"[INFO] 開發者模式：非生產設定",
 				"[INFO] nrfutil 來源：NRFUTIL_PATH",
+				"[INFO] 開發者模式不比對 nRF Util 版本：實際為 core 8.0.0、device 未知，固定版本為 " + pinnedNRFUtilVersions().label(),
 				"[PASS] nrfutil：{script} · nrfutil 8.0.0",
-				"[FAIL] nrfutil device：缺少 nrfutil device command；請執行 nrfutil install device=" + testedDeviceVersion,
+				"[FAIL] nrfutil device：" + nrfutilNoDeviceText,
 				"[FAIL] J-Link 軟體：無法檢查（nrfutil 未就緒）",
 				"[FAIL] J-Link：無法檢查（nrfutil 未就緒）",
 				"檢查未通過",
@@ -280,6 +288,7 @@ esac
 
 			cmd, result := runAppToExit(t, []string{
 				"NRFUTIL_PATH=" + script,
+				"NRFUTIL_HOME=" + t.TempDir(),
 				"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 				// appProfileDir creates this on every path that may start a browser.
 				"NRF_FACTORY_PROFILE=" + profileDir,
@@ -332,53 +341,34 @@ esac
 	}
 }
 
-// ignoredNRFUtilPathEnv puts a working fake nrfutil and JLinkExe on PATH, pins
-// that nrfutil in the station config (production mode does not adopt PATH),
-// and points NRFUTIL_PATH at a second script that only records that it ran.
-func ignoredNRFUtilPathEnv(t *testing.T) (env []string, onPath, envMarker string) {
+// ignoredNRFUtilPathEnv pins a copy of the fake launcher in the station config
+// of a fake release (production mode does not adopt PATH) and points
+// NRFUTIL_PATH at a script that only records that it ran.
+func ignoredNRFUtilPathEnv(t *testing.T) (release *fakeRelease, env []string, pinned, envMarker string) {
 	t.Helper()
-	binDir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	onPath = filepath.Join(binDir, "nrfutil")
-	writeScript(t, onPath, `case "$1 $2" in
-  "--version "*) echo "nrfutil 8.0.0" ;;
-  "device --version")
-    if [ "$3" = "--json" ]; then
-      echo '{"expectedVersion":{"version":"JLink_V9.24a"},"dependencies":[{"name":"JlinkARM","version":"JLink_V9.24a"}]}'
-    else
-      echo "nrfutil-device 2.8.0"
-    fi ;;
-  "device list") echo '{"type":"info","data":{"devices":[{"serialNumber":"FAKE0001","traits":{"jlink":true}}]}}' ;;
-  "device device-info") echo "Error: Failed to configure Coresight (LOW_VOLTAGE)" >&2; exit 1 ;;
-  *) echo "fake nrfutil: unexpected $*" >&2; exit 2 ;;
-esac
-`)
-	writeScript(t, filepath.Join(binDir, "JLinkExe"), "exit 0\n")
+	release = newFakeRelease(t)
+	pinned = release.standalone()
 	envDir := t.TempDir()
 	envMarker = filepath.Join(envDir, "env-nrfutil-ran")
 	envScript := filepath.Join(envDir, "nrfutil")
 	writeScript(t, envScript, `echo "$*" >> "`+envMarker+`"
 exit 2
 `)
-	env = []string{
-		configDirEnv + "=" + pinForProcessTest(t, onPath),
-		"NRFUTIL_PATH=" + envScript,
-		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"NRF_FACTORY_PROFILE=" + filepath.Join(t.TempDir(), "profile"),
-		"TMPDIR=" + t.TempDir(),
-	}
-	return env, onPath, envMarker
+	env = release.env(
+		configDirEnv+"="+pinForProcessTest(t, pinned),
+		"NRFUTIL_PATH="+envScript,
+		"NRF_FACTORY_PROFILE="+filepath.Join(t.TempDir(), "profile"),
+	)
+	return release, env, pinned, envMarker
 }
 
 func TestCheckModeIgnoresNRFUtilPathWithoutDev(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs the real binary; skipped with -short")
 	}
-	env, onPath, envMarker := ignoredNRFUtilPathEnv(t)
+	release, env, pinned, envMarker := ignoredNRFUtilPathEnv(t)
 
-	_, result := runAppToExit(t, env, 20*time.Second, "-check")
+	_, result := runBinaryToExit(t, release.binary, env, 20*time.Second, "-check")
 	got := <-result
 
 	if got.code != 0 {
@@ -387,8 +377,12 @@ func TestCheckModeIgnoresNRFUtilPathWithoutDev(t *testing.T) {
 	want := strings.Join([]string{
 		"[INFO] 已忽略 NRFUTIL_PATH（需 -dev）",
 		"[INFO] nrfutil 來源：釘選（設定檔）",
-		"[PASS] nrfutil：" + onPath + " · nrfutil 8.0.0",
-		"[PASS] nrfutil device：nrfutil-device 2.8.0",
+		"[INFO] " + nrfutilInstallStartPrefix + pinnedNRFUtilVersions().label() + "（" + nrfutilReasonFirstInstall + "）",
+		"[INFO] " + nrfutilInstallResultPrefix + "完成",
+		"[INFO] " + nrfutilHomeLabel + release.home(),
+		"[INFO] " + nrfutilInstalledNotice(),
+		"[PASS] nrfutil：" + pinned + " · nrfutil " + testedCoreVersion + " (fake 2026-04-21)",
+		"[PASS] nrfutil device：nrfutil-device " + testedDeviceVersion + " (fake 2026-06-30)",
 		"[PASS] J-Link 軟體：V9.24a",
 		"[INFO] J-Link 建議版本：V9.24a",
 		"[PASS] J-Link：FAKE0001",
@@ -407,9 +401,9 @@ func TestServerWithoutDevIgnoresNRFUtilPathAndRefusesToolUpload(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs the real binary; skipped with -short")
 	}
-	env, _, envMarker := ignoredNRFUtilPathEnv(t)
+	release, env, _, envMarker := ignoredNRFUtilPathEnv(t)
 
-	cmd := exec.Command(buildApp(t), "-no-browser", "-addr", "127.0.0.1:0")
+	cmd := exec.Command(release.binary, "-no-browser", "-addr", "127.0.0.1:0")
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(appTestEnv(t), env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

@@ -360,11 +360,11 @@ exit 1
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	hint := jLinkInstallHint(script)
+	hint := jLinkInstallHint(context.Background(), passthroughNRFUtilEnv(), script)
 	if !strings.Contains(hint, "V9.24a") {
 		t.Fatalf("hint %q should include suggested V9.24a", hint)
 	}
-	msg := jLinkMissingMessage(script)
+	msg := jLinkMissingMessage(context.Background(), passthroughNRFUtilEnv(), script)
 	if !strings.Contains(msg, "找不到") || !strings.Contains(msg, "V9.24a") {
 		t.Fatalf("missing message should name suggested version: %q", msg)
 	}
@@ -382,7 +382,8 @@ func TestProbeJLink(t *testing.T) {
 	t.Cleanup(func() { jLinkSearchGlobs = prev })
 
 	// nothing on PATH and nothing installed
-	ok, msg, found := probeJLink("nonexistent-nrfutil")
+	env := passthroughNRFUtilEnv()
+	ok, msg, found := probeJLink(context.Background(), env, "nonexistent-nrfutil")
 	if ok || msg == "" {
 		t.Fatalf("expected J-Link missing, got ok=%v msg=%q", ok, msg)
 	}
@@ -398,7 +399,7 @@ func TestProbeJLink(t *testing.T) {
 	if err := os.WriteFile(pathFake, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ok, msg, found = probeJLink("nonexistent-nrfutil")
+	ok, msg, found = probeJLink(context.Background(), env, "nonexistent-nrfutil")
 	if ok {
 		t.Fatal("expected failure when version cannot be read")
 	}
@@ -421,7 +422,7 @@ func TestProbeJLink(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ok, ver, found := probeJLink("nonexistent-nrfutil")
+	ok, ver, found := probeJLink(context.Background(), env, "nonexistent-nrfutil")
 	if !ok {
 		t.Fatalf("expected J-Link OK via versioned install dir, got %q", ver)
 	}
@@ -581,90 +582,6 @@ func indexOf(values []string, target string) int {
 	return -1
 }
 
-func TestInstallDeviceStreamsAndRefreshes(t *testing.T) {
-	var gotArgs []string
-	runner := func(_ context.Context, _ string, args []string, output io.Writer) error {
-		gotArgs = append([]string(nil), args...)
-		_, _ = io.WriteString(output, "Installing device\nDone\n")
-		return nil
-	}
-	application := newApp("nrfutil", runner, false, "缺 device command")
-	application.probe = func(string) toolStatus {
-		return toolStatus{ready: true, deviceReady: true, message: "nrfutil ok · device ok", coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", path: "nrfutil", jLinkReady: true, jLinkDetail: "V9.24a"}
-	}
-	var runLog bytes.Buffer
-	application.runLog = &runLog
-
-	recorder := httptest.NewRecorder()
-	application.handleInstallDevice(recorder, httptest.NewRequest(http.MethodPost, "/api/install-device", nil))
-
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-	}
-	if want := "安裝 device 命令開始：nrfutil-device 2.19.4\n" +
-		"工具檢查（更新）：nrfutil：nrfutil · nrfutil 8.0.0；nrfutil device：nrfutil-device 2.8.0；J-Link 軟體：V9.24a；狀態：nrfutil ok · device ok\n" +
-		"安裝 device 命令結果：device 命令安裝完成\n"; runLog.String() != want {
-		t.Errorf("run log = %q, want %q", runLog.String(), want)
-	}
-	if !reflect.DeepEqual(gotArgs, []string{"install", "device=2.19.4"}) {
-		t.Fatalf("args = %v", gotArgs)
-	}
-	events := decodeEvents(t, recorder.Body.Bytes())
-	last := events[len(events)-1]
-	if !last.Done || !last.Success || last.Level != "success" {
-		t.Fatalf("last event = %+v", last)
-	}
-	if last.State == nil || !last.State.ToolReady || !last.State.DeviceReady || last.State.Busy {
-		t.Fatalf("state = %+v", last.State)
-	}
-}
-
-func TestInstallDeviceFailureReportsError(t *testing.T) {
-	runner := func(_ context.Context, _ string, _ []string, output io.Writer) error {
-		_, _ = io.WriteString(output, "network error\n")
-		return errors.New("exit status 1")
-	}
-	application := newApp("nrfutil", runner, false, "缺 device command")
-	application.probe = func(string) toolStatus { return toolStatus{message: "仍缺 device command"} }
-	var runLog bytes.Buffer
-	application.runLog = &runLog
-
-	recorder := httptest.NewRecorder()
-	application.handleInstallDevice(recorder, httptest.NewRequest(http.MethodPost, "/api/install-device", nil))
-
-	events := decodeEvents(t, recorder.Body.Bytes())
-	last := events[len(events)-1]
-	if !last.Done || last.Success || last.Level != "error" {
-		t.Fatalf("last event = %+v", last)
-	}
-	assertInstallLogged(t, runLog.String(), "安裝失敗：exit status 1")
-	if last.State == nil || last.State.ToolReady || last.State.DeviceReady || last.State.Busy {
-		t.Fatalf("state = %+v", last.State)
-	}
-}
-
-func assertInstallLogged(t *testing.T, runLog, result string) {
-	t.Helper()
-	lines := strings.Split(strings.TrimSuffix(runLog, "\n"), "\n")
-	if lines[0] != "安裝 device 命令開始：nrfutil-device "+testedDeviceVersion {
-		t.Errorf("first run log line = %q", lines[0])
-	}
-	if want := "安裝 device 命令結果：" + result; lines[len(lines)-1] != want {
-		t.Errorf("last run log line = %q, want %q", lines[len(lines)-1], want)
-	}
-	for _, prefix := range []string{"安裝 device 命令開始：", "安裝 device 命令結果："} {
-		count := 0
-		for _, line := range lines {
-			if strings.HasPrefix(line, prefix) {
-				count++
-			}
-		}
-		if count != 1 {
-			t.Errorf("run log has %d line(s) starting with %q, want 1:\n%s", count, prefix, runLog)
-		}
-	}
-}
-
 func TestToolUploadSetsCommand(t *testing.T) {
 	tempDir := isolateTemp(t)
 	application := newApp("nrfutil", nil, false, "找不到 nrfutil")
@@ -672,7 +589,7 @@ func TestToolUploadSetsCommand(t *testing.T) {
 	var probed string
 	application.probe = func(path string) toolStatus {
 		probed = path
-		return toolStatus{ready: true, deviceReady: true, message: "工具就緒", path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkReady: true, jLinkDetail: "V9.24a"}
+		return toolStatus{ready: true, message: "工具就緒", path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkReady: true, jLinkDetail: "V9.24a"}
 	}
 	var runLog bytes.Buffer
 	application.runLog = &runLog
@@ -725,7 +642,7 @@ const unreadableJLinkExe = "J-Link 執行檔：/opt/SEGGER/JLink/JLinkExe（來�
 
 func unreadableJLinkStatus(path string) toolStatus {
 	detail := "偵測到 SEGGER J-Link 但讀不到安裝版本"
-	return toolStatus{deviceReady: true, message: detail, path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkDetail: detail, jLinkExe: unreadableJLinkExe}
+	return toolStatus{message: detail, path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkDetail: detail, jLinkExe: unreadableJLinkExe}
 }
 
 func assertJLinkExeFollowsToolCheck(t *testing.T, runLog string) {
@@ -740,17 +657,6 @@ func assertJLinkExeFollowsToolCheck(t *testing.T, runLog string) {
 		}
 	}
 	t.Fatalf("run log = %q, want a 工具檢查（更新）： line", runLog)
-}
-
-func TestInstallDeviceLogsTheJLinkExecutable(t *testing.T) {
-	application := newApp("nrfutil", func(context.Context, string, []string, io.Writer) error { return nil }, false, "缺 device command")
-	application.probe = func(string) toolStatus { return unreadableJLinkStatus("nrfutil") }
-	var runLog bytes.Buffer
-	application.runLog = &runLog
-
-	application.handleInstallDevice(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/install-device", nil))
-
-	assertJLinkExeFollowsToolCheck(t, runLog.String())
 }
 
 func TestToolUploadLogsTheJLinkExecutable(t *testing.T) {
@@ -842,7 +748,7 @@ func TestRunningFlashRejectsEveryOtherRequest(t *testing.T) {
 	application.devMode = true
 	application.probe = func(string) toolStatus {
 		probeCalls.Add(1)
-		return toolStatus{ready: true, deviceReady: true, message: "probed"}
+		return toolStatus{ready: true, message: "probed"}
 	}
 
 	flashRecorder := httptest.NewRecorder()
@@ -866,7 +772,6 @@ func TestRunningFlashRejectsEveryOtherRequest(t *testing.T) {
 		{"second flash", application.handleFlash, flashRequest(t, "L", "other.hex", ":00000001FF\n")},
 		{"reset", application.handleReset, httptest.NewRequest(http.MethodPost, "/api/reset", nil)},
 		{"detect", application.handleDetect, httptest.NewRequest(http.MethodPost, "/api/detect", nil)},
-		{"install-device", application.handleInstallDevice, httptest.NewRequest(http.MethodPost, "/api/install-device", nil)},
 		{"tool", application.handleTool, toolRequest(t, "nrfutil", "fake-binary")},
 	}
 	for _, tc := range rejected {

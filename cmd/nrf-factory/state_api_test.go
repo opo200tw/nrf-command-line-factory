@@ -19,14 +19,11 @@ func TestStateReportsOperationTimeouts(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &fields); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]float64{
-		"flashTimeoutSeconds":   float64(flashTimeout / time.Second),
-		"installTimeoutSeconds": float64(installTimeout / time.Second),
+	if got, ok := fields["flashTimeoutSeconds"].(float64); !ok || got != float64(flashTimeout/time.Second) {
+		t.Fatalf("flashTimeoutSeconds = %v in %s", fields["flashTimeoutSeconds"], recorder.Body.String())
 	}
-	for key, value := range want {
-		if got, ok := fields[key].(float64); !ok || got != value {
-			t.Fatalf("%s = %v, want %v in %s", key, fields[key], value, recorder.Body.String())
-		}
+	if _, ok := fields["installTimeoutSeconds"]; ok {
+		t.Fatalf("installTimeoutSeconds is still reported: %s", recorder.Body.String())
 	}
 	if fields["toolMessage"] != "ready" {
 		t.Fatalf("snapshot fields must stay at the top level: %s", recorder.Body.String())

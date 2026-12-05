@@ -91,9 +91,6 @@ func TestConcurrentOperationsAreMutuallyExclusive(t *testing.T) {
 		case len(args) > 1 && args[1] == "program":
 			gate.enter("flash")
 			return nil
-		case len(args) == 2 && args[0] == "install":
-			gate.enter("install")
-			return nil
 		}
 		return errors.New("unexpected command")
 	}
@@ -101,7 +98,7 @@ func TestConcurrentOperationsAreMutuallyExclusive(t *testing.T) {
 	application.devMode = true
 	application.probe = func(string) toolStatus {
 		gate.enter("tool")
-		return toolStatus{ready: true, deviceReady: true, message: "fake ready"}
+		return toolStatus{ready: true, message: "fake ready"}
 	}
 	handler := application.routes()
 
@@ -110,7 +107,6 @@ func TestConcurrentOperationsAreMutuallyExclusive(t *testing.T) {
 			{"flash", "L", flashRequest(t, "L", "left.hex", ":00000001FF\n")},
 			{"flash", "R", flashRequest(t, "R", "right.hex", ":00000001FF\n")},
 			{"tool", "", toolRequest(t, "nrfutil", fakeToolBinary())},
-			{"install", "", httptest.NewRequest(http.MethodPost, "/api/install-device", nil)},
 			{"reset", "", httptest.NewRequest(http.MethodPost, "/api/reset", nil)},
 			{"reset", "", httptest.NewRequest(http.MethodPost, "/api/reset", nil)},
 		}

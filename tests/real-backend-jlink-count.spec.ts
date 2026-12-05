@@ -65,6 +65,7 @@ function startInstance(): { instance: Instance; ready: Promise<void> } {
     env: {
       ...process.env,
       NRFUTIL_PATH: script,
+      NRFUTIL_HOME: path.join(root, "nrfutil-home"),
       FAKE_DIR: fakeDir,
       TMPDIR: tempDir,
       NRF_FACTORY_STATE_DIR: path.join(root, "state"),

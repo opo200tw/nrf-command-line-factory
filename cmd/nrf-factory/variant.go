@@ -75,13 +75,24 @@ type fatalFunc func(code int, message string, notices ...string)
 func serveWindow(a *app, gui bool, launch func() (*browserSession, string), stop func(*browserSession) int, fail fatalFunc) int {
 	session, problem := launch()
 	if problem != "" {
-		fail(1, problem, a.notices...)
+		a.failWindow(fail, problem)
 		return 1
 	}
 	code := stop(session)
 	if code == 0 && closedBeforePageLoad(gui, session, a) {
-		fail(1, guiStaleWindowNotice, a.notices...)
+		a.failWindow(fail, guiStaleWindowNotice)
 		return 1
 	}
 	return code
+}
+
+// failWindow ends the startup install before fail exits the process, which
+// does not wait for it: an nrfutil left running would keep writing the
+// version directory after the program is gone.
+func (a *app) failWindow(fail fatalFunc, message string) {
+	a.abortNRFUtilInstall(abortGrace)
+	a.mu.Lock()
+	notices := append([]string(nil), a.notices...)
+	a.mu.Unlock()
+	fail(1, message, notices...)
 }

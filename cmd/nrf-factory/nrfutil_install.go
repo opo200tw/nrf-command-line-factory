@@ -43,6 +43,12 @@ const (
 	// Windows for a moment after it is gone.
 	nrfutilRemoveAttempts = 10
 	nrfutilRemoveDelay    = 300 * time.Millisecond
+	// Windows 11 VM with Defender real-time protection (2026-12-04): a freshly
+	// installed nrfutil-device.exe could not be opened for writing for 38 to
+	// 111 ms after its first run ended. The limit is wider because another
+	// antivirus or a slower machine can hold it longer.
+	nrfutilSyncAttempts = 40
+	nrfutilSyncDelay    = 250 * time.Millisecond
 )
 
 const (
@@ -53,9 +59,13 @@ const (
 	nrfutilWaitingText             = "另一個 nRF Factory 正在檢查或安裝 nRF Util，等待它完成…"
 	nrfutilFlashActiveText         = "另一個 nRF Factory 正在燒錄或剛被結束，暫不安裝 nRF Util；請等燒錄結束後重新啟動"
 	nrfutilDirInUseText            = "nRF Util 安裝目錄仍在使用中（可能有上一次沒有結束的 nrfutil），請稍候再重新啟動程式"
-	nrfutilInstallCannotRunText    = "nrfutil 無法執行（可能被 Windows 或防毒軟體擋下，或工站剛開機仍在掃描），請重新啟動程式；仍然如此請聯絡工程人員"
 	nrfutilInstallFailedText       = "nRF Util 安裝失敗，請重新啟動程式；仍然如此請聯絡工程人員"
+	nrfutilBuildIncompleteText     = "這個版本的建置缺少內附套件檔的雜湊，無法安裝 nRF Util，請聯絡工程人員"
+	nrfutilCheckingText            = "正在檢查 nRF Util…"
+	nrfutilInstallingText          = "正在安裝 nRF Util…"
+	nrfutilHomeLabel               = "nRF Util 安裝目錄："
 	nrfutilInstallAbortedText      = "nRF Util 安裝已中止，下次啟動會重新安裝"
+	nrfutilCheckAbortedText        = "nRF Util 檢查已中止"
 	nrfutilPackageRejectedPrefix   = "nRF Util 套件檔未採用："
 	nrfutilInstallStartPrefix      = "安裝 nRF Util 開始："
 	nrfutilInstallResultPrefix     = "安裝 nRF Util 結果："
@@ -463,18 +473,20 @@ const (
 	nrfutilFailInstall
 	nrfutilFailVersionMismatch
 	nrfutilFailAborted
+	nrfutilFailBuildIncomplete
 )
 
 type nrfutilInstallResult struct {
-	ready         bool
-	installed     bool
-	failure       nrfutilInstallFailure
-	message       string
-	rejectedPaths []string
-	home          string
-	coreVersion   string
-	deviceVersion string
-	env           nrfutilEnv
+	ready          bool
+	installed      bool
+	installStarted bool
+	failure        nrfutilInstallFailure
+	message        string
+	rejectedPaths  []string
+	home           string
+	coreVersion    string
+	deviceVersion  string
+	env            nrfutilEnv
 }
 
 func (r nrfutilInstallResult) versionMismatch() bool {
@@ -507,6 +519,8 @@ type nrfutilInstallOptions struct {
 	syncTree       func(string) error
 	removeAttempts int
 	removeDelay    time.Duration
+	syncAttempts   int
+	syncDelay      time.Duration
 }
 
 func defaultNRFUtilInstallOptions(command string, corePackageSHA256, devicePackageSHA256 string, flashActive func() bool, log io.Writer) nrfutilInstallOptions {
@@ -528,6 +542,8 @@ func defaultNRFUtilInstallOptions(command string, corePackageSHA256, devicePacka
 		syncTree:            syncNRFUtilTree,
 		removeAttempts:      nrfutilRemoveAttempts,
 		removeDelay:         nrfutilRemoveDelay,
+		syncAttempts:        nrfutilSyncAttempts,
+		syncDelay:           nrfutilSyncDelay,
 	}
 }
 
@@ -543,7 +559,11 @@ func ensureNRFUtilInstalled(ctx context.Context, o nrfutilInstallOptions) nrfuti
 	result := o.ensure(ctx)
 	if !result.ready && errors.Is(ctx.Err(), context.Canceled) {
 		home := result.home
-		result = nrfutilFailed(nrfutilFailAborted, nrfutilInstallAbortedText)
+		message := nrfutilCheckAbortedText
+		if result.installStarted {
+			message = nrfutilInstallAbortedText
+		}
+		result = nrfutilFailed(nrfutilFailAborted, message)
 		result.home = home
 	}
 	return result
@@ -552,6 +572,10 @@ func ensureNRFUtilInstalled(ctx context.Context, o nrfutilInstallOptions) nrfuti
 func (o nrfutilInstallOptions) ensure(parent context.Context) nrfutilInstallResult {
 	ctx, cancel := context.WithTimeout(parent, o.deadline)
 	defer cancel()
+	if o.flashActive == nil {
+		o.logf("nRF Util 確認與安裝流程缺少燒錄中的判斷，不執行")
+		return nrfutilFailed(nrfutilFailInstall, nrfutilInstallFailedText)
+	}
 	state, err := o.stateDir()
 	if err == nil {
 		state, err = filepath.Abs(state)
@@ -648,7 +672,7 @@ func (o nrfutilInstallOptions) checkAndInstall(ctx context.Context, root string)
 	if !packages.bothOK() {
 		return nrfutilFailed(nrfutilFailPackageMissing, nrfutilPackageMissingText)
 	}
-	if homeExists && o.flashActive != nil && o.flashActive() {
+	if homeExists && o.flashActive() {
 		return nrfutilFailed(nrfutilFailFlashActive, nrfutilFlashActiveText)
 	}
 	o.logf("%s%s（%s）", nrfutilInstallStartPrefix, o.versions.label(), reason)
@@ -667,6 +691,7 @@ func (o nrfutilInstallOptions) checkAndInstall(ctx context.Context, root string)
 	default:
 		o.logf("%s失敗：%s", nrfutilInstallResultPrefix, result.message)
 	}
+	result.installStarted = true
 	return result
 }
 
@@ -680,7 +705,7 @@ func (o nrfutilInstallOptions) confirm(ctx context.Context, env nrfutilEnv) (nrf
 	case nrfutilVersionMatch:
 	default:
 		o.logf("%s", coreRun.describe())
-		return nrfutilFailed(nrfutilFailCannotRun, nrfutilInstallCannotRunText), false
+		return nrfutilFailed(nrfutilFailCannotRun, nrfutilCannotRunText), false
 	}
 	deviceRun := runNRFUtil(ctx, o.probeTimeout, o.command, o.baseEnv, env, "device", "--version")
 	device := classifyNRFUtilVersion(deviceRun, deviceVersionLine, o.versions.device, true)
@@ -692,7 +717,7 @@ func (o nrfutilInstallOptions) confirm(ctx context.Context, env nrfutilEnv) (nrf
 		return nrfutilInstallResult{}, true
 	}
 	o.logf("%s", deviceRun.describe())
-	return nrfutilFailed(nrfutilFailCannotRun, nrfutilInstallCannotRunText), false
+	return nrfutilFailed(nrfutilFailCannotRun, nrfutilCannotRunText), false
 }
 
 func (o nrfutilInstallOptions) install(ctx context.Context, home, markerPath string, env nrfutilEnv, packages nrfutilPackages) nrfutilInstallResult {
@@ -724,7 +749,7 @@ func (o nrfutilInstallOptions) install(ctx context.Context, home, markerPath str
 		switch check.class {
 		case nrfutilVersionCannotRun:
 			o.logf("%s", check.run.describe())
-			return nrfutilFailed(nrfutilFailCannotRun, nrfutilInstallCannotRunText)
+			return nrfutilFailed(nrfutilFailCannotRun, nrfutilCannotRunText)
 		case nrfutilDeviceMissing:
 			o.logf("%s", check.run.describe())
 			return nrfutilFailed(nrfutilFailInstall, nrfutilInstallFailedText)
@@ -734,7 +759,7 @@ func (o nrfutilInstallOptions) install(ctx context.Context, home, markerPath str
 		return nrfutilFailed(nrfutilFailVersionMismatch, nrfutilVersionMismatchText(nrfutilVersions{core: core.version, device: device.version}, o.versions))
 	}
 	// A marker on disk over executables that never reached it reads as "cannot run" on every later start and never reinstalls.
-	if err := o.syncTree(home); err != nil {
+	if err := retryNRFUtil(ctx, o.syncAttempts, o.syncDelay, func() error { return o.syncTree(home) }); err != nil {
 		o.logf("%s", logSafe("無法把 "+home+" 同步到磁碟："+err.Error()))
 		return nrfutilFailed(nrfutilFailInstall, nrfutilInstallFailedText)
 	}
@@ -750,15 +775,19 @@ func (o nrfutilInstallOptions) install(ctx context.Context, home, markerPath str
 }
 
 func (o nrfutilInstallOptions) removeWithRetry(ctx context.Context, path string) error {
+	return retryNRFUtil(ctx, o.removeAttempts, o.removeDelay, func() error { return o.removeAll(path) })
+}
+
+func retryNRFUtil(ctx context.Context, attempts int, delay time.Duration, try func() error) error {
 	for attempt := 1; ; attempt++ {
-		err := o.removeAll(path)
-		if err == nil || attempt >= o.removeAttempts {
+		err := try()
+		if err == nil || attempt >= attempts {
 			return err
 		}
 		select {
 		case <-ctx.Done():
 			return err
-		case <-time.After(o.removeDelay):
+		case <-time.After(delay):
 		}
 	}
 }

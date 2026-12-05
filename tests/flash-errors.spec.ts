@@ -7,7 +7,6 @@ import {
   projectState,
   ApiEvent,
   FLASH_ROUTE,
-  INSTALL_ROUTE,
 } from "./helpers";
 
 const NDJSON = "application/x-ndjson; charset=utf-8";
@@ -87,34 +86,6 @@ test.describe("flash stream errors", () => {
     await expect(page.locator(".log-line", { hasText: "燒錄逾時" })).toHaveClass(/error/);
     await expect(page.locator("#rightCount")).toHaveText("2");
     await expectIdle(page, "R");
-  });
-
-  test("install timeout message is shown as an error and install stays available", async ({ page }) => {
-    const missing = {
-      toolReady: false,
-      deviceReady: false,
-      toolMessage: "缺少 nrfutil device command；請執行 nrfutil install device=2.19.4",
-    };
-    await gotoApp(page, missing);
-    await page.route(INSTALL_ROUTE, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: NDJSON,
-        body: ndjson([
-          { level: "info", message: "安裝 nrfutil device 命令（2.19.4）…" },
-          { level: "error", message: "安裝逾時", done: true, success: false, state: defaultState(missing) },
-        ]),
-      }),
-    );
-
-    await page.locator("#installButton").click();
-
-    await expect(page.locator("#terminal .log-line").last()).toHaveText("安裝逾時");
-    await expect(page.locator("#terminal .log-line").last()).toHaveClass(/error/);
-    await expect(page.locator("#toolStatus")).not.toHaveClass(/ready/);
-    await expect(page.locator("body")).not.toHaveClass(/busy/);
-    await expect(page.locator("#installButton")).toBeEnabled();
-    await expect(page.locator("#installButton")).toHaveText("安裝 device 命令");
   });
 
   test("stream that ends without a done event does not leave the UI busy", async ({ page }) => {

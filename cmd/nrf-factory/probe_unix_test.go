@@ -69,7 +69,7 @@ echo $! >> "`+pidFile+`"
 `)
 
 	start := time.Now()
-	status := probeNRFUtilCore(script)
+	status := probeNRFUtilCore(passthroughNRFUtilEnv(), script)
 	elapsed := time.Since(start)
 
 	if status.coreVersion != "nrfutil 9.9.9-fake" || status.path != script {
@@ -98,7 +98,7 @@ fi
 exit 2
 `)
 
-	status := probeNRFUtil(script)
+	status := probeNRFUtil(passthroughNRFUtilEnv(), script)
 
 	if status.coreVersion != "nrfutil 8.2.0 (c910332 2026-04-21)" || status.deviceVersion != "nrfutil-device 2.19.4 (ae7891d 2026-06-30)" {
 		t.Errorf("versions = %q, %q; want the matching lines", status.coreVersion, status.deviceVersion)
@@ -112,7 +112,7 @@ func TestProbeWithoutVersionLineKeepsExistingMessages(t *testing.T) {
 	coreScript := filepath.Join(t.TempDir(), "nrfutil")
 	writeScript(t, coreScript, `echo "A new version of nrfutil is available"
 `)
-	if status := probeNRFUtilCore(coreScript); status.coreVersion != "" || status.message != nrfutilCannotRunText || status.path != coreScript {
+	if status := probeNRFUtilCore(passthroughNRFUtilEnv(), coreScript); status.coreVersion != "" || status.message != nrfutilCannotRunText || status.path != coreScript {
 		t.Errorf("core status = %+v, want the cannot-run message", status)
 	}
 
@@ -120,8 +120,8 @@ func TestProbeWithoutVersionLineKeepsExistingMessages(t *testing.T) {
 	writeScript(t, deviceScript, `if [ "$1" = "--version" ]; then echo "nrfutil 8.2.0"; exit 0; fi
 echo "A new version of nrfutil-device is available"
 `)
-	status := probeNRFUtil(deviceScript)
-	want := "缺少 nrfutil device command；請執行 nrfutil install device=" + testedDeviceVersion
+	status := probeNRFUtil(passthroughNRFUtilEnv(), deviceScript)
+	want := nrfutilNoDeviceText
 	if status.ready || status.deviceVersion != "" || status.coreVersion != "nrfutil 8.2.0" || status.message != want {
 		t.Errorf("device status = %+v, want the missing device command message", status)
 	}
@@ -142,7 +142,7 @@ sleep 30
 `)
 
 	start := time.Now()
-	status := probeNRFUtilCore(script)
+	status := probeNRFUtilCore(passthroughNRFUtilEnv(), script)
 	elapsed := time.Since(start)
 
 	if status.coreVersion != "" || status.message != nrfutilCannotRunText {

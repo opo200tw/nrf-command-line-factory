@@ -43,7 +43,7 @@ test.describe("app load", () => {
     // Offline => every server-dependent action locks, not just flash.
     await expect(page.locator("#flashButton")).toBeDisabled();
     await expect(page.locator("#resetButton")).toBeDisabled();
-    await expect(page.locator("#installButton")).toBeDisabled();
+    await expect(page.locator("#detectButton")).toBeDisabled();
   });
 
   test("puts nRF Util setup and device detection above the firmware picker", async ({ page }) => {

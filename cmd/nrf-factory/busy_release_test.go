@@ -77,12 +77,6 @@ func TestFinishedHandlerDoesNotReleaseLaterOperation(t *testing.T) {
 			handler: func(application *app) http.HandlerFunc { return application.handleTool },
 			request: func() *http.Request { return toolRequest(t, "nrfutil", fakeToolBinary()) },
 		},
-		{
-			name:    "install-device",
-			marker:  `"done":true`,
-			handler: func(application *app) http.HandlerFunc { return application.handleInstallDevice },
-			request: func() *http.Request { return httptest.NewRequest(http.MethodPost, "/api/install-device", nil) },
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -109,7 +103,7 @@ func TestFinishedHandlerDoesNotReleaseLaterOperation(t *testing.T) {
 			application := newApp("nrfutil", runner, true, "ready")
 			application.devMode = true
 			application.probe = func(string) toolStatus {
-				return toolStatus{ready: true, deviceReady: true, message: "ready"}
+				return toolStatus{ready: true, message: "ready"}
 			}
 
 			gate := newGateWriter(tc.marker)
@@ -224,9 +218,6 @@ func TestHandlerPanicReleasesBusy(t *testing.T) {
 				t.Errorf("unadopted upload %q still exists, Lstat err = %v", probedTool, err)
 			}
 		}},
-		{"install-device", func(application *app) {
-			application.handleInstallDevice(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/install-device", nil))
-		}, nil},
 		{"detect", func(application *app) {
 			application.run = func(context.Context, string, []string, io.Writer) error { panic(boom) }
 			application.handleDetect(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/detect", nil))

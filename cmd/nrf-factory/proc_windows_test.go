@@ -216,7 +216,7 @@ func runChain(t *testing.T, ctx context.Context, name string, args []string) <-c
 	go func() {
 		defer close(done)
 		var output bytes.Buffer
-		result <- execCommand(ctx, name, args, &output)
+		result <- execCommand(ctx, passthroughNRFUtilEnv(), name, args, &output)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -292,7 +292,7 @@ func TestExecCommandSucceedsWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	if err := execCommand(context.Background(), self, []string{"-test.run=" + chainHelper}, &output); err != nil {
+	if err := execCommand(context.Background(), passthroughNRFUtilEnv(), self, []string{"-test.run=" + chainHelper}, &output); err != nil {
 		t.Fatalf("execCommand = %v, want nil; output %q", err, output.String())
 	}
 	if !strings.Contains(output.String(), line) {

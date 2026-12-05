@@ -511,7 +511,7 @@ func TestConfigDirOverrideMustBeAbsolute(t *testing.T) {
 	chdirForTest(t, workDir)
 	for _, set := range []bool{true, false} {
 		var stdout, stderr strings.Builder
-		if code := runPinCommand(set, writeFakeToolFile(t, t.TempDir()), &stdout, &stderr); code != 1 {
+		if code := runPinCommand(set, false, writeFakeToolFile(t, t.TempDir()), &stdout, &stderr); code != 1 {
 			t.Errorf("runPinCommand(set=%v) exit code = %d, want 1", set, code)
 		}
 		if stdout.Len() != 0 || !strings.Contains(stderr.String(), configDirEnv) {
@@ -610,7 +610,7 @@ func TestUnpinNRFUtil(t *testing.T) {
 func TestRunPinCommandUnsetWithoutConfig(t *testing.T) {
 	t.Setenv(configDirEnv, filepath.Join(t.TempDir(), "cfg"))
 	var stdout, stderr strings.Builder
-	if code := runPinCommand(false, "", &stdout, &stderr); code != 0 {
+	if code := runPinCommand(false, false, "", &stdout, &stderr); code != 0 {
 		t.Fatalf("exit code = %d, stderr %q", code, stderr.String())
 	}
 	if stdout.String() != "沒有設定 nrfutil，不需清除\n" {
@@ -622,7 +622,7 @@ func TestRunPinCommandSetFailureExitsNonZero(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "cfg")
 	t.Setenv(configDirEnv, dir)
 	var stdout, stderr strings.Builder
-	if code := runPinCommand(true, filepath.Join(t.TempDir(), "absent"), &stdout, &stderr); code == 0 {
+	if code := runPinCommand(true, false, filepath.Join(t.TempDir(), "absent"), &stdout, &stderr); code == 0 {
 		t.Fatal("exit code 0 for a missing file")
 	}
 	if !strings.HasPrefix(stderr.String(), "未設定 nrfutil：") || stdout.Len() != 0 {
@@ -1117,7 +1117,7 @@ func TestRejectedTextKeepsAPathWithANewlineOnOneLine(t *testing.T) {
 
 func TestStartupAppReportsSource(t *testing.T) {
 	application := startupApp(nrfutilChoice{command: "/opt/fake/nrfutil", source: toolSourcePinned}, func(string) toolStatus {
-		return toolStatus{ready: true, deviceReady: true, message: "ok", path: "/opt/fake/nrfutil"}
+		return toolStatus{ready: true, message: "ok", path: "/opt/fake/nrfutil"}
 	}, io.Discard)
 	state := application.currentSnapshot()
 	if state.ToolSource != toolSourcePinned || !state.ToolReady || state.ToolBlocked {
@@ -1149,7 +1149,6 @@ func TestBlockedToolRefusesEveryNRFUtilEndpoint(t *testing.T) {
 			}{
 				{"flash", application.handleFlash, flashRequest(t, "L", "app.hex", ":00000001FF\n")},
 				{"detect", application.handleDetect, httptest.NewRequest(http.MethodPost, "/api/detect", nil)},
-				{"install-device", application.handleInstallDevice, httptest.NewRequest(http.MethodPost, "/api/install-device", nil)},
 			} {
 				recorder := httptest.NewRecorder()
 				tc.handler(recorder, tc.request)
@@ -1181,7 +1180,7 @@ func TestDevUploadClearsTheBlock(t *testing.T) {
 	application := startupApp(nrfutilChoice{block: nrfutilConfigInvalidText}, nil, io.Discard)
 	application.devMode = true
 	application.probe = func(path string) toolStatus {
-		return toolStatus{ready: true, deviceReady: true, message: "ok", path: path}
+		return toolStatus{ready: true, message: "ok", path: path}
 	}
 	recorder := httptest.NewRecorder()
 	application.handleTool(recorder, toolRequest(t, "nrfutil", fakeToolBinary()))
@@ -1203,7 +1202,7 @@ func TestDevUploadDropsTheRejectedPinFromTheLog(t *testing.T) {
 	application := startupApp(choice, nil, io.Discard)
 	application.devMode = true
 	application.probe = func(path string) toolStatus {
-		return toolStatus{ready: true, deviceReady: true, message: "ok", path: path}
+		return toolStatus{ready: true, message: "ok", path: path}
 	}
 	var runLog bytes.Buffer
 	application.runLog = &runLog

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -64,6 +65,7 @@ func newInstallFixture(t *testing.T) *installFixture {
 		stateDir:       func() (string, error) { return state, nil },
 		packageDirs:    []string{f.third},
 		versions:       pinnedNRFUtilVersions(),
+		flashActive:    func() bool { return false },
 		log:            f.log,
 		deadline:       time.Minute,
 		probeTimeout:   10 * time.Second,
@@ -73,6 +75,8 @@ func newInstallFixture(t *testing.T) *installFixture {
 		removeAttempts: 3,
 		removeDelay:    time.Millisecond,
 		syncTree:       syncNRFUtilTree,
+		syncAttempts:   3,
+		syncDelay:      time.Millisecond,
 	}
 	return f
 }
@@ -713,7 +717,7 @@ func TestNRFUtilInstallConfirmCannotRunLeavesDirectory(t *testing.T) {
 				}
 			}
 			result := f.run()
-			assertFailure(t, result, nrfutilFailCannotRun, nrfutilInstallCannotRunText)
+			assertFailure(t, result, nrfutilFailCannotRun, nrfutilCannotRunText)
 			after, err := os.ReadFile(f.marker())
 			if err != nil || !bytes.Equal(before, after) {
 				t.Fatalf("marker changed: %v", err)
@@ -787,7 +791,7 @@ func TestNRFUtilInstallVerifyCannotRun(t *testing.T) {
 				f.setLauncher(fakeLauncherConfig{Block: map[string]bool{"device-version": true}})
 			}
 			result := f.run()
-			assertFailure(t, result, nrfutilFailCannotRun, nrfutilInstallCannotRunText)
+			assertFailure(t, result, nrfutilFailCannotRun, nrfutilCannotRunText)
 			assertNoMarker(t, f)
 		})
 	}
@@ -874,6 +878,72 @@ func TestNRFUtilInstallCanceledBeforeMarkerWritesNone(t *testing.T) {
 	}
 }
 
+func TestNRFUtilInstallSyncRetriesUntilFileIsReleased(t *testing.T) {
+	f := newInstallFixture(t)
+	calls := 0
+	f.opts.syncTree = func(dir string) error {
+		calls++
+		if calls < f.opts.syncAttempts {
+			return errors.New("being used by another process")
+		}
+		return syncNRFUtilTree(dir)
+	}
+	result := f.run()
+	if !result.ready || !result.installed {
+		t.Fatalf("result = %+v\nlog:\n%s", result, f.log.String())
+	}
+	if !pathExists(f.marker()) {
+		t.Fatalf("completion marker %s missing", f.marker())
+	}
+	if calls != f.opts.syncAttempts {
+		t.Fatalf("sync calls = %d, want %d", calls, f.opts.syncAttempts)
+	}
+	if strings.Contains(f.log.String(), "同步到磁碟") {
+		t.Fatalf("log = %q", f.log.String())
+	}
+}
+
+func TestNRFUtilInstallSyncGivesUpAfterAttempts(t *testing.T) {
+	f := newInstallFixture(t)
+	calls := 0
+	f.opts.syncTree = func(string) error {
+		calls++
+		return fmt.Errorf("being used by another process (attempt %d)", calls)
+	}
+	result := f.run()
+	assertFailure(t, result, nrfutilFailInstall, nrfutilInstallFailedText)
+	assertNoMarker(t, f)
+	if calls != f.opts.syncAttempts {
+		t.Fatalf("sync calls = %d, want %d", calls, f.opts.syncAttempts)
+	}
+	log := f.log.String()
+	if !strings.Contains(log, fmt.Sprintf("(attempt %d)", f.opts.syncAttempts)) || strings.Count(log, "同步到磁碟") != 1 {
+		t.Fatalf("log = %q", log)
+	}
+}
+
+func TestNRFUtilInstallCanceledWhileWaitingToSyncWritesNone(t *testing.T) {
+	f := newInstallFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.opts.syncDelay = time.Hour
+	calls := 0
+	f.opts.syncTree = func(string) error {
+		calls++
+		cancel()
+		return errors.New("being used by another process")
+	}
+	result := ensureNRFUtilInstalled(ctx, f.opts)
+	assertFailure(t, result, nrfutilFailAborted, nrfutilInstallAbortedText)
+	assertNoMarker(t, f)
+	if calls != 1 {
+		t.Fatalf("sync calls = %d, want 1", calls)
+	}
+	if !strings.Contains(f.log.String(), nrfutilInstallResultPrefix+"已中止") {
+		t.Fatalf("log = %q", f.log.String())
+	}
+}
+
 func TestNRFUtilInstallReinstallsWhenDeviceMissingFollowsNotices(t *testing.T) {
 	f := newInstallFixture(t)
 	f.mustInstall()
@@ -903,7 +973,7 @@ func TestNRFUtilInstallVerifyNoVersionLine(t *testing.T) {
 	f := newInstallFixture(t)
 	f.writePackages(f.opts.versions, "garbled", testedDeviceVersion)
 	result := f.run()
-	assertFailure(t, result, nrfutilFailCannotRun, nrfutilInstallCannotRunText)
+	assertFailure(t, result, nrfutilFailCannotRun, nrfutilCannotRunText)
 	assertNoMarker(t, f)
 }
 

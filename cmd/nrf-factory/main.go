@@ -33,7 +33,6 @@ const (
 	maxUploadBytes  = 64 << 20
 	toolUploadBytes = 128 << 20
 	flashTimeout    = 5 * time.Minute
-	installTimeout  = 10 * time.Minute
 	// killWaitDelay bounds how long a killed nrfutil may hold its output pipe.
 	killWaitDelay = 3 * time.Second
 	// abortGrace is how long a forced stop waits for the aborted handler to
@@ -42,7 +41,8 @@ const (
 	// shutdownWaitLimit is how long a normal stop waits for a running operation.
 	// It is longer than every handler's own timeout, so the handler's deadline
 	// always fires first; it only guards against a handler that never returns.
-	shutdownWaitLimit = installTimeout + time.Minute
+	// The nRF Util install is not covered: a stop aborts it without waiting.
+	shutdownWaitLimit = flashTimeout + time.Minute
 	// staleFirmwareAge is the age past which a leftover temporary firmware file
 	// cannot belong to a running flash, since every flash is bounded by flashTimeout.
 	staleFirmwareAge = flashTimeout + time.Minute
@@ -68,10 +68,12 @@ var errNoWriteBeforeClose = errors.New(closeNoWriteMessage)
 const (
 	devModeNotice         = "開發者模式：非生產設定"
 	ignoredNRFUtilPath    = "已忽略 NRFUTIL_PATH（需 -dev）"
+	ignoredNRFUtilHome    = "已忽略 NRFUTIL_HOME（需 -dev）"
 	toolUploadDevOnlyText = "上傳 nrfutil 只在開發者模式（-dev）開放"
 
-	nrfutilNotFoundText      = "找不到 nrfutil，請先安裝 Nordic nRF Util 與 device command"
-	nrfutilCannotRunText     = "nrfutil 無法執行（新工站若是第一次執行，需要連上網路讓內附的 nrfutil 取得 nRF Util core，請確認網路後重新啟動程式；仍然如此請聯絡工程人員）"
+	nrfutilNotFoundText      = "找不到 nrfutil"
+	nrfutilNoDeviceText      = "缺少 nrfutil device 命令"
+	nrfutilCannotRunText     = "nrfutil 無法執行（可能被 Windows 或防毒軟體擋下，或工站剛開機仍在掃描），請重新啟動程式；仍然如此請聯絡工程人員"
 	nrfutilReplacedText      = "nrfutil 已被更換（雜湊不符），請工程師重新設定"
 	nrfutilConfigInvalidText = "nrfutil 設定檔無法讀取，請工程師重新設定"
 	nrfutilUnavailableText   = "找不到 nrfutil，請聯絡工程人員"
@@ -98,9 +100,13 @@ var (
 	date    = "unknown"
 )
 
-// bundledNRFUtilSHA256 is set by make dist; empty marks a development build,
-// which accepts the bundled copy without checking it.
-var bundledNRFUtilSHA256 string
+// bundledNRFUtilSHA256 and the two package hashes are set by make dist; empty
+// marks a development build, which accepts the bundled files without checking them.
+var (
+	bundledNRFUtilSHA256       string
+	bundledCorePackageSHA256   string
+	bundledDevicePackageSHA256 string
+)
 
 // After nrfutil is force-stopped the J-Link probe drops off USB and
 // re-enumerates on its own; the measured gap was up to about 4 seconds.
@@ -118,8 +124,10 @@ var (
 
 const programOutputTail = 64 << 10
 
-// testedDeviceVersion is the nrfutil-device version verified on hardware in the
-// Windows 11 VM on 2026-12-02; bump it (and the docs) only after verifying a newer one.
+// testedDeviceVersion is the nrfutil-device version the program installs and
+// requires. A version change moves this constant, the device entries in
+// 3rd/MANIFEST.json and the device package files in 3rd/ together (design 6.9);
+// a test fails when the constant and the manifest disagree.
 const testedDeviceVersion = "2.19.4"
 
 var probeOpenFailures = []string{
@@ -152,7 +160,6 @@ type app struct {
 	run         commandRunner
 	probe       func(string) toolStatus
 	toolReady   bool
-	deviceReady bool
 	toolMessage string
 	toolMissing bool
 	toolSource  string
@@ -163,6 +170,18 @@ type app struct {
 	// upload clears it.
 	toolBlock    string
 	toolRejected string
+	// installBlock is the install state's message while it is not ready:
+	// checking, installing, failed or version mismatch. It refuses nrfutil
+	// like toolBlock but keeps the adopted command. Only production sets it.
+	installBlock  string
+	installCancel context.CancelFunc
+	installDone   chan struct{}
+	// installTrace is kept apart from notices, which only report unconfirmed
+	// flashes from an earlier run.
+	installTrace []traceLine
+	// env is the zero value, which no nrfutil run accepts, until the install
+	// flow is ready; developer mode sets the pass-through value at start.
+	env nrfutilEnv
 	// stopping is set once shutdown begins; no new operation may start after.
 	stopping bool
 	// writesHalted is closed once a stop with a system deadline begins: from
@@ -188,12 +207,9 @@ type app struct {
 	serials *serialBook
 }
 
-// toolStatus is what a preflight probe reports. deviceReady tracks the nrfutil
-// device command specifically (independent of the J-Link check), so the UI can
-// grey out "安裝 device 命令" once it is already installed.
+// toolStatus is what a preflight probe reports.
 type toolStatus struct {
 	ready         bool
-	deviceReady   bool
 	message       string
 	path          string
 	coreVersion   string
@@ -241,13 +257,16 @@ type snapshot struct {
 	Notices         []string       `json:"notices,omitempty"`
 	Busy            bool           `json:"busy"`
 	ToolReady       bool           `json:"toolReady"`
-	DeviceReady     bool           `json:"deviceReady"`
 	ToolMessage     string         `json:"toolMessage"`
-	ToolMissing     bool           `json:"toolMissing,omitempty"`
-	ToolSource      string         `json:"toolSource,omitempty"`
-	ToolBlocked     bool           `json:"toolBlocked,omitempty"`
-	Command         string         `json:"command"`
-	Version         string         `json:"version"`
+	// ToolPending is set only while nRF Util is checked or installed, so the
+	// page can show that wait neutrally instead of as a failure.
+	ToolPending  bool        `json:"toolPending,omitempty"`
+	InstallTrace []traceLine `json:"installTrace,omitempty"`
+	ToolMissing  bool        `json:"toolMissing,omitempty"`
+	ToolSource   string      `json:"toolSource,omitempty"`
+	ToolBlocked  bool        `json:"toolBlocked,omitempty"`
+	Command      string      `json:"command"`
+	Version      string      `json:"version"`
 }
 
 type apiEvent struct {
@@ -260,11 +279,10 @@ type apiEvent struct {
 
 func newApp(command string, run commandRunner, ready bool, message string) *app {
 	opCtx, abortOps := context.WithCancel(context.Background())
-	return &app{
+	a := &app{
 		projects:     []projectCounts{{versionStalled: new(atomic.Bool)}},
 		command:      command,
 		run:          run,
-		probe:        preflight,
 		toolReady:    ready,
 		toolMessage:  message,
 		writesHalted: make(chan struct{}),
@@ -273,6 +291,11 @@ func newApp(command string, run commandRunner, ready bool, message string) *app 
 		runLog:       io.Discard,
 		console:      os.Stdout,
 	}
+	a.probe = func(command string) toolStatus { return preflight(a.currentEnv(), command) }
+	if run == nil {
+		a.run = a.execNRFUtil
+	}
+	return a
 }
 
 // setProjects installs the loaded projects with their counters at zero. An
@@ -338,7 +361,6 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("/api/flash", a.handleFlash)
 	mux.HandleFunc("/api/inspect", a.handleInspect)
 	mux.HandleFunc("/api/tool", a.handleTool)
-	mux.HandleFunc("/api/install-device", a.handleInstallDevice)
 	mux.HandleFunc("/api/detect", a.handleDetect)
 	mux.HandleFunc("/api/serial-start", a.handleSerialStart)
 	mux.HandleFunc("/api/serial-pairing", a.handleSerialPairing)
@@ -381,16 +403,14 @@ func (a *app) handleState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, stateResponse{
-		snapshot:              a.currentSnapshot(),
-		FlashTimeoutSeconds:   int(flashTimeout / time.Second),
-		InstallTimeoutSeconds: int(installTimeout / time.Second),
+		snapshot:            a.currentSnapshot(),
+		FlashTimeoutSeconds: int(flashTimeout / time.Second),
 	})
 }
 
 type stateResponse struct {
 	snapshot
-	FlashTimeoutSeconds   int `json:"flashTimeoutSeconds"`
-	InstallTimeoutSeconds int `json:"installTimeoutSeconds"`
+	FlashTimeoutSeconds int `json:"flashTimeoutSeconds"`
 }
 
 func (a *app) handleReset(w http.ResponseWriter, r *http.Request) {
@@ -755,68 +775,6 @@ func (a *app) handleTool(w http.ResponseWriter, r *http.Request) {
 		_ = os.Remove(previous)
 	}
 	writeJSON(w, http.StatusOK, state)
-}
-
-func (a *app) handleInstallDevice(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	if message := a.toolBlockMessage(); message != "" {
-		writeError(w, http.StatusConflict, message)
-		return
-	}
-	gen, ok := a.beginFlash()
-	if !ok {
-		writeError(w, http.StatusConflict, a.refusalMessage("已有工作進行中"))
-		return
-	}
-	// The post-install probe below clears busy on the normal path; this
-	// idempotent safety net keeps a panic from wedging busy at true forever.
-	defer a.clearBusy(gen)
-
-	command := a.currentCommand()
-	stream := newEventWriter(w)
-	fmt.Fprintln(a.runLog, "安裝 device 命令開始：nrfutil-device "+testedDeviceVersion)
-	_ = stream.event("info", "安裝 nrfutil device 命令（"+testedDeviceVersion+"）…", false, false, nil)
-
-	ctx, cancel := a.opContext(installTimeout)
-	defer cancel()
-	runErr := a.run(ctx, command, []string{"install", "device=" + testedDeviceVersion}, stream)
-	_ = stream.flushPending()
-
-	var state snapshot
-	if errors.Is(ctx.Err(), context.Canceled) {
-		// A forced stop is ending the process; skip the slow re-probe so the
-		// handler returns inside the abort grace period.
-		a.mu.Lock()
-		a.releaseBusyLocked(gen)
-		state = a.snapshotLocked()
-		a.mu.Unlock()
-	} else {
-		status := a.probe(command)
-		a.mu.Lock()
-		a.setToolStatus(status)
-		toolLine := a.toolCheckLog("工具檢查（更新）：")
-		a.releaseBusyLocked(gen)
-		state = a.snapshotLocked()
-		a.mu.Unlock()
-		fmt.Fprintln(a.runLog, toolLine)
-	}
-
-	level, success, message := "success", true, "device 命令安裝完成"
-	if runErr != nil {
-		level, success, message = "error", false, "安裝失敗："+runErr.Error()
-		switch {
-		case errors.Is(ctx.Err(), context.DeadlineExceeded):
-			message = "安裝逾時"
-		case errors.Is(ctx.Err(), context.Canceled):
-			message = "安裝已被強制中止"
-		}
-	}
-	fmt.Fprintln(a.runLog, "安裝 device 命令結果："+logSafe(message))
-	_ = stream.event(level, message, true, success, &state)
 }
 
 // detectCheck is one row of the detect panel: whether that thing is present
@@ -1417,7 +1375,6 @@ func (a *app) releaseBusyLocked(gen uint64) {
 // is running.
 func (a *app) setToolStatus(status toolStatus) {
 	a.toolReady = status.ready
-	a.deviceReady = status.deviceReady
 	a.toolMessage = status.message
 	a.toolProbe = status
 	a.toolMissing = status.nrfutilMissing() && a.toolBlock == ""
@@ -1433,7 +1390,19 @@ func (a *app) blockToolLocked(message string) {
 func (a *app) toolBlockMessage() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.toolBlock
+	if a.toolBlock != "" {
+		return a.toolBlock
+	}
+	return a.installBlock
+}
+
+// statusMessageLocked lets a toolBlock outrank the install state: a refused
+// nrfutil is never installed, so its message is the one that explains why.
+func (a *app) statusMessageLocked() string {
+	if a.toolBlock == "" && a.installBlock != "" {
+		return a.installBlock
+	}
+	return a.toolMessage
 }
 
 func (a *app) currentCommand() string {
@@ -1452,12 +1421,12 @@ func (a *app) snapshotLocked() snapshot {
 	state := snapshot{
 		Projects:     make([]projectState, len(a.projects)),
 		Busy:         a.busy,
-		ToolReady:    a.toolReady,
-		DeviceReady:  a.deviceReady,
-		ToolMessage:  a.toolMessage,
+		ToolReady:    a.toolReady && a.installBlock == "",
+		ToolMessage:  a.statusMessageLocked(),
+		ToolPending:  a.toolBlock == "" && (a.installBlock == nrfutilCheckingText || a.installBlock == nrfutilInstallingText),
 		ToolMissing:  a.toolMissing,
 		ToolSource:   a.toolSource,
-		ToolBlocked:  a.toolBlock != "",
+		ToolBlocked:  a.toolBlock != "" || a.installBlock != "",
 		Command:      a.command,
 		Version:      version,
 		DevMode:      a.devMode,
@@ -1482,6 +1451,9 @@ func (a *app) snapshotLocked() snapshot {
 	}
 	if len(a.notices) > 0 {
 		state.Notices = append([]string(nil), a.notices...)
+	}
+	if len(a.installTrace) > 0 {
+		state.InstallTrace = append([]traceLine(nil), a.installTrace...)
 	}
 	return state
 }
@@ -1643,16 +1615,17 @@ func (w *eventWriter) emitLocked(event apiEvent) error {
 // whole process tree when ctx ends. nrfutil is a launcher that starts further
 // processes (nrfutil -> nrfutil -> nrfutil-device); killing only the first one
 // would leave the others writing to the target.
-func execCommand(ctx context.Context, name string, args []string, output io.Writer) error {
-	cmd := exec.CommandContext(ctx, name, args...)
+func execCommand(ctx context.Context, env nrfutilEnv, name string, args []string, output io.Writer) error {
+	cmd, err := nrfutilCommand(ctx, name, os.Environ(), env, args...)
+	if err != nil {
+		return err
+	}
 	cmd.Stdout = output
 	cmd.Stderr = output
-	isolateCommand(cmd)
-	cmd.Cancel = func() error { return killCommandTree(cmd) }
 	// A surviving descendant could keep the output pipe open; do not let that
 	// block Wait forever after the kill.
 	cmd.WaitDelay = killWaitDelay
-	err := cmd.Run()
+	err = cmd.Run()
 	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
 		// nrfutil itself exited successfully; only a leftover descendant kept
 		// the output pipe open. That is not a failed operation.
@@ -1661,29 +1634,48 @@ func execCommand(ctx context.Context, name string, args []string, output io.Writ
 	return err
 }
 
+func nrfutilRunner(env nrfutilEnv) commandRunner {
+	return func(ctx context.Context, name string, args []string, output io.Writer) error {
+		return execCommand(ctx, env, name, args, output)
+	}
+}
+
+// execNRFUtil reads the environment on every run: it is set only once the
+// install flow is ready, and until then every nrfutil run is refused.
+func (a *app) execNRFUtil(ctx context.Context, name string, args []string, output io.Writer) error {
+	return execCommand(ctx, a.currentEnv(), name, args, output)
+}
+
+func (a *app) currentEnv() nrfutilEnv {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.env
+}
+
 var (
 	probeTimeout   = 10 * time.Second
 	probeWaitDelay = killWaitDelay
 )
 
 // probeNRFUtilCore runs only "nrfutil --version": the device command is a
-// separate executable that a pinned hash does not cover.
-func probeNRFUtilCore(command string) toolStatus {
+// separate executable that a pinned hash does not cover. -set-nrfutil runs the
+// install flow first, so env already points at the installed directory.
+func probeNRFUtilCore(env nrfutilEnv, command string) toolStatus {
 	path, err := exec.LookPath(command)
 	if err != nil {
 		return toolStatus{message: nrfutilNotFoundText}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
-	coreVersion, err := versionOutputLine(ctx, coreVersionLine, path, "--version")
+	coreVersion, err := versionOutputLine(ctx, env, coreVersionLine, path, "--version")
 	if err != nil {
 		return toolStatus{message: nrfutilCannotRunText, path: path}
 	}
 	return toolStatus{path: path, coreVersion: coreVersion}
 }
 
-func probeNRFUtil(command string) toolStatus {
-	status := probeNRFUtilCore(command)
+func probeNRFUtil(env nrfutilEnv, command string) toolStatus {
+	status := probeNRFUtilCore(env, command)
 	if status.coreVersion == "" {
 		return status
 	}
@@ -1691,11 +1683,15 @@ func probeNRFUtil(command string) toolStatus {
 
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
-	deviceVersion, err := versionOutputLine(ctx, deviceVersionLine, path, "device", "--version")
+	deviceVersion, err := versionOutputLine(ctx, env, deviceVersionLine, path, "device", "--version")
 	if err != nil {
-		return toolStatus{message: "缺少 nrfutil device command；請執行 nrfutil install device=" + testedDeviceVersion, path: path, coreVersion: coreVersion}
+		return toolStatus{message: nrfutilNoDeviceText, path: path, coreVersion: coreVersion}
 	}
-	return toolStatus{ready: true, deviceReady: true, message: coreVersion + " · " + deviceVersion, path: path, coreVersion: coreVersion, deviceVersion: deviceVersion}
+	return nrfutilReadyStatus(path, coreVersion, deviceVersion)
+}
+
+func nrfutilReadyStatus(path, coreVersion, deviceVersion string) toolStatus {
+	return toolStatus{ready: true, message: coreVersion + " · " + deviceVersion, path: path, coreVersion: coreVersion, deviceVersion: deviceVersion}
 }
 
 // jLinkSearchGlobs lists glob patterns for the SEGGER J-Link executable in its
@@ -1776,12 +1772,10 @@ var (
 // testedJLinkVersion asks nrfutil which J-Link version the device command was
 // tested against, so a missing-J-Link message can name the right one. Returns
 // "" when it cannot be determined.
-func testedJLinkVersion(command string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func testedJLinkVersion(parent context.Context, env nrfutilEnv, command string) string {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, command, "device", "--version", "--json")
-	hideConsole(cmd)
-	out, err := cmd.CombinedOutput()
+	out, err := nrfutilCombinedOutput(ctx, env, command, "device", "--version", "--json")
 	if err != nil {
 		return ""
 	}
@@ -1789,6 +1783,12 @@ func testedJLinkVersion(command string) string {
 		return string(m[1])
 	}
 	return ""
+}
+
+func nrfutilCombinedOutput(ctx context.Context, env nrfutilEnv, command string, args ...string) ([]byte, error) {
+	var output bytes.Buffer
+	err := execCommand(ctx, env, command, args, &output)
+	return output.Bytes(), err
 }
 
 // resolveJLink returns the absolute path of a J-Link CLI if installed (PATH or
@@ -1904,8 +1904,8 @@ func parseJLinkVersion(v string) (major, minor int, letter byte, ok bool) {
 }
 
 // versionFromJLinkExe runs the commander briefly and parses the banner version.
-func versionFromJLinkExe(exe string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+func versionFromJLinkExe(parent context.Context, exe string) string {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe)
 	hideConsole(cmd)
@@ -1919,20 +1919,16 @@ func versionFromJLinkExe(exe string) string {
 
 // installedJLinkVersion prefers the version nrfutil actually loaded, then the
 // install directory name, then the commander banner.
-func installedJLinkVersion(nrfutilCmd, jlinkExe string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func installedJLinkVersion(parent context.Context, env nrfutilEnv, nrfutilCmd, jlinkExe string) string {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	if nrfutilCmd != "" {
-		jsonCmd := exec.CommandContext(ctx, nrfutilCmd, "device", "--version", "--json")
-		hideConsole(jsonCmd)
-		if out, err := jsonCmd.CombinedOutput(); err == nil {
+		if out, err := nrfutilCombinedOutput(ctx, env, nrfutilCmd, "device", "--version", "--json"); err == nil {
 			if m := jLinkInstalledRe.FindSubmatch(out); m != nil {
 				return normalizeJLinkVersion(string(m[1]))
 			}
 		}
-		textCmd := exec.CommandContext(ctx, nrfutilCmd, "device", "--version")
-		hideConsole(textCmd)
-		if out, err := textCmd.CombinedOutput(); err == nil {
+		if out, err := nrfutilCombinedOutput(ctx, env, nrfutilCmd, "device", "--version"); err == nil {
 			if m := jLinkDetectedRe.FindSubmatch(out); m != nil {
 				return normalizeJLinkVersion(string(m[1]))
 			}
@@ -1941,7 +1937,7 @@ func installedJLinkVersion(nrfutilCmd, jlinkExe string) string {
 	if v := versionFromJLinkDir(jlinkExe); v != "" {
 		return v
 	}
-	return versionFromJLinkExe(jlinkExe)
+	return versionFromJLinkExe(parent, jlinkExe)
 }
 
 // jLinkStatusLabel is the preflight fragment when the version is known,
@@ -1952,31 +1948,35 @@ func jLinkStatusLabel(version string) string {
 
 // suggestedJLinkVersion is the pack version nrfutil-device was tested with
 // (e.g. "V9.24a"), or "" if unknown. Prefer this over any host-local install.
-func suggestedJLinkVersion(command string) string {
-	return normalizeJLinkVersion(testedJLinkVersion(command))
+func suggestedJLinkVersion(ctx context.Context, env nrfutilEnv, command string) string {
+	return normalizeJLinkVersion(testedJLinkVersion(ctx, env, command))
+}
+
+func suggestedJLinkVersionWith(env nrfutilEnv) func(string) string {
+	return func(command string) string { return suggestedJLinkVersion(context.Background(), env, command) }
 }
 
 // jLinkInstallHint appends the nrfutil-tested version when available so the
 // operator knows which pack to download.
-func jLinkInstallHint(command string) string {
-	if v := suggestedJLinkVersion(command); v != "" {
+func jLinkInstallHint(ctx context.Context, env nrfutilEnv, command string) string {
+	if v := suggestedJLinkVersion(ctx, env, command); v != "" {
 		return "建議版本 " + v + "（nrfutil device tested 版，較新版通常亦可）"
 	}
 	return "請至 SEGGER 官網下載 J-Link Software and Documentation Pack"
 }
 
 // jLinkMissingMessage asks the operator to install into the standard path.
-func jLinkMissingMessage(command string) string {
+func jLinkMissingMessage(ctx context.Context, env nrfutilEnv, command string) string {
 	return "找不到 SEGGER J-Link；請安裝 J-Link Software（SEGGER 官網），" +
-		jLinkInstallHint(command) +
+		jLinkInstallHint(ctx, env, command) +
 		"。裝到標準路徑即可、不必手動設 PATH"
 }
 
 // jLinkUnknownVersionMessage is used when a binary is present but no install
 // version can be read — treat as broken install and ask for a clean reinstall.
-func jLinkUnknownVersionMessage(command string) string {
+func jLinkUnknownVersionMessage(ctx context.Context, env nrfutilEnv, command string) string {
 	return "偵測到 SEGGER J-Link 但讀不到安裝版本，請重新安裝 J-Link Software（SEGGER 官網），" +
-		jLinkInstallHint(command) +
+		jLinkInstallHint(ctx, env, command) +
 		"。裝到標準路徑後重開程式"
 }
 
@@ -1987,27 +1987,43 @@ func jLinkUnknownVersionMessage(command string) string {
 // `nrfutil device list`. exe names the executable found when its version
 // cannot be read, so the run log can tell a missing install from an
 // unrecognised one.
-func probeJLink(command string) (ok bool, detail, exe string) {
+func probeJLink(ctx context.Context, env nrfutilEnv, command string) (ok bool, detail, exe string) {
 	path, source, found := resolveJLink()
 	if !found {
-		return false, jLinkMissingMessage(command), ""
+		return false, jLinkMissingMessage(ctx, env, command), ""
 	}
-	ver := installedJLinkVersion(command, path)
+	ver := installedJLinkVersion(ctx, env, command, path)
 	if ver == "" {
-		return false, jLinkUnknownVersionMessage(command), "J-Link 執行檔：" + path + "（來源：" + source + "）"
+		return false, jLinkUnknownVersionMessage(ctx, env, command), "J-Link 執行檔：" + path + "（來源：" + source + "）"
 	}
 	return true, ver, ""
 }
 
 // preflight aggregates the environment checks and names whichever tool is missing.
-// deviceReady is preserved from the nrfutil probe even when J-Link is missing, so
-// the UI can tell "device command already installed" apart from the aggregate.
-func preflight(command string) toolStatus {
-	status := probeNRFUtil(command)
+func preflight(env nrfutilEnv, command string) toolStatus {
+	return withJLinkCheck(context.Background(), env, command, probeNRFUtil(env, command))
+}
+
+func preflightWith(env nrfutilEnv) func(string) toolStatus {
+	return func(command string) toolStatus { return preflight(env, command) }
+}
+
+// preflightInstalled reuses the two version lines the install flow has just
+// confirmed, so the tool check does not run the same queries again. ctx is the
+// install's own, so a stop request also ends the J-Link queries that follow.
+func preflightInstalled(ctx context.Context, command string, result nrfutilInstallResult) toolStatus {
+	path, err := exec.LookPath(command)
+	if err != nil {
+		path = command
+	}
+	return withJLinkCheck(ctx, result.env, command, nrfutilReadyStatus(path, result.coreVersion, result.deviceVersion))
+}
+
+func withJLinkCheck(ctx context.Context, env nrfutilEnv, command string, status toolStatus) toolStatus {
 	if !status.ready {
 		return status
 	}
-	ok, jmsg, exe := probeJLink(command)
+	ok, jmsg, exe := probeJLink(ctx, env, command)
 	status.jLinkReady = ok
 	status.jLinkDetail = jmsg
 	status.jLinkExe = exe
@@ -2041,25 +2057,12 @@ func findVersionLine(output string, pattern *regexp.Regexp) (string, bool) {
 // versionOutputLine shares execCommand's isolation and tree kill: a candidate
 // that leaves a descendant holding its output would otherwise block
 // CombinedOutput long after the timeout.
-func versionOutputLine(ctx context.Context, pattern *regexp.Regexp, name string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	isolateCommand(cmd)
-	cmd.Cancel = func() error { return killCommandTree(cmd) }
-	cmd.WaitDelay = probeWaitDelay
-	err := cmd.Run()
-	if errors.Is(err, exec.ErrWaitDelay) {
-		killExitedCommandTree(cmd)
-		if ctx.Err() == nil {
-			err = nil
-		}
+func versionOutputLine(ctx context.Context, env nrfutilEnv, pattern *regexp.Regexp, name string, args ...string) (string, error) {
+	run := runNRFUtil(ctx, 0, name, os.Environ(), env, args...)
+	if run.err != nil {
+		return "", run.err
 	}
-	if err != nil {
-		return "", err
-	}
-	line, ok := findVersionLine(output.String(), pattern)
+	line, ok := findVersionLine(run.output, pattern)
 	if !ok {
 		return "", errors.New("no version line in output")
 	}
@@ -2231,7 +2234,7 @@ func startupApp(choice nrfutilChoice, probe func(string) toolStatus, out io.Writ
 		fmt.Fprintln(out, line)
 	}
 	status := choiceProbe(choice, probe)(choice.command)
-	application := newApp(choice.command, execCommand, status.ready, status.message)
+	application := newApp(choice.command, nil, status.ready, status.message)
 	if choice.block != "" {
 		fmt.Fprintln(out, choice.block)
 		application.blockToolLocked(choice.block)
@@ -2325,9 +2328,17 @@ func main() {
 		return
 	}
 
+	homeWarning := ""
+	if !*dev && !*unsetNRFUtil {
+		homeWarning = claimNRFUtilHome()
+	}
+
 	if given["set-nrfutil"] || *unsetNRFUtil {
+		if homeWarning != "" {
+			fmt.Fprintln(stdout, homeWarning)
+		}
 		var pinErrors bytes.Buffer
-		code := runPinCommand(given["set-nrfutil"], *setNRFUtil, stdout, teeWriter{stderr, &pinErrors})
+		code := runPinCommand(given["set-nrfutil"], *dev, *setNRFUtil, stdout, teeWriter{stderr, &pinErrors})
 		if code != 0 {
 			commandLineDialog(strings.TrimSpace(pinErrors.String()))
 		}
@@ -2335,24 +2346,7 @@ func main() {
 	}
 
 	if *check {
-		if *dev {
-			fmt.Fprintln(stdout, "[INFO] "+devModeNotice)
-		}
-		choice := resolveStationNRFUtil(*dev)
-		for _, line := range choice.warnings {
-			fmt.Fprintln(stdout, "[INFO] "+line)
-		}
-		if choice.block == "" && choice.source != "" {
-			fmt.Fprintln(stdout, "[INFO] nrfutil 來源："+sourceLabel(choice.source))
-		}
-		if text := choice.rejectedText(); text != "" {
-			fmt.Fprintln(stdout, "[INFO] "+text)
-		}
-		inflightDir := ""
-		if dir, err := stateDir(); err == nil {
-			inflightDir = filepath.Join(dir, inflightDirName)
-		}
-		if !runCheck(choice.command, choiceProbe(choice, preflight), suggestedJLinkVersion, execCommand, inflightDir, stdout) {
+		if !runStationCheck(*dev, homeWarning, stdout) {
 			os.Exit(1)
 		}
 		return
@@ -2406,10 +2400,27 @@ func main() {
 	}
 	authority := listener.Addr().String()
 
-	application := startupApp(resolveStationNRFUtil(*dev), preflight, stdout)
+	choice := resolveStationNRFUtil(*dev)
+	if homeWarning != "" {
+		choice.warnings = append(choice.warnings, homeWarning)
+	}
+	var application *app
+	installPending := !*dev && choice.block == ""
+	if installPending {
+		application = startupInstallApp(choice, stdout)
+	} else {
+		env := nrfutilEnv{}
+		if *dev {
+			env = passthroughNRFUtilEnv()
+		}
+		application = startupApp(choice, preflightWith(env), stdout)
+		application.env = env
+	}
 	application.devMode = *dev
 	application.attachRunLog(logs)
-	fmt.Fprintln(application.runLog, application.toolCheckLog("工具檢查："))
+	if !installPending {
+		fmt.Fprintln(application.runLog, application.toolCheckLog("工具檢查："))
+	}
 	projects, projectWarnings := loadProjects(resolveProjectsDir(*projectsFlag))
 	if warning := projectsFlagWarning(*projectsFlag, len(projects)); warning != "" {
 		projectWarnings = append([]string{warning}, projectWarnings...)
@@ -2447,6 +2458,9 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, shutdownSignals()...)
 	survivePipeClosedOutput()
+	if installPending {
+		application.startNRFUtilInstall(stationInstallOptions(choice.command, stationFlashActive(), installTraceWriter{application, application.console}))
+	}
 
 	launch := func() (*browserSession, string) { return launchWindow(url, *noBrowser, guiBuild(), stdout) }
 	stop := func(session *browserSession) int {
@@ -2543,6 +2557,11 @@ func runStop(a *app, gui bool, session stopSession, server stopServer, sig <-cha
 	}
 
 	a.stopAccepting()
+	installLimit := abortGrace
+	if deadline {
+		installLimit = limits.grace
+	}
+	a.abortNRFUtilInstall(installLimit)
 	forced := false
 	if a.isBusy() && !deadline {
 		if gui {

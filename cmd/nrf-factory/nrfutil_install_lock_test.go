@@ -144,7 +144,7 @@ func TestNRFUtilInstallLockWaitAbortsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.opts.onWait = cancel
 	result := ensureNRFUtilInstalled(ctx, f.opts)
-	assertFailure(t, result, nrfutilFailAborted, nrfutilInstallAbortedText)
+	assertFailure(t, result, nrfutilFailAborted, nrfutilCheckAbortedText)
 }
 
 func TestNRFUtilInstallConcurrentFirstStartsInstallOnce(t *testing.T) {

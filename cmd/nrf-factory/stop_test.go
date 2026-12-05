@@ -18,12 +18,10 @@ import (
 )
 
 const (
-	flashAbortedMessage   = "燒錄已被強制中止，目標可能只寫入一部分，請重新燒錄"
-	flashTimeoutMessage   = "燒錄逾時，已停止 nrfutil"
-	installAbortedMessage = "安裝已被強制中止"
-	installTimeoutMessage = "安裝逾時"
-	detectAbortedMessage  = "偵測已被強制中止"
-	detectTimeoutMessage  = "偵測逾時"
+	flashAbortedMessage  = "燒錄已被強制中止，目標可能只寫入一部分，請重新燒錄"
+	flashTimeoutMessage  = "燒錄逾時，已停止 nrfutil"
+	detectAbortedMessage = "偵測已被強制中止"
+	detectTimeoutMessage = "偵測逾時"
 )
 
 // blockingRunner answers `device list` and then blocks every other command
@@ -146,80 +144,6 @@ func TestRequestCancellationIsNotAnAbort(t *testing.T) {
 	waitFor(t, done, "flash handler to return after abort")
 }
 
-func TestAbortOperationsFailsRunningInstall(t *testing.T) {
-	started := make(chan []string, 1)
-	application := newApp("nrfutil", blockingRunner(started), false, "缺 device command")
-	var probeCalls atomic.Int32
-	application.probe = func(string) toolStatus {
-		probeCalls.Add(1)
-		return toolStatus{message: "仍缺 device command"}
-	}
-	var runLog bytes.Buffer
-	application.runLog = &runLog
-
-	recorder := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		application.handleInstallDevice(recorder, httptest.NewRequest(http.MethodPost, "/api/install-device", nil))
-		close(done)
-	}()
-	waitFor(t, started, "install to start")
-	application.abortOperations()
-	waitFor(t, done, "install handler to return after abort")
-
-	// The re-probe runs real tools and can take seconds; a forced stop must not
-	// wait for it.
-	if got := probeCalls.Load(); got != 0 {
-		t.Errorf("preflight probe ran %d time(s) after a forced stop", got)
-	}
-
-	events := decodeEvents(t, recorder.Body.Bytes())
-	last := events[len(events)-1]
-	if last.Level != "error" || !last.Done || last.Success || last.Message != installAbortedMessage {
-		t.Fatalf("last event = %+v, want error %q", last, installAbortedMessage)
-	}
-	assertInstallLogged(t, runLog.String(), installAbortedMessage)
-	if last.State == nil || last.State.Busy || application.isBusy() {
-		t.Errorf("state = %+v, isBusy = %v", last.State, application.isBusy())
-	}
-}
-
-func TestInstallTimeoutHasItsOwnMessage(t *testing.T) {
-	started := make(chan []string, 1)
-	application := newApp("nrfutil", blockingRunner(started), false, "缺 device command")
-	var probeCalls atomic.Int32
-	application.probe = func(string) toolStatus {
-		probeCalls.Add(1)
-		return toolStatus{message: "逾時後重新檢查"}
-	}
-	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	defer cancel()
-	application.opCtx = expired
-	var runLog bytes.Buffer
-	application.runLog = &runLog
-
-	recorder := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		application.handleInstallDevice(recorder, httptest.NewRequest(http.MethodPost, "/api/install-device", nil))
-		close(done)
-	}()
-	waitFor(t, done, "install handler to return after its deadline")
-
-	events := decodeEvents(t, recorder.Body.Bytes())
-	last := events[len(events)-1]
-	if last.Level != "error" || !last.Done || last.Success || last.Message != installTimeoutMessage {
-		t.Fatalf("last event = %+v, want error %q", last, installTimeoutMessage)
-	}
-	assertInstallLogged(t, runLog.String(), installTimeoutMessage)
-	if got := probeCalls.Load(); got != 1 {
-		t.Errorf("preflight probe ran %d time(s) after a timeout, want 1", got)
-	}
-	if last.State == nil || last.State.Busy || last.State.ToolMessage != "逾時後重新檢查" || application.isBusy() {
-		t.Errorf("state = %+v, isBusy = %v", last.State, application.isBusy())
-	}
-}
-
 func TestAbortOperationsEndsRunningDetect(t *testing.T) {
 	started := make(chan []string, 1)
 	// Block on the very first command (device list) as well.
@@ -330,7 +254,7 @@ func TestStopAcceptingRejectsNewOperations(t *testing.T) {
 	application.devMode = true
 	application.probe = func(string) toolStatus {
 		probeCalls.Add(1)
-		return toolStatus{ready: true, deviceReady: true, message: "probed"}
+		return toolStatus{ready: true, message: "probed"}
 	}
 
 	application.stopAccepting()
@@ -341,7 +265,6 @@ func TestStopAcceptingRejectsNewOperations(t *testing.T) {
 		request *http.Request
 	}{
 		{"flash", application.handleFlash, flashRequest(t, "L", "app.hex", ":00000001FF\n")},
-		{"install-device", application.handleInstallDevice, httptest.NewRequest(http.MethodPost, "/api/install-device", nil)},
 		{"detect", application.handleDetect, httptest.NewRequest(http.MethodPost, "/api/detect", nil)},
 		{"tool", application.handleTool, toolRequest(t, "nrfutil", "fake-binary")},
 	}

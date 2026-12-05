@@ -1,10 +1,26 @@
 import { ChildProcess, execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { FullConfig } from "@playwright/test";
 
 const STARTUP_TIMEOUT_MS = 30_000;
+
+// Answers the tool check only; real-backend.spec.ts never reaches a J-Link.
+const FAKE_NRFUTIL = `#!/bin/sh
+case "$1 $2" in
+  "--version "*) echo "nrfutil 0.0.0-fake" ;;
+  "device --version")
+    if [ "$3" = "--json" ]; then
+      echo '{"type":"info","data":{"dependencies":[{"name":"JlinkARM","version":"V9.99"}]}}'
+    else
+      echo "nrfutil-device 0.0.0-fake"
+    fi
+    ;;
+  *) echo "fake nrfutil: refused $*" >&2; exit 3 ;;
+esac
+`;
 
 function running(child: ChildProcess): boolean {
   // A spawn that failed has no pid and never emits "exit".
@@ -49,11 +65,22 @@ export default async function globalSetup(config: FullConfig): Promise<() => Pro
   // -dev keeps the tool upload open for real-backend.spec.ts. The state
   // directory must match STATE_DIR in playwright.config.ts, which clears its
   // unconfirmed-flash markers; both directories keep the server off the
-  // developer's real run logs and station config.
+  // developer's real run logs and station config. NRFUTIL_HOME and the fake
+  // NRFUTIL_PATH keep a developer's own nRF Util installation (the shared
+  // install directory) out of the run: -dev runs nrfutil with the caller's
+  // environment unchanged.
+  const fakeDir = mkdtempSync(path.join(os.tmpdir(), "nrf-factory-playwright-nrfutil-"));
+  const toolEnv: Record<string, string> = { NRFUTIL_HOME: path.join(fakeDir, "home") };
+  if (process.platform !== "win32") {
+    const script = path.join(fakeDir, "nrfutil");
+    writeFileSync(script, FAKE_NRFUTIL, { mode: 0o755 });
+    toolEnv.NRFUTIL_PATH = script;
+  }
   const child = spawn(binary, ["-dev", "-no-browser", "-addr", authority], {
     cwd: root,
     env: {
       ...process.env,
+      ...toolEnv,
       NRF_FACTORY_STATE_DIR: path.join(os.tmpdir(), "nrf-factory-playwright-state"),
       NRF_FACTORY_CONFIG_DIR: path.join(root, "tests", ".bin", "config"),
     },
@@ -107,8 +134,12 @@ export default async function globalSetup(config: FullConfig): Promise<() => Pro
     process.env.NRF_FACTORY_URL = printed;
   } catch (err) {
     await stop(child);
+    rmSync(fakeDir, { recursive: true, force: true });
     throw err;
   }
 
-  return () => stop(child);
+  return async () => {
+    await stop(child);
+    rmSync(fakeDir, { recursive: true, force: true });
+  };
 }

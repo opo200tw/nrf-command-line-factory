@@ -1076,13 +1076,9 @@ func TestIdentityFlashReadsBeforeAnyWrite(t *testing.T) {
 
 var identityKnownExecSites = []string{
 	"browser.go:startAppWindow",
-	"main.go:execCommand",
-	"main.go:installedJLinkVersion",
 	"main.go:openBrowser",
 	"main.go:prepareBundled",
-	"main.go:testedJLinkVersion",
 	"main.go:versionFromJLinkExe",
-	"main.go:versionOutputLine",
 	"nrfutil_install.go:nrfutilCommand",
 	"proc_windows.go:killCommandTree",
 }

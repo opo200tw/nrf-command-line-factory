@@ -44,28 +44,36 @@ func skipProcessTestIfShort(t *testing.T) {
 }
 
 func TestSetAndUnsetNRFUtilProcess(t *testing.T) {
-	skipProcessTestIfShort(t)
-	tool := copyFakeNRFUtil(t)
+	release := newFakeRelease(t)
+	tool := release.standalone()
 	link := filepath.Join(t.TempDir(), "nrfutil-link")
 	if err := os.Symlink(tool, link); err != nil {
 		t.Fatal(err)
 	}
 	configDir := filepath.Join(t.TempDir(), "cfg")
-	env := []string{configDirEnv + "=" + configDir, "TMPDIR=" + t.TempDir()}
+	env := release.env(configDirEnv+"="+configDir, "NRFUTIL_HOME="+t.TempDir(), "NRFUTIL_BOOTSTRAP_TARBALL_PATH="+filepath.Join(t.TempDir(), "external.tar.gz"))
 	sum, err := hashFile(tool)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	_, result := runAppToExit(t, env, 30*time.Second, "-set-nrfutil", link)
+	_, result := runBinaryToExit(t, release.binary, env, 30*time.Second, "-set-nrfutil", link)
 	got := <-result
 	if got.code != 0 {
 		t.Fatalf("-set-nrfutil exit code = %d; stdout:\n%s\nstderr:\n%s", got.code, got.stdout, got.stderr)
 	}
-	want := "已設定 nrfutil：" + tool + "\nSHA-256：" + sum + "\n版本：nrfutil 9.9.9-fake\n"
+	want := ignoredNRFUtilHome + "\n" +
+		nrfutilInstallStartPrefix + pinnedNRFUtilVersions().label() + "（" + nrfutilReasonFirstInstall + "）\n" +
+		nrfutilInstallResultPrefix + "完成\n" +
+		nrfutilInstalledNotice() + "\n" +
+		"已設定 nrfutil：" + tool + "\nSHA-256：" + sum + "\n版本：nrfutil " + testedCoreVersion + " (fake 2026-04-21)\n"
 	if got.stdout != want {
 		t.Errorf("stdout:\n%s\nwant:\n%s", got.stdout, want)
 	}
+	if _, err := os.Stat(release.marker()); err != nil {
+		t.Errorf("-set-nrfutil did not finish the install: %v", err)
+	}
+	release.assertEveryCallDedicated()
 	configPath := filepath.Join(configDir, configFileName)
 	config, err := loadStationConfig(configPath)
 	if err != nil {
@@ -190,11 +198,17 @@ type servingApp struct {
 	base   string
 	token  string
 	stdout *syncBuffer
+	cmd    *exec.Cmd
 }
 
 func serveApp(t *testing.T, env []string, args ...string) servingApp {
 	t.Helper()
-	cmd := exec.Command(buildApp(t), args...)
+	return serveBinary(t, buildApp(t), env, args...)
+}
+
+func serveBinary(t *testing.T, binary string, env []string, args ...string) servingApp {
+	t.Helper()
+	cmd := exec.Command(binary, args...)
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(appTestEnv(t), env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -218,7 +232,7 @@ func serveApp(t *testing.T, env []string, args ...string) servingApp {
 		for _, line := range strings.Split(stdout.String(), "\n") {
 			if rest, ok := strings.CutPrefix(line, "nRF Factory: "); ok {
 				base, token := splitPrintedURL(t, strings.TrimSpace(rest))
-				return servingApp{base: base, token: token, stdout: stdout}
+				return servingApp{base: base, token: token, stdout: stdout, cmd: cmd}
 			}
 		}
 		if time.Now().After(deadline) {
@@ -264,23 +278,18 @@ func (s servingApp) post(t *testing.T, path string) (int, string) {
 }
 
 func TestProductionStartsWithPinnedNRFUtilAndRefusesItOnceChanged(t *testing.T) {
-	skipProcessTestIfShort(t)
-	script, marker := markerNRFUtil(t)
-	env := []string{
-		configDirEnv + "=" + pinForProcessTest(t, script),
-		"PATH=" + fakeJLinkPath(t),
-		"TMPDIR=" + t.TempDir(),
-	}
+	release := newFakeRelease(t)
+	script := release.standalone()
+	env := release.env(configDirEnv + "=" + pinForProcessTest(t, script))
 
-	first := serveApp(t, env, "-no-browser", "-addr", "127.0.0.1:0")
-	state := first.state(t)
+	first := serveBinary(t, release.binary, env, "-no-browser", "-addr", "127.0.0.1:0")
+	state := first.readyState(t)
 	if state.ToolSource != toolSourcePinned || state.ToolBlocked || state.Command != script || !state.ToolReady {
 		t.Fatalf("pinned start: state = %+v", state)
 	}
-	if calls, err := os.ReadFile(marker); err != nil || len(calls) == 0 {
-		t.Fatalf("the pinned nrfutil was not run at startup: %v", err)
-	} else if strings.Contains(string(calls), "device-info") {
-		t.Errorf("a normal start ran device-info; calls:\n%s", calls)
+	release.assertEveryCallDedicated()
+	if release.callsStartingWith("device device-info") != 0 {
+		t.Errorf("a normal start ran device-info; calls: %+v", readFakeLauncherCalls(t, release.calls))
 	}
 
 	data, err := os.ReadFile(script)
@@ -291,11 +300,12 @@ func TestProductionStartsWithPinnedNRFUtilAndRefusesItOnceChanged(t *testing.T) 
 	if err := os.WriteFile(script, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(marker); err != nil {
+	if err := os.Remove(release.calls); err != nil {
 		t.Fatal(err)
 	}
+	marker := release.calls
 
-	second := serveApp(t, env, "-no-browser", "-addr", "127.0.0.1:0")
+	second := serveBinary(t, release.binary, env, "-no-browser", "-addr", "127.0.0.1:0")
 	if !strings.Contains(second.stdout.String(), nrfutilReplacedText+"\n") {
 		t.Errorf("console does not report the mismatch:\n%s", second.stdout.String())
 	}
@@ -303,7 +313,7 @@ func TestProductionStartsWithPinnedNRFUtilAndRefusesItOnceChanged(t *testing.T) 
 	if !state.ToolBlocked || state.ToolReady || state.ToolMissing || state.ToolMessage != nrfutilReplacedText || state.Command != "" || state.ToolSource != "" {
 		t.Errorf("changed pin: state = %+v", state)
 	}
-	for _, path := range []string{"/api/flash", "/api/detect", "/api/install-device"} {
+	for _, path := range []string{"/api/flash", "/api/detect"} {
 		code, message := second.post(t, path)
 		if code != http.StatusConflict || message != nrfutilReplacedText {
 			t.Errorf("POST %s = %d %q, want 409 %q", path, code, message, nrfutilReplacedText)
@@ -418,20 +428,33 @@ func TestCheckModeWarnsWithoutConfigDir(t *testing.T) {
 }
 
 func TestCheckModeReportsPinnedSource(t *testing.T) {
-	skipProcessTestIfShort(t)
-	script, _ := markerNRFUtil(t)
-	_, result := runAppToExit(t, []string{
-		configDirEnv + "=" + pinForProcessTest(t, script),
-		"PATH=" + fakeJLinkPath(t),
-		"TMPDIR=" + t.TempDir(),
-	}, 20*time.Second, "-check")
-	got := <-result
-	if got.code != 0 {
-		t.Errorf("exit code = %d, want 0; stdout:\n%s\nstderr:\n%s", got.code, got.stdout, got.stderr)
+	release := newFakeRelease(t)
+	script := release.standalone()
+	env := release.env(configDirEnv + "=" + pinForProcessTest(t, script))
+	for _, run := range []struct {
+		name      string
+		installed bool
+	}{{"first", true}, {"already installed", false}} {
+		_, result := runBinaryToExit(t, release.binary, env, 20*time.Second, "-check")
+		got := <-result
+		if got.code != 0 {
+			t.Errorf("%s: exit code = %d, want 0; stdout:\n%s\nstderr:\n%s", run.name, got.code, got.stdout, got.stderr)
+		}
+		want := "[INFO] nrfutil 來源：釘選（設定檔）\n"
+		if run.installed {
+			want += "[INFO] " + nrfutilInstallStartPrefix + pinnedNRFUtilVersions().label() + "（" + nrfutilReasonFirstInstall + "）\n" +
+				"[INFO] " + nrfutilInstallResultPrefix + "完成\n"
+		}
+		want += "[INFO] " + nrfutilHomeLabel + release.home() + "\n"
+		if run.installed {
+			want += "[INFO] " + nrfutilInstalledNotice() + "\n"
+		}
+		want += "[PASS] nrfutil：" + script + " · nrfutil " + testedCoreVersion + " (fake 2026-04-21)\n"
+		if !strings.HasPrefix(got.stdout, want) {
+			t.Errorf("%s: stdout:\n%s\nwant it to start with:\n%s", run.name, got.stdout, want)
+		}
 	}
-	if !strings.HasPrefix(got.stdout, "[INFO] nrfutil 來源：釘選（設定檔）\n[PASS] nrfutil："+script+" · nrfutil 8.0.0\n") {
-		t.Errorf("stdout:\n%s", got.stdout)
-	}
+	release.assertEveryCallDedicated()
 }
 
 // In production with nothing pinned or bundled, every nrfutil endpoint answers
@@ -455,7 +478,7 @@ func TestProductionHandlersNeverRunPathNRFUtil(t *testing.T) {
 				}
 			}
 
-			application := startupApp(resolveNRFUtil(false, configPath), preflight, io.Discard)
+			application := startupApp(resolveNRFUtil(false, configPath), preflightWith(nrfutilEnv{}), io.Discard)
 			state := application.currentSnapshot()
 			if !state.ToolBlocked || state.ToolReady || state.ToolMessage != nrfutilUnavailableText || state.Command != "" {
 				t.Fatalf("state = %+v, want blocked with %q", state, nrfutilUnavailableText)
@@ -470,7 +493,6 @@ func TestProductionHandlersNeverRunPathNRFUtil(t *testing.T) {
 			}{
 				{"flash", application.handleFlash, flashRequest(t, "L", "app.hex", ":00000001FF\n")},
 				{"detect", application.handleDetect, httptest.NewRequest(http.MethodPost, "/api/detect", nil)},
-				{"install-device", application.handleInstallDevice, httptest.NewRequest(http.MethodPost, "/api/install-device", nil)},
 			} {
 				recorder := httptest.NewRecorder()
 				tc.handler(recorder, tc.request.WithContext(context.Background()))
@@ -527,7 +549,7 @@ func TestChangedPinRunsNoCandidate(t *testing.T) {
 			}
 			file.Close()
 
-			application := startupApp(resolveNRFUtil(dev, configPath), preflight, io.Discard)
+			application := startupApp(resolveNRFUtil(dev, configPath), preflightWith(passthroughNRFUtilEnv()), io.Discard)
 			application.devMode = dev
 			if !application.currentSnapshot().ToolBlocked {
 				t.Fatalf("state = %+v, want blocked", application.currentSnapshot())
@@ -538,7 +560,6 @@ func TestChangedPinRunsNoCandidate(t *testing.T) {
 			}{
 				{application.handleFlash, flashRequest(t, "L", "app.hex", ":00000001FF\n")},
 				{application.handleDetect, httptest.NewRequest(http.MethodPost, "/api/detect", nil)},
-				{application.handleInstallDevice, httptest.NewRequest(http.MethodPost, "/api/install-device", nil)},
 			} {
 				recorder := httptest.NewRecorder()
 				tc.handler(recorder, tc.request)

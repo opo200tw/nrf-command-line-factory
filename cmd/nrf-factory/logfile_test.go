@@ -356,7 +356,7 @@ func TestToolCheckLineFollowsTheStartupStatus(t *testing.T) {
 		{
 			name:   "ready",
 			choice: nrfutilChoice{command: path, source: toolSourceBundled},
-			status: toolStatus{ready: true, deviceReady: true, message: "nrfutil 8.0.0 · nrfutil-device 2.8.0 · SEGGER J-Link V9.24a OK", path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkReady: true, jLinkDetail: "V9.24a"},
+			status: toolStatus{ready: true, message: "nrfutil 8.0.0 · nrfutil-device 2.8.0 · SEGGER J-Link V9.24a OK", path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkReady: true, jLinkDetail: "V9.24a"},
 			want:   "工具檢查：nrfutil 來源：內附（3rd/）；nrfutil：/opt/fake/nrfutil · nrfutil 8.0.0；nrfutil device：nrfutil-device 2.8.0；J-Link 軟體：V9.24a；狀態：nrfutil 8.0.0 · nrfutil-device 2.8.0 · SEGGER J-Link V9.24a OK",
 		},
 		{
@@ -374,7 +374,7 @@ func TestToolCheckLineFollowsTheStartupStatus(t *testing.T) {
 		{
 			name:   "J-Link missing",
 			choice: nrfutilChoice{command: path, source: toolSourceBundled},
-			status: toolStatus{deviceReady: true, message: jLinkMissing, path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkDetail: jLinkMissing},
+			status: toolStatus{message: jLinkMissing, path: path, coreVersion: "nrfutil 8.0.0", deviceVersion: "nrfutil-device 2.8.0", jLinkDetail: jLinkMissing},
 			want:   "工具檢查：nrfutil 來源：內附（3rd/）；nrfutil：/opt/fake/nrfutil · nrfutil 8.0.0；nrfutil device：nrfutil-device 2.8.0；J-Link 軟體：未就緒；狀態：" + jLinkMissing,
 		},
 		{
