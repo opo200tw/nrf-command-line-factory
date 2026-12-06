@@ -4,7 +4,7 @@
 
 主目標平台：**Windows 10 / 11 x64**。macOS（Apple Silicon）可作開發與驗證。
 
-Windows 10 與原生 x64 的 Windows 沒有實機驗證過，v1.4.0 也不驗證：Windows 上的實機驗證只在 Apple Silicon Mac 的 Parallels 虛擬機做，那裡只能跑 ARM 版的 Windows 11，x64 執行檔經模擬執行。自動測試另外在 CI 的 Windows x64 runner 上執行，不接硬體。
+Windows 10 與原生 x64 的 Windows 沒有實機驗證過，v1.4.0 與內容相同的 v2.0.0 也不驗證：Windows 上的實機驗證只在 Apple Silicon Mac 的 Parallels 虛擬機做，那裡只能跑 ARM 版的 Windows 11，x64 執行檔經模擬執行。自動測試另外在 CI 的 Windows x64 runner 上執行，不接硬體。
 
 ---
 
