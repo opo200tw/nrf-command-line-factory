@@ -192,7 +192,7 @@ J-Link 必須依 A.3 節手動安裝；nRF Util 由程式安裝（A.2 節）。
 
 ### B.1 release zip 內容與解壓後結構
 
-release zip 解壓後的結構與原始碼倉庫一致：執行檔在 `dist/`，文件在根層。從 GitHub Release 下載的 zip 檔名是 `nrf-factory-v<版本>-<os>-<arch>.zip`，例如 `nrf-factory-v1.4.0-windows-amd64.zip`，檔名沒有 `dist/`；`dist/` 是自己以 `make package` 建置時 zip 產生的位置。
+release zip 解壓後的結構與原始碼倉庫一致：執行檔在 `dist/`，文件在根層。從 GitHub Release 下載的 zip 檔名是 `nrf-factory-v<版本>-<os>-<arch>.zip`，例如 `nrf-factory-v2.0.0-windows-amd64.zip`，檔名沒有 `dist/`；`dist/` 是自己以 `make package` 建置時 zip 產生的位置。
 
 ```text
 CHANGELOG.md
