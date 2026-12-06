@@ -28,7 +28,7 @@
 - 沿用 preflight 邏輯：main 把 UI 啟動時使用的同一個 preflight 函式傳給 -check；preflight 改為額外帶出 nrfutil 路徑、core / device 版本與 J-Link 軟體的檢查結果，UI 使用的就緒判斷與訊息不變。涵蓋測試：TestPreflightFillsCheckFields（以假的 nrfutil 與假的 J-Link 安裝目錄跑真正的 preflight，再接 -check 的輸出比對）。這個測試在 Windows 上跳過，因為假的 nrfutil 是 shell 腳本。J-Link 列舉不屬於 preflight，-check 另有一份呼叫 `nrfutil device list` 的實作，與 UI 偵測流程中的列舉並存。
 - `-check` 旗標不開啟服務或瀏覽器：main 在 -check 分支完成檢查後直接結束，位置在清除暫存韌體、載入專案設定、開啟連線埠與啟動瀏覽器之前。涵蓋測試：TestCheckModeDoesNotServeOrOpenBrowser（以真實執行檔帶 `-check` 與一個 loopback 埠、不帶 `-no-browser`，假 nrfutil 分別讓全部通過與缺 device 命令；斷言行程自行結束、結束碼分別為 0 與 1、stdout 為逐項結果加結尾總結行、執行期間與結束後該埠都連不上、瀏覽器設定檔目錄沒有被建立、PATH 上的假 open / xdg-open 沒有被執行）。macOS 的 Chrome / Edge 以絕對路徑尋找，無法換成假程式，所以「沒開瀏覽器」是以設定檔目錄未建立間接證明。只在非 Windows 執行，加 -short 時跳過。
 
-未完成：
+結案前未完成（已於 2026-12-06 收尾補勾）：
 - 印出版本與偵測到的 J-Link：輸出內容已實作並有測試（TestRunCheckAllPass、TestRunCheckOmitsUnknownTestedVersion、TestRunCheckJLinkEnumeration）。nrfutil 一行帶路徑與 core 版本，nrfutil device 一行帶 device 版本，J-Link 軟體一行帶安裝版本；`nrfutil device --version` 回報的 tested 版本以 `[INFO] J-Link 建議版本` 一行印出，查不到時省略此行，且只在 device 命令就緒時才查。偵測到的 J-Link 只有恰好一個時為 `[PASS]` 並印出序號；找不到、找到多個或列舉失敗都是 `[FAIL]`。這一條附帶的決策已定案並已實作，等實機驗證後再勾選，見下一節。
 
 碰 probe 的決策：這個分支採用了「-check 在 nrfutil 與 device 命令就緒時，執行 `nrfutil device list --traits jlink --json` 列舉 J-Link probe，逾時上限 30 秒」的做法；它只列舉 probe，不再往下連到目標 MCU，也不讀寫目標。即使 J-Link 軟體檢查失敗，列舉仍會執行（TestRunCheckJLinkSoftwareMissing）。產品負責人 2026-12-02 決定 -check 要實際連一次 J-Link，見下方實機紀錄與實作狀態。
@@ -55,7 +55,7 @@
   - macOS：另一個實例燒錄中執行 6 次，每次都印略過那一行、結束碼 0、0.50 到 0.58 秒；那 6 筆燒錄都成功（12.61 到 12.77 秒，與平常相同）、驗證相符，標記資料夾是空的。修正前同樣做法 3 次都讓燒錄失敗。略過之前的列舉與版本查詢照常執行，沒有影響燒錄。燒錄結束後立刻再檢查 5 次都是 PASS（0.60 到 0.76 秒）。燒錄中把程式硬結束後立刻檢查：略過；等 nrfutil 寫完再檢查仍略過（殘留標記還在）；正常啟動一次（出現未確認燒錄的提示）之後不再略過、PASS。修正後「列得到但無法連線」的措辭實際看到一次（結束碼 1），與程式裡的字串一致。
   - Windows 11 虛擬機，主控台版：燒錄中執行 3 次都略過、結束碼 0（0.69 到 2.0 秒）；三筆燒錄都成功（13.5 到 14.2 秒）、驗證相符；每次燒錄結束後立刻檢查 3 次都是 PASS（0.85 到 1.19 秒）；每次之後標記資料夾是空的，正常重啟沒有多餘的提示。燒錄中強制結束程式後約 0.9 秒檢查：略過；nrfutil 在 9.7 秒後做完，之後再檢查仍略過；正常啟動一次出現提示之後不再略過、PASS。
 - 仍未驗證：經 -check 的「不接板子」與「板子沒上電」各落在哪一類；修正後「連線逾時」與「目標沒有回應」兩句的實際輸出（修正後沒有觸發出來）；Windows 上的「列得到但無法連線」；Windows 10；原生 x64 的 Windows（虛擬機是 ARM64 上以模擬執行 x64）。
-- 收尾：印出版本與偵測到的 J-Link 一項在結案前未勾（上面「未完成」一節）；依 PR 76、PR 78 與上方的實機驗證，結案時已勾，狀態改為 done。「仍未驗證」一條的後續由 test-03（#89）處理，結果記在該票。
+- 收尾：依 PR 76、PR 78 與上方的實機驗證，2026-12-06 補勾印出版本與偵測到的 J-Link 一項，狀態改為 done。「仍未驗證」一條的後續由 test-03（#89）處理，結果記在該票。
 
 ## 相關
 - 檔案: cmd/nrf-factory/main.go, docs/INSTALL-AND-RUN.md
